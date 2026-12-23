@@ -41,8 +41,8 @@ android {
         applicationId = "com.wasimaster.wmpass"
         minSdk = 26
         targetSdk = 36
-        versionCode = 4
-        versionName = "0.1.1"
+        versionCode = 5
+        versionName = "0.1.2"
         // Only for measuring the card readers on a phone (CardCorpusTest); run with am instrument.
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("boolean", "WATCH", wearLink.toString())
