@@ -221,7 +221,7 @@ fn the_cli_imports_a_keepassxc_database() {
         );
         String::from_utf8(output.stdout).unwrap()
     };
-    run(&["create", v]);
+    run(&["create", v, "--weak"]);
     assert!(run(&["import", v, file]).contains("1 added"));
     assert!(run(&["show", v, "Mail", "--reveal"]).contains("secret-1"));
 }
@@ -414,7 +414,7 @@ fn the_cli_imports_a_database_with_a_key_file() {
         );
         String::from_utf8(output.stdout).unwrap()
     };
-    run("pw", &["create", v]);
+    run("pw", &["create", v, "--weak"]);
     let output = AssertCommand::cargo_bin("wmpass")
         .unwrap()
         .env("WMPASS_PASSWORD", "pw")

@@ -169,9 +169,14 @@ const DIGITS: [[u8; 5]; 10] = [
 /// A number three rows tall, split in two halves when it is a code's length. `None` when it is
 /// not all digits, or on a theme for screen readers, which could not read it.
 pub fn big_number<'a>(number: &str, colour: Color, theme: &Theme) -> Option<Vec<Line<'a>>> {
+    big_code(number, true, colour, theme)
+}
+
+/// [`big_number`], with a gap in the middle of a long one if `groups`.
+pub fn big_code<'a>(number: &str, groups: bool, colour: Color, theme: &Theme) -> Option<Vec<Line<'a>>> {
     let digits: Option<Vec<usize>> = number.chars().map(|ch| ch.to_digit(10).map(|d| d as usize)).collect();
     let digits = digits.filter(|d| !d.is_empty() && !theme.colourless())?;
-    let split = if digits.len() >= 6 && digits.len().is_multiple_of(2) { digits.len() / 2 } else { 0 };
+    let split = if groups && digits.len() >= 6 && digits.len().is_multiple_of(2) { digits.len() / 2 } else { 0 };
     let lit = |digit: usize, half: usize, column: usize| half > 0 && DIGITS[digit][half - 1] >> (2 - column) & 1 == 1;
     let lines = (0..3).map(|row| {
         let mut text = String::new();

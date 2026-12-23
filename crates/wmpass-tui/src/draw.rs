@@ -472,8 +472,8 @@ fn draw_door(frame: &mut Frame, area: Rect, door: &Door, theme: &Theme, recent: 
         let (label, input, secret, hint) = match field {
             Field::Path => ("Vault file", &door.path, false, door::default_new_path().to_string_lossy().into_owned()),
             Field::Name => ("Name", &door.name, false, "Personal".to_owned()),
-            Field::Password => ("Password", &door.password, true, String::new()),
-            Field::Confirm => ("Password again", &door.confirm, true, String::new()),
+            Field::Password => ("Password", &door.password, !door.show, if door.mode == door::Mode::Create { "Four or five random words work well".to_owned() } else { String::new() }),
+            Field::Confirm => ("Password again", &door.confirm, !door.show, String::new()),
             Field::KeyFile => ("Key file", &door.key_file, false, "Path to the key file".to_owned()),
         };
         // The app's folder reads as what it is until the box is picked to change it.
@@ -520,10 +520,11 @@ fn draw_door(frame: &mut Frame, area: Rect, door: &Door, theme: &Theme, recent: 
                 keys.push(("^R", "recent"));
             }
             keys.push(("^F", "key file"));
+            keys.push(("^S", "recovery shares"));
             keys.push(("Esc", "quit"));
             keys
         }
-        door::Mode::Create => vec![("Enter", "next"), ("Tab", "move"), ("Esc", "back")],
+        door::Mode::Create => vec![("Enter", "next"), ("Tab", "move"), ("^P", "make a passphrase"), ("^R", if door.show { "hide" } else { "show" }), ("Esc", "back")],
     };
     let below = Rect { y: card.bottom() + 1, height: hints_h, ..area }.intersection(area).inner(Margin::new(1, 0));
     hint_rows(frame, Rect { height: below.height, width: below.width, ..below }, theme, &hints);
@@ -593,11 +594,11 @@ fn draw_vault(frame: &mut Frame, area: Rect, ui: &mut VaultUi, theme: &Theme, ar
         Tab::Items => draw_items(frame, body, ui, theme, side_w > 0),
         Tab::Codes => draw_codes(frame, body, ui, theme),
         Tab::Generator => {
-            draw_generator(frame, body, ui, theme);
+            draw_generator(frame, body, ui, theme, around.prefs.gen_show_bits);
             None
         }
         Tab::Health => {
-            draw_health(frame, body, ui, theme);
+            draw_health(frame, body, ui, theme, around.prefs.health_score);
             None
         }
         Tab::Settings => {
@@ -706,13 +707,15 @@ fn draw_footer(frame: &mut Frame, area: Rect, ui: &VaultUi, theme: &Theme) {
         Tab::Items if ui.searching => vec![("Enter", "done"), ("Esc", "clear")],
         Tab::Items if ui.in_trash() => vec![("u", "restore"), ("D", "delete for good"), ("?", "keys")],
         Tab::Items => match ui.pane {
+            Pane::Sidebar if ui.picked_tag().is_some() => vec![("R", "rename tag"), ("D", "delete tag"), ("n", "new"), (":", "commands"), ("?", "keys")],
+            Pane::Sidebar if ui.picked_folder().is_some() => vec![("R", "rename folder"), ("D", "remove folder"), ("n", "new"), (":", "commands"), ("?", "keys")],
             Pane::Detail => vec![("r", "show"), ("y", "copy line"), ("e", "edit"), (":", "commands"), ("?", "keys")],
             _ if !ui.marked.is_empty() => vec![("Space", "mark"), ("Esc", "unmark"), ("d", "trash"), ("m", "folder"), (":", "more"), ("?", "keys")],
             _ => vec![("/", "search"), ("c", "copy"), ("u", "user"), ("n", "new"), ("Space", "mark"), (":", "commands"), ("?", "keys")],
         },
         Tab::Codes => vec![("Enter", "copy"), ("/", "filter"), ("o", "open item"), (":", "commands"), ("?", "keys")],
-        Tab::Generator => vec![("←→", "change"), ("Enter", "again"), ("c", "copy"), (":", "commands"), ("?", "keys")],
-        Tab::Health => vec![("←→", "group"), ("Enter", "open"), ("i", "ignore"), ("r", "check again"), (":", "commands"), ("?", "keys")],
+        Tab::Generator => vec![("←→", "change"), ("Enter", if ui.generator.knob() == Knob::Pattern { "edit" } else { "again" }), ("c", "copy"), ("p", "presets"), ("s", "save as login"), (":", "commands"), ("?", "keys")],
+        Tab::Health => vec![("←→", "group"), ("Enter", "open"), ("i", "ignore"), ("m", "merge duplicates"), ("r", "check again"), (":", "commands"), ("?", "keys")],
         Tab::Settings => vec![("↑↓", "move"), ("←→", "change"), ("Enter", "open"), (":", "commands"), ("?", "keys")],
     };
     hint_bar(frame, area, theme, &hints, Alignment::Left);
@@ -996,17 +999,30 @@ fn spaced_code(code: &str) -> String {
     }
 }
 
-/// A one-time code with the time it has left under it, in big digits if asked and possible.
-fn code_lines<'a>(code: &Code, theme: &Theme, cells: u16, big: bool) -> Vec<Line<'a>> {
+/// A one-time code with the time it has left under it, in big digits if asked and possible, or
+/// dots in its place if `hidden`.
+fn code_lines<'a>(code: &Code, theme: &Theme, cells: u16, big: bool, look: &vault::CodeLook, hidden: bool) -> Vec<Line<'a>> {
+    let written = |code: &str| if look.groups { spaced_code(code) } else { code.to_owned() };
     let period = code.otp.period.unwrap_or(30).max(1);
     let left = code.seconds_left.unwrap_or(0);
     let colour = if left <= 5 { theme.danger } else if left <= 10 { theme.warn } else { theme.primary };
-    let next = code.next_code.as_ref().map(|next| Span::styled(format!("   next {}", spaced_code(next.as_str())), theme.faint()));
+    let next = code
+        .next_code
+        .as_ref()
+        .filter(|_| look.next)
+        .map(|next| Span::styled(format!("   next {}", written(next.as_str())), theme.faint()));
     let Some(value) = &code.code else {
         return vec![Line::from(Span::styled("press Enter for the next code", theme.faint()))];
     };
-    let seconds = Span::styled(format!("  {left}s"), Style::new().fg(if left <= 10 { colour } else { theme.low }));
-    let mut out = match kit::big_number(value.as_str(), colour, theme).filter(|lines| big && lines[0].width() + 5 <= usize::from(cells)) {
+    // A counter-based code has no time to run out. It is used up, and only here.
+    let counted = code.otp.kind == "hotp";
+    let colour = if counted { theme.primary } else { colour };
+    let seconds = Span::styled(if counted { String::new() } else { format!("  {left}s") }, Style::new().fg(if left <= 10 { colour } else { theme.low }));
+    if hidden {
+        let dots = if look.groups { "••• •••" } else { "••••••" };
+        return vec![Line::from(vec![Span::styled(dots, theme.dim()), seconds]), Line::from(bar(cells, f64::from(left) / f64::from(period), colour, theme))];
+    }
+    let mut out = match kit::big_code(value.as_str(), look.groups, colour, theme).filter(|lines| big && lines[0].width() + 5 <= usize::from(cells)) {
         Some(mut lines) => {
             lines[1].spans.push(seconds);
             if let Some(next) = next.filter(|next| lines[2].width() + next.width() <= usize::from(cells)) {
@@ -1015,12 +1031,16 @@ fn code_lines<'a>(code: &Code, theme: &Theme, cells: u16, big: bool) -> Vec<Line
             lines
         }
         None => {
-            let mut line = vec![Span::styled(spaced_code(value.as_str()), Style::new().fg(colour).add_modifier(Modifier::BOLD)), seconds];
+            let mut line = vec![Span::styled(written(value.as_str()), Style::new().fg(colour).add_modifier(Modifier::BOLD)), seconds];
             line.extend(next);
             vec![Line::from(line)]
         }
     };
-    out.push(Line::from(bar(cells, f64::from(left) / f64::from(period), colour, theme)));
+    out.push(if counted {
+        Line::from(Span::styled("used up, shown for a minute", theme.faint()))
+    } else {
+        Line::from(bar(cells, f64::from(left) / f64::from(period), colour, theme))
+    });
     out
 }
 
@@ -1159,7 +1179,7 @@ fn draw_detail(frame: &mut Frame, area: Rect, ui: &mut VaultUi, theme: &Theme) {
             DLine::Code => match &ui.code {
                 Some(code) => {
                     let big = !theme.flat() && inner.height >= 14;
-                    for (k, mut line) in code_lines(code, theme, (value_w as u16).min(42), big).into_iter().enumerate() {
+                    for (k, mut line) in code_lines(code, theme, (value_w as u16).min(42), big, &ui.code_look, false).into_iter().enumerate() {
                         line.spans.insert(0, labelled(if k == 0 { "One-time code" } else { "" }, label_style));
                         lines.push(line);
                     }
@@ -1223,8 +1243,8 @@ fn draw_detail(frame: &mut Frame, area: Rect, ui: &mut VaultUi, theme: &Theme) {
             DLine::Value { secret: Some(secret), has_value: true, .. } => vec![("r", if ui.revealed_text(secret).is_some() { "hide" } else { "show" }), ("y", "copy")],
             DLine::Value { text: Some(text), .. } if !text.is_empty() => vec![("y", "copy")],
             DLine::Code => vec![("y", "copy")],
-            DLine::Link(_) => vec![("Enter", "open")],
-            DLine::File(_) => vec![("o", "save")],
+            DLine::Link(_) => vec![("Enter", "open"), ("x", "unlink")],
+            DLine::File(_) => vec![("o", "save"), ("x", "remove")],
             DLine::Past { index, .. } => vec![("r", if ui.revealed_text(&Secret::History(*index)).is_some() { "hide" } else { "show" }), ("y", "copy")],
             _ => Vec::new(),
         };
@@ -1307,7 +1327,7 @@ fn draw_codes(frame: &mut Frame, area: Rect, ui: &mut VaultUi, theme: &Theme) ->
             .copied()
             .collect::<Vec<_>>()
             .join(" · ");
-        let mut lines = code_lines(code, theme, body.width, big);
+        let mut lines = code_lines(code, theme, body.width, big, &ui.code_look, ui.code_is_hidden(&code.id));
         // A code that is not digits stands in the middle of where they would be.
         while big && lines.len() < 4 {
             let at = if lines.len() == 2 { 0 } else { 2.min(lines.len()) };
@@ -1346,7 +1366,7 @@ fn coloured_value<'a>(value: &str, theme: &Theme) -> Line<'a> {
     Line::from(spans)
 }
 
-fn draw_generator(frame: &mut Frame, area: Rect, ui: &mut VaultUi, theme: &Theme) {
+fn draw_generator(frame: &mut Frame, area: Rect, ui: &mut VaultUi, theme: &Theme, show_bits: bool) {
     let [left, right] = Layout::horizontal([Constraint::Length(38), Constraint::Min(30)]).spacing(gutter(theme)).areas(area);
     let generator = &ui.generator;
     let look = PaneLook { title: Line::from(pane_title(theme, "Options", true)), note: Line::default(), shade: theme.surface, focused: true };
@@ -1375,6 +1395,7 @@ fn draw_generator(frame: &mut Frame, area: Rect, ui: &mut VaultUi, theme: &Theme
                 shown.extend(bar(12, ratio, if picked { theme.primary } else { theme.mid }, theme));
                 shown.push(Span::raw(" "));
             }
+            let value = fit(&value, usize::from(line.width).saturating_sub(width(label) + 6));
             shown.push(Span::styled(open, theme.faint()));
             shown.push(Span::styled(value, if picked { theme.title() } else { theme.body() }));
             shown.push(Span::styled(close, theme.faint()));
@@ -1415,9 +1436,11 @@ fn draw_generator(frame: &mut Frame, area: Rect, ui: &mut VaultUi, theme: &Theme
     // The short labels only keep to the long ones' column where there is room.
     let label_w = if inner.width >= 52 { 22 } else { 12 };
     let bar_w = inner.width.saturating_sub(label_w + 11).min(40);
-    let mut entropy = bar(bar_w, bits / 128.0, bits_colour, theme);
-    entropy.push(Span::styled(format!("  {bits:.0} bits"), theme.title()));
-    lines.push(fact("Randomness", label_w, entropy));
+    if show_bits {
+        let mut entropy = bar(bar_w, bits / 128.0, bits_colour, theme);
+        entropy.push(Span::styled(format!("  {bits:.0} bits"), theme.title()));
+        lines.push(fact("Randomness", label_w, entropy));
+    }
     if let Some(strength) = &generator.strength {
         let mut spans = if inner.width >= label_w + 28 { meter(strength.score, theme) } else { Vec::new() };
         if !spans.is_empty() {
@@ -1435,18 +1458,11 @@ fn draw_generator(frame: &mut Frame, area: Rect, ui: &mut VaultUi, theme: &Theme
     }
     let used = lines.len() as u16;
     frame.render_widget(Paragraph::new(lines), rest);
-    hint_bar(frame, kit::row(rest, used + 1), theme, &[("Enter", "make another"), ("c", "copy"), ("⇧←→", "faster")], Alignment::Left);
+    hint_bar(frame, kit::row(rest, used + 1), theme, if generator.knob() == Knob::Pattern { &[("Enter", "edit the pattern"), ("g", "make another"), ("c", "copy")] } else { &[("Enter", "make another"), ("c", "copy"), ("⇧←→", "faster")] }, Alignment::Left);
 }
 
-fn draw_health(frame: &mut Frame, area: Rect, ui: &mut VaultUi, theme: &Theme) {
-    ui.areas.health = area;
-    let Some(health) = &ui.health else {
-        empty(frame, area, theme, Glyph::Tab(3), "Checking…");
-        return;
-    };
-    let gap = gutter(theme).min(1);
-    let [top, rest] = Layout::vertical([Constraint::Length(5), Constraint::Min(0)]).spacing(gap).areas(area);
-    let score = health.score;
+/// The score, on a card of its own.
+fn draw_score(frame: &mut Frame, top: Rect, score: u8, theme: &Theme) {
     let colour = match score {
         0..50 => theme.danger,
         50..80 => theme.warn,
@@ -1481,12 +1497,29 @@ fn draw_health(frame: &mut Frame, area: Rect, ui: &mut VaultUi, theme: &Theme) {
         Line::from(Span::styled("Checked on this device. Nothing is sent anywhere.", theme.faint())),
     ];
     frame.render_widget(Paragraph::new(lines), inner);
+}
+
+fn draw_health(frame: &mut Frame, area: Rect, ui: &mut VaultUi, theme: &Theme, show_score: bool) {
+    ui.areas.health = area;
+    let Some(health) = &ui.health else {
+        empty(frame, area, theme, Glyph::Tab(3), "Checking…");
+        return;
+    };
+    let mut rest = area;
+    if show_score {
+        let gap = gutter(theme).min(1);
+        let [top, below] = Layout::vertical([Constraint::Length(5), Constraint::Min(0)]).spacing(gap).areas(area);
+        draw_score(frame, top, health.score, theme);
+        rest = below;
+    }
 
     let [groups, entries] = Layout::horizontal([Constraint::Length(34), Constraint::Min(20)]).spacing(gutter(theme)).areas(rest);
     let look = PaneLook { title: Line::from(pane_title(theme, "Findings", true)), note: Line::default(), shade: theme.surface, focused: true };
     let inner = pane(frame, groups, theme, look);
-    for (n, (label, _, _)) in HEALTH_GROUPS.iter().take(ui.health_groups()).enumerate() {
-        let line = kit::row(inner, n as u16);
+    let shown = ui.health_shown();
+    for (down, n) in shown.iter().copied().enumerate() {
+        let label = HEALTH_GROUPS[n].0;
+        let line = kit::row(inner, down as u16);
         if line.height == 0 {
             break;
         }
@@ -1509,11 +1542,12 @@ fn draw_health(frame: &mut Frame, area: Rect, ui: &mut VaultUi, theme: &Theme) {
     }
 
     let rows = ui.health_lines(ui.health_group);
-    let title = HEALTH_GROUPS.get(ui.health_group).map_or("", |g| g.0);
+    let title = HEALTH_GROUPS.get(ui.health_group).filter(|_| !shown.is_empty()).map_or("", |g| g.0);
     let look = PaneLook { title: Line::from(pane_title(theme, title, false)), note: Line::default(), shade: theme.surface, focused: false };
     let inner = pane(frame, entries, theme, look);
     if rows.is_empty() {
-        empty(frame, inner, theme, Glyph::Done, "Nothing to fix here");
+        let text = if shown.is_empty() { "Settings has every kind of problem turned off" } else { "Nothing to fix here" };
+        empty(frame, inner, theme, Glyph::Done, text);
         return;
     }
     // Each line with the item number it stands for, so the cursor and clicks skip headings.
@@ -1531,7 +1565,11 @@ fn draw_health(frame: &mut Frame, area: Rect, ui: &mut VaultUi, theme: &Theme) {
     let picked_line = numbered.iter().position(|n| *n == Some(ui.health_at)).unwrap_or(0);
     let fits = usize::from(inner.height);
     let skip = picked_line.saturating_sub(fits.saturating_sub(1));
-    let keys: &[(&str, &str)] = if ui.health_group == vault::IGNORED_GROUP { &[("i", "count again")] } else { &[("Enter", "open"), ("i", "ignore")] };
+    let keys: &[(&str, &str)] = if ui.health_group == vault::IGNORED_GROUP { &[("i", "count again")] } else if ui.health_group == vault::DUPLICATES_GROUP {
+        &[("Enter", "open"), ("m", "merge"), ("i", "ignore")]
+    } else {
+        &[("Enter", "open"), ("i", "ignore")]
+    };
     for (down, (row, n)) in rows.iter().zip(&numbered).skip(skip).take(fits).enumerate() {
         let line = kit::row(inner, down as u16);
         let (id, check) = match row {
@@ -1579,7 +1617,7 @@ fn setting_value(setting: Setting, ui: &VaultUi, theme: &Theme, prefs: &crate::s
         Setting::Motion => (String::new(), Some(prefs.motion)),
         Setting::LockAfter => (settings::minutes(prefs.lock_minutes), None),
         Setting::ClipSeconds => (settings::seconds(prefs.clip_seconds), None),
-        Setting::RevealSeconds => (settings::seconds(prefs.reveal_seconds), None),
+        Setting::RevealSeconds => (settings::reveal(prefs.reveal_seconds), None),
         Setting::Shelf => (if ui.shelf_open { "open" } else { "closed" }.to_owned(), Some(ui.shelf_open)),
         Setting::VaultName => (ui.engine.name.clone(), None),
         Setting::TrashDays => (
@@ -1591,9 +1629,21 @@ fn setting_value(setting: Setting, ui: &VaultUi, theme: &Theme, prefs: &crate::s
             None,
         ),
         Setting::SyncSettings => (String::new(), Some(prefs.sync_settings)),
-        Setting::SkipLocal => (String::new(), Some(prefs.health_skip_local)),
+        Setting::CodeSort => (if prefs.code_sort == "name" { "by name" } else { "as in the vault" }.to_owned(), None),
+        Setting::GenMode => {
+            let known = settings::GEN_MODES.iter().find(|(mode, _)| *mode == prefs.gen_mode);
+            (known.map_or_else(|| format!("{}, set in the app", prefs.gen_mode), |(_, name)| (*name).to_owned()), None)
+        }
+        Setting::GenLength => (prefs.gen_length.to_string(), None),
+        Setting::GenWords => (prefs.gen_words.to_string(), None),
+        Setting::HealthChecks => {
+            let all = HEALTH_GROUPS.iter().filter(|(_, _, check)| !check.is_empty());
+            let listed = all.clone().filter(|(_, _, check)| !prefs.health_hidden.iter().any(|hidden| hidden == check)).count();
+            (format!("{listed} of {}", all.count()), None)
+        }
+        Setting::Panic if ui.engine.app_folder().is_none() => ("app vault only".to_owned(), None),
         Setting::IntoApp if ui.engine.app_folder().is_some() => ("already there".to_owned(), None),
-        Setting::Password | Setting::Import | Setting::Export | Setting::AddDevice | Setting::IntoApp => (String::new(), None),
+        _ => (String::new(), setting.synced_toggle().and_then(|key| prefs.synced(key).as_bool())),
     }
 }
 
@@ -1680,6 +1730,7 @@ fn draw_settings(frame: &mut Frame, area: Rect, ui: &mut VaultUi, theme: &Theme,
     let app_note = "This vault is the WM Pass app's, so the app's own timer is taken each time it opens.";
     let keys: Vec<(&str, &str)> = match setting {
         Setting::Theme => vec![("←→", "change"), ("Enter", "see them all")],
+        Setting::CodeSort | Setting::GenMode => vec![("←→", "change")],
         _ => match setting.look() {
             Look::Toggle => vec![("Enter", "turn on or off")],
             Look::Steps => vec![("←→", "change"), ("Enter", "type a value")],
@@ -1860,18 +1911,23 @@ fn draw_overlay(frame: &mut Frame, area: Rect, overlay: &mut Overlay, theme: &Th
         Overlay::Palette { input, at } => draw_palette(frame, area, theme, input, *at),
         Overlay::Confirm { title, body, danger, .. } => {
             let colour = if *danger { theme.danger } else { theme.primary };
-            let inner = popup(frame, area, 60, 8, theme, title, colour);
-            let words = Rect { height: inner.height.saturating_sub(2), ..inner };
-            frame.render_widget(Paragraph::new(Span::styled(body.clone(), theme.body())).wrap(Wrap { trim: true }), words);
+            // As tall as its words, which say what cannot be undone and must all be seen.
+            let words = Paragraph::new(Span::styled(body.clone(), theme.body())).wrap(Wrap { trim: true });
+            let lines = wrapped(body, 54, true).len() as u16;
+            let inner = popup(frame, area, 60, (lines + 4).max(8), theme, title, colour);
+            frame.render_widget(words, Rect { height: inner.height.saturating_sub(2), ..inner });
             let row = Rect { y: inner.bottom().saturating_sub(1), height: 1, ..inner };
             buttons(frame, row, theme, &[('y', "Yes", Some(colour)), ('n', "No", None)], Alignment::Left);
         }
         Overlay::Prompt { title, hint, input, secret, .. } => {
-            let inner = popup(frame, area, 70, 9, theme, title, theme.primary);
-            frame.render_widget(Paragraph::new(Span::styled(hint.clone(), theme.dim())).wrap(Wrap { trim: true }), Rect { height: 2.min(inner.height), ..inner });
+            let lines = (wrapped(hint, 64, true).len() as u16).max(2);
+            let inner = popup(frame, area, 70, lines + 7, theme, title, theme.primary);
+            // A small screen keeps the box, and loses the last of the words.
+            let lines = lines.min(inner.height.saturating_sub(5)).max(2);
+            frame.render_widget(Paragraph::new(Span::styled(hint.clone(), theme.dim())).wrap(Wrap { trim: true }), Rect { height: lines.min(inner.height), ..inner });
             let look = BoxLook { label: "", secret: *secret, focused: true, placeholder: "" };
             // Without lines around it, the box has its row above to itself already.
-            let down = 2;
+            let down = lines;
             if let Some(at) = text_box(frame, Rect { y: inner.y + down, height: 3, ..inner }.intersection(inner), theme, input, &look) {
                 frame.set_cursor_position(at);
             }
@@ -1905,6 +1961,20 @@ fn draw_overlay(frame: &mut Frame, area: Rect, overlay: &mut Overlay, theme: &Th
         Overlay::Editor(editor) => draw_editor(frame, area, editor, theme, ui),
         Overlay::Link(link) => draw_link(frame, area, link, theme),
         Overlay::Restore(ui) => draw_restore(frame, area, ui, theme),
+        Overlay::Notice { title, body, scroll } => {
+            let lines = wrapped(body.as_str(), 70, true);
+            let inner = popup(frame, area, 76, (lines.len() as u16 + 4).min(area.height.saturating_sub(2)), theme, title, theme.primary);
+            let [words, _, foot] = Layout::vertical([Constraint::Min(0), Constraint::Length(1), Constraint::Length(1)]).areas(inner);
+            let fits = usize::from(words.height);
+            let lines = wrapped(body.as_str(), usize::from(words.width.saturating_sub(1)), true);
+            *scroll = (*scroll).min(lines.len().saturating_sub(fits) as u16);
+            for (down, line) in lines.iter().skip(usize::from(*scroll)).take(fits).enumerate() {
+                frame.render_widget(Paragraph::new(Span::styled(line.clone(), theme.body())), kit::row(words, down as u16));
+            }
+            kit::scrollbar(frame, Rect { width: words.width + 1, ..words }, theme, usize::from(*scroll), fits, lines.len());
+            let keys: &[(&str, &str)] = if lines.len() > fits { &[("↑↓", "scroll"), ("Esc", "close")] } else { &[("Esc", "close")] };
+            hint_bar(frame, foot, theme, keys, Alignment::Left);
+        }
         Overlay::WifiCode { ssid, qr } => draw_wifi_code(frame, area, ssid, qr, theme),
     }
 }
@@ -2126,6 +2196,19 @@ fn draw_editor(frame: &mut Frame, area: Rect, editor: &Editor, theme: &Theme, ui
             ])),
             error,
         );
+    } else if editor.confirm_key {
+        frame.render_widget(
+            Paragraph::new(Line::from(vec![
+                Span::styled("Replace the key that is here?  ", Style::new().fg(theme.warn).add_modifier(Modifier::BOLD)),
+                Span::styled("y", theme.key()),
+                Span::styled(" replace  ", theme.dim()),
+                Span::styled("any other key", theme.key()),
+                Span::styled(" keep it", theme.dim()),
+            ])),
+            error,
+        );
+    } else if let Some(note) = editor.note.as_ref().filter(|_| editor.error.is_none()) {
+        frame.render_widget(Paragraph::new(Span::styled(format!("{} {note}", theme.g.get(Glyph::Done)), Style::new().fg(theme.ok))), error);
     } else if let Some(e) = &editor.error {
         frame.render_widget(Paragraph::new(Span::styled(format!("{} {e}", theme.g.get(Glyph::Problem)), Style::new().fg(theme.danger))), error);
     }
@@ -2139,13 +2222,15 @@ fn draw_editor(frame: &mut Frame, area: Rect, editor: &Editor, theme: &Theme, ui
     if row.slot == Slot::Custom {
         keys.insert(1, ("^O", if row.secret { "unhide" } else { "hide" }));
         keys.insert(1, ("^X", "remove"));
-    } else if row.slot == Slot::Question && row.index.is_none() {
+    } else if row.slot == Slot::Question {
         keys.insert(1, ("^X", "remove"));
     } else if !row.is_action() {
         keys.insert(1, ("^N", "add field"));
     }
     if row.input == "password" {
         keys.insert(1, ("^G", "generate"));
+    } else if editor.on_ssh_key() {
+        keys.insert(1, ("^G", "make a new key"));
     }
     if row.secret && !row.is_action() {
         keys.insert(1, ("^R", if editor.show { "hide" } else { "show" }));
@@ -2169,10 +2254,10 @@ fn draw_help(frame: &mut Frame, area: Rect, theme: &Theme, scroll: &mut u16) {
         ("Anywhere", &[("1-5", "go to a tab"), (": or ^K", "commands"), ("^L", "lock now"), ("^T", "themes"), ("?", "this list"), ("q", "quit")]),
         ("Moving", &[("↑↓ or j k", "move"), ("←→ or h l", "pane"), ("Tab", "next pane"), ("g G", "top, bottom"), ("Enter", "open")]),
         ("Search", &[("/", "search"), ("Esc", "clear"), ("tag:work", "by tag"), ("kind:card", "by kind"), ("has:otp", "with codes"), ("weak reused old", "health")]),
-        ("In the editor", &[("Tab ⇧Tab", "next, back"), ("^S Esc", "save, cancel"), ("^N ^X", "add or remove a field"), ("^O", "hide a field's value"), ("^G ^R", "generate, show"), ("→", "take the value offered")]),
+        ("In the editor", &[("Tab ⇧Tab", "next, back"), ("^S Esc", "save, cancel"), ("^N ^X", "add, remove a field"), ("^O", "hide a field's value"), ("^G ^R", "make password or key, show"), ("→", "take the value offered")]),
         ("Item", &[("c", "copy password"), ("u", "copy username"), ("t", "copy code"), ("r", "show password"), ("e n", "edit, new"), ("d", "trash"), ("f p", "favorite, pin"), ("m + -", "folder, tags"), ("a", "attach a file"), ("w", "Wi-Fi QR code"), ("Space", "mark, to act on several")]),
-        ("In an item", &[("r Space", "show or hide"), ("y Enter", "copy the line"), ("o", "save a file")]),
-        ("Elsewhere", &[("u D", "trash: restore, delete for good"), ("i r", "Health: ignore, check again"), ("R D", "a sidebar tag: rename, delete"), ("←→ Enter", "Settings: change, open")]),
+        ("In an item", &[("r Space", "show or hide"), ("y Enter", "copy the line"), ("o", "save a file"), ("x", "remove a file or link")]),
+        ("Elsewhere", &[("u D", "trash: restore, delete for good"), ("i r m", "Health: ignore, recheck, merge"), ("p s", "Generator: presets, save login"), ("R D", "tag, folder: rename, remove"), ("←→ Enter", "Settings: change, open")]),
     ];
     let [body, _, foot] = Layout::vertical([Constraint::Min(0), Constraint::Length(1), Constraint::Length(1)]).areas(inner);
     // Side by side where there is room, one under the other where there is not, and scrolled
@@ -2456,7 +2541,9 @@ fn draw_link(frame: &mut Frame, area: Rect, link: &LinkUi, theme: &Theme) {
             }
             let mut lines = vec![
                 Line::from(vec![Span::styled("1  ", theme.brand()), Span::styled("On the device that has your vault, open", Style::new().fg(theme.text))]),
-                Line::from(vec![Span::raw("   "), Span::styled("Settings › Sync and accounts › Add a new device", Style::new().fg(theme.accent).add_modifier(Modifier::BOLD))]),
+                Line::from(vec![Span::raw("   "), Span::styled("Settings › Sync and accounts", Style::new().fg(theme.accent).add_modifier(Modifier::BOLD))]),
+                Line::from(vec![Span::raw("   "), Span::styled("On a computer: ", theme.faint()), Span::styled("Add a new device", Style::new().fg(theme.text))]),
+                Line::from(vec![Span::raw("   "), Span::styled("On a phone: ", theme.faint()), Span::styled("Add a device, No, it has no vault yet", Style::new().fg(theme.text))]),
                 Line::default(),
                 Line::from(vec![Span::styled("2  ", theme.brand()), Span::styled("Then do one of these:", Style::new().fg(theme.text))]),
             ];

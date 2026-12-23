@@ -5,11 +5,11 @@
 //! When another program, such as a sync client, writes the file meanwhile, its copy is
 //! merged in before the next write rather than overwritten.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use wmpass_session::{Call, Reply, Service, SessionError};
@@ -17,6 +17,9 @@ use zeroize::Zeroizing;
 
 use crate::app_folder;
 use crate::store;
+
+mod access;
+pub use access::{Check, Proof, Slot, Way, check_shares, recover};
 
 /// The time now, in milliseconds.
 pub fn now_ms() -> u64 {
@@ -46,6 +49,8 @@ pub struct Row {
     pub has_passkey: bool,
     pub attachments: usize,
     pub modified_ms: u64,
+    /// When it deletes itself for good, if it is set to.
+    pub destroy_at_ms: Option<u64>,
 }
 
 /// A field of an entry's kind.
@@ -113,6 +118,15 @@ pub struct Revision {
     pub at_ms: u64,
 }
 
+/// When an entry's password is due to be changed.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct Reminders {
+    pub change_every_days: Option<u32>,
+    pub expires_ms: Option<u64>,
+    pub warn_days: u32,
+}
+
 /// Everything about one entry except its secrets.
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default)]
@@ -134,6 +148,7 @@ pub struct Detail {
     pub change_password: Option<String>,
     /// The items this one lists under Linked.
     pub links: Vec<String>,
+    pub reminders: Reminders,
 }
 
 /// The vault's own settings.
@@ -206,8 +221,20 @@ pub struct Health {
     pub missing_two_factor: Vec<String>,
     pub insecure_url: Vec<String>,
     pub duplicates: Vec<Vec<String>>,
+    /// Items sharing a password that look like one account saved twice.
+    pub similar: Vec<Vec<String>>,
     pub expiring: Vec<String>,
     pub score: u8,
+}
+
+/// An item in a merge, as the plan names it.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct MergeItem {
+    pub id: String,
+    pub title: String,
+    pub subtitle: String,
+    pub changed_ms: u64,
 }
 
 /// How strong a password looks.
@@ -219,6 +246,18 @@ pub struct Strength {
     pub crack_fast_hash: String,
     pub warning: Option<String>,
     pub suggestions: Vec<String>,
+}
+
+/// Two passwords held against each other.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct Compared {
+    pub first: Strength,
+    pub second: Strength,
+    /// `first`, `second` or `even`.
+    pub winner: String,
+    /// How many times harder to guess the winner is.
+    pub factor: f64,
 }
 
 /// What an import found, before it is applied.
@@ -262,6 +301,9 @@ pub struct Engine {
     /// time, so a change shows only in what they hold: `digest` is the file's hash.
     root: Option<PathBuf>,
     digest: Option<[u8; 32]>,
+    /// The attachments the vault refers to as last written, which no removal may take: a merged
+    /// item and the one in the trash it came from name the same file.
+    referenced: HashSet<String>,
 }
 
 fn reply_json<T: DeserializeOwned>(reply: &Reply) -> Result<T, String> {
@@ -278,6 +320,16 @@ fn secret_text(reply: Reply) -> Result<Zeroizing<String>, String> {
     Ok(Zeroizing::new(text.to_owned()))
 }
 
+/// The settings for a new key, which follow the computer's memory as the desktop app's do.
+fn kdf() -> Value {
+    crate::machine::memory_gib().map_or_else(|| json!({}), |gib| json!({"memory_gib": gib}))
+}
+
+/// Why the door refuses every password until `at`, in ms since 1970.
+pub fn waiting_text(at: u64) -> String {
+    format!("Too many wrong passwords. Try again in {} min", at.saturating_sub(now_ms()).div_ceil(60_000))
+}
+
 /// Creates a vault file and opens it. A folder makes the vault in the desktop app's folder
 /// there, beside a decoy, as the app makes its first one.
 pub fn create(path: &Path, name: &str, password: &[u8], device: u32) -> Result<Engine, String> {
@@ -288,7 +340,7 @@ pub fn create(path: &Path, name: &str, password: &[u8], device: u32) -> Result<E
         return Err(format!("{} already exists", path.display()));
     }
     let mut service = Service::new(device);
-    let args = json!({"name": name}).to_string();
+    let args = json!({"name": name, "kdf": kdf()}).to_string();
     let reply = service
         .call("vault.create", Call { args: &args, secret: password, now_ms: now_ms(), ..Call::default() })
         .map_err(err)?;
@@ -302,6 +354,7 @@ pub fn create(path: &Path, name: &str, password: &[u8], device: u32) -> Result<E
         known: None,
         root: None,
         digest: None,
+        referenced: HashSet::new(),
     };
     engine.save()?;
     Ok(engine)
@@ -309,7 +362,7 @@ pub fn create(path: &Path, name: &str, password: &[u8], device: u32) -> Result<E
 
 fn create_in_folder(root: &Path, name: &str, password: &[u8], device: u32) -> Result<Engine, String> {
     let mut service = Service::new(device);
-    let args = json!({"name": name}).to_string();
+    let args = json!({"name": name, "kdf": kdf()}).to_string();
     let reply = service
         .call("vault.create", Call { args: &args, secret: password, now_ms: now_ms(), ..Call::default() })
         .map_err(err)?;
@@ -323,6 +376,7 @@ fn create_in_folder(root: &Path, name: &str, password: &[u8], device: u32) -> Re
         known: None,
         root: Some(root.to_owned()),
         digest: None,
+        referenced: HashSet::new(),
     };
     engine.save()?;
     // A decoy that never changes, so a hidden vault's unchanging file is nothing unusual. Its
@@ -378,6 +432,7 @@ fn unlock_folder(root: &Path, password: &[u8], key_file: Option<&[u8]>, device: 
                     known: None,
                     root: Some(root.to_owned()),
                     digest: Some(*blake3::hash(file).as_bytes()),
+                    referenced: HashSet::new(),
                 }),
                 rollback,
             ))
@@ -438,6 +493,7 @@ pub fn unlock(path: &Path, password: &[u8], key_file: Option<&[u8]>, device: u32
                     known: store::stamp(path),
                     root: None,
                     digest: None,
+                    referenced: HashSet::new(),
                 }),
                 rollback,
             ))
@@ -473,12 +529,14 @@ impl Engine {
 
     /// Runs a change and writes the file.
     fn change(&mut self, method: &str, args: &Value, secret: &[u8]) -> Result<Reply, String> {
-        if self.read_only {
-            return Err("this vault is read-only".to_owned());
-        }
+        self.writable()?;
         let reply = self.call(method, args, secret, &[])?;
         self.save()?;
         Ok(reply)
+    }
+
+    fn writable(&self) -> Result<(), String> {
+        if self.read_only { Err("this vault is read-only".to_owned()) } else { Ok(()) }
     }
 
     /// The desktop app's folder, when this is its vault.
@@ -561,22 +619,51 @@ impl Engine {
         }
         let reply = self.call("vault.save", &json!({}), &[], &[])?;
         let file = reply.blobs.first().ok_or("nothing came back to write")?;
+        let info: Value = reply_json(&reply)?;
+        self.referenced = info["blobs"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_owned)).collect();
         if let Some(root) = self.root.clone() {
             // The app's folder: no backup file beside it, which would be one more file in
             // `vaults/`, and the decoy and the times kept as the app keeps them.
             app_folder::write(&self.path, file)?;
             self.digest = Some(*blake3::hash(file).as_bytes());
             let length = file.len();
-            let info: Value = reply_json(&reply)?;
             store::remember_generation(file, info["generation"].as_u64().unwrap_or(0));
             let partner = self.view::<Value>("vault.chaff_name", &json!({}))?["name"].as_str().unwrap_or_default().to_owned();
             return app_folder::cover_tracks(&root, &partner, length, |n| self.chaff(n));
         }
         store::write_atomic(&self.path, file)?;
-        let info: Value = reply_json(&reply)?;
         store::remember_generation(file, info["generation"].as_u64().unwrap_or(0));
         self.known = store::stamp(&self.path);
         Ok(())
+    }
+
+    /// Deletes for good what is due: items past their time in the trash, and those set to destroy
+    /// themselves. The file is written first and attachments go after, so a failure between the
+    /// two leaves a file nobody refers to and never an item without its file. Returns how many
+    /// items went.
+    pub fn sweep(&mut self) -> Result<usize, String> {
+        if self.read_only {
+            return Ok(0);
+        }
+        let before = self.info()?.entries;
+        let reply = self.call("vault.sweep", &json!({}), &[], &[])?;
+        // The reply names only attachments, and an item may have none.
+        let gone = before.saturating_sub(self.info()?.entries);
+        if gone > 0 {
+            self.save()?;
+            self.delete_blobs(&reply);
+        }
+        Ok(gone)
+    }
+
+    /// Takes in another copy of this vault from a file: a vault file, or a backup. Returns how
+    /// many copies of this vault it held.
+    pub fn merge_file(&mut self, file: &Path) -> Result<usize, String> {
+        self.writable()?;
+        let blobs = store::blob_dir(&self.path);
+        let merged = crate::restore::merge_backup(file, &blobs, |copy| self.call("vault.merge", &json!({}), &[], &[copy]).map(drop))?;
+        self.save()?;
+        Ok(merged)
     }
 
     /// The settings other devices left in the vault, by key.
@@ -644,6 +731,9 @@ impl Engine {
 
     /// The next code of a counter-based entry, which uses it up.
     pub fn hotp_next(&mut self, id: &str) -> Result<Zeroizing<String>, String> {
+        if self.read_only {
+            return Err("this vault is read-only, so its counter-based code cannot be used up".to_owned());
+        }
         let reply = self.change("otp.hotp_next", &json!({"id": id}), &[])?;
         secret_text(reply)
     }
@@ -672,12 +762,36 @@ impl Engine {
         self.change("entry.set_secret", &json!({"id": id, "field": field}), value).map(drop)
     }
 
-    /// Sets or clears the one-time code, from an `otpauth://` link or a bare seed.
-    pub fn set_otp(&mut self, id: &str, value: Option<&[u8]>) -> Result<(), String> {
+    /// Sets or clears the one-time code, from an `otpauth://` link or a bare seed. `issuer` names
+    /// who it is for.
+    pub fn set_otp(&mut self, id: &str, value: Option<&[u8]>, issuer: Option<&str>) -> Result<(), String> {
         match value {
-            Some(value) => self.change("entry.otp_set", &json!({"id": id}), value).map(drop),
+            Some(value) => {
+                let mut args = json!({"id": id});
+                if let Some(issuer) = issuer {
+                    args["issuer"] = json!(issuer);
+                }
+                self.change("entry.otp_set", &args, value).map(drop)
+            }
             None => self.change("entry.otp_set", &json!({"id": id, "clear": true}), &[]).map(drop),
         }
+    }
+
+    /// Makes an authenticator code a login, for a username and password beside it.
+    pub fn convert(&mut self, id: &str) -> Result<(), String> {
+        self.change("entry.convert", &json!({"id": id, "kind": "login"}), &[]).map(drop)
+    }
+
+    /// Reminds to change an item's password every so many days, or never. A date it runs out on
+    /// and how early to warn stay as they are.
+    pub fn set_reminder(&mut self, id: &str, days: Option<u32>) -> Result<(), String> {
+        let reminders = Reminders { change_every_days: days, ..self.detail(id)?.reminders };
+        self.set_common(id, json!({ "reminders": reminders }))
+    }
+
+    /// Sets an item to delete itself for good at a time, or keeps it.
+    pub fn set_destroy(&mut self, id: &str, at_ms: Option<u64>) -> Result<(), String> {
+        self.set_common(id, json!({ "destroy_at_ms": at_ms }))
     }
 
     /// Writes a field the user added: the one at `index`, or a new one at the end. `kind` is
@@ -694,6 +808,45 @@ impl Engine {
     /// Writes a login's security question and its answer: the one at `index`, or a new one.
     pub fn set_question(&mut self, id: &str, index: Option<usize>, question: &str, answer: &[u8]) -> Result<(), String> {
         self.change("entry.question_set", &json!({"id": id, "index": index, "question": question}), answer).map(drop)
+    }
+
+    /// Changes a security question's words. Its answer stays where it is.
+    pub fn rename_question(&mut self, id: &str, index: usize, question: &str) -> Result<(), String> {
+        self.change("entry.question_meta", &json!({"id": id, "index": index, "question": question}), &[]).map(drop)
+    }
+
+    /// Takes away a security question and its answer.
+    pub fn remove_question(&mut self, id: &str, index: usize) -> Result<(), String> {
+        self.change("entry.question_remove", &json!({"id": id, "index": index}), &[]).map(drop)
+    }
+
+    /// The tag a new item's site is known for, if a list knows it. The classifier's guess is left
+    /// out, as in the apps: a wrong tag costs a hunt to undo.
+    pub fn site_tag(&mut self, id: &str) -> Option<String> {
+        let found: Value = self.view("categorise.suggest", &json!({"id": id})).ok()?;
+        found["site"].as_str().filter(|_| found["site_source"] != "guess").map(str::to_owned)
+    }
+
+    /// The items a merge would fold together, and the fields they fill differently whose losing
+    /// values can be kept beside the winner.
+    pub fn merge_plan(&mut self, ids: &[String]) -> Result<(Vec<MergeItem>, Vec<String>), String> {
+        let plan: Value = self.view("entries.merge_plan", &json!({"ids": ids}))?;
+        let items = serde_json::from_value(plan["items"].clone()).map_err(|e| format!("unexpected reply: {e}"))?;
+        let both = plan["questions"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|q| matches!(q["both"].as_str(), Some("field" | "joined")))
+            .filter_map(|q| q["key"].as_str().map(str::to_owned))
+            .collect();
+        Ok((items, both))
+    }
+
+    /// Folds items into `keep`, whose own values win, and sends the rest to the trash. Nobody is
+    /// asked about each field here, so every value that loses is kept.
+    pub fn merge_entries(&mut self, keep: &str, ids: &[String]) -> Result<(), String> {
+        let (_, both) = self.merge_plan(ids)?;
+        self.change("entries.merge", &json!({"keep": keep, "ids": ids, "both": both}), &[]).map(drop)
     }
 
     /// The vault's own settings: its name, how long the trash keeps things, how many past values
@@ -715,19 +868,6 @@ impl Engine {
         self.change("vault.prefs", &json!({"trash_days": trash_days, "history_limit": history_limit}), &[]).map(drop)
     }
 
-    /// Whether this is the vault's password.
-    pub fn verify(&mut self, password: &[u8]) -> Result<bool, String> {
-        let reply = self.call("vault.verify", &json!({}), password, &[])?;
-        Ok(reply_json::<Value>(&reply)?["ok"].as_bool().unwrap_or(false))
-    }
-
-    /// Changes the password that opens the vault, as the apps do: the first slot in use.
-    pub fn change_password(&mut self, password: &[u8]) -> Result<(), String> {
-        let slots: Vec<Value> = self.view("slot.list", &json!({}))?;
-        let index = slots.first().and_then(|s| s["index"].as_u64()).and_then(|i| usize::try_from(i).ok()).unwrap_or(0);
-        self.change("vault.change_password", &json!({"index": index}), password).map(drop)
-    }
-
     /// Changes what every kind shares: title, tags, folder, flags.
     pub fn set_common(&mut self, id: &str, changes: Value) -> Result<(), String> {
         let mut args = changes;
@@ -746,12 +886,13 @@ impl Engine {
         Ok(())
     }
 
+    /// Deletes the attachments a change let go of, once the file is written without them.
     fn delete_blobs(&self, reply: &Reply) {
         let gone: Value = serde_json::from_str(&reply.json).unwrap_or_default();
         let dir = store::blob_dir(&self.path);
         for name in gone["delete_blobs"].as_array().into_iter().flatten().filter_map(Value::as_str) {
             // Names come from the vault; one with a path in it is not ours to delete.
-            if !name.contains(['/', '\\']) && !name.contains("..") {
+            if !name.contains(['/', '\\']) && !name.contains("..") && !self.referenced.contains(name) {
                 let _ = std::fs::remove_file(dir.join(name));
             }
         }
@@ -769,6 +910,16 @@ impl Engine {
         let reply = self.change("folder.add", &json!({"name": name}), &[])?;
         let made: Value = reply_json(&reply)?;
         made["id"].as_str().map(str::to_owned).ok_or_else(|| "no id came back".to_owned())
+    }
+
+    /// Renames a folder.
+    pub fn rename_folder(&mut self, id: &str, name: &str) -> Result<(), String> {
+        self.change("folder.rename", &json!({"id": id, "name": name}), &[]).map(drop)
+    }
+
+    /// Takes a folder away. The items in it stay, in no folder.
+    pub fn remove_folder(&mut self, id: &str) -> Result<(), String> {
+        self.change("folder.remove", &json!({"id": id}), &[]).map(drop)
     }
 
     /// The QR code another phone reads to join a Wi-Fi item's network. The engine builds it, so
@@ -825,10 +976,38 @@ impl Engine {
         Ok((secret_text(reply)?, bits))
     }
 
-    /// Rates a password.
-    pub fn strength(&mut self, password: &str) -> Result<Strength, String> {
-        let reply = self.call("strength.assess", &json!({}), password.as_bytes(), &[])?;
+    /// Generates a password that a site's published rules allow, or `None` for a site with none
+    /// on the list. `site` is an address or a host.
+    pub fn generate_for_site(&mut self, site: &str, length: u32) -> Option<Zeroizing<String>> {
+        let reply = self.call("gen.for_site", &json!({"domain": site, "length": length}), &[], &[]).ok()?;
+        let about: Value = reply_json(&reply).ok()?;
+        if about["site_rules"] == true { secret_text(reply).ok() } else { None }
+    }
+
+    /// The generator's ready-made recipes, by name.
+    pub fn presets(&mut self) -> Result<Vec<(String, Value)>, String> {
+        let list: Vec<Value> = self.view("gen.presets", &json!({}))?;
+        Ok(list.into_iter().filter_map(|p| Some((p["name"].as_str()?.to_owned(), p["recipe"].clone()))).collect())
+    }
+
+    /// Rates a password. What is in `context`, such as the item's name, is an easy guess in it.
+    pub fn strength(&mut self, password: &str, context: &[&str]) -> Result<Strength, String> {
+        let reply = self.call("strength.assess", &json!({ "context": context }), password.as_bytes(), &[])?;
         reply_json(&reply)
+    }
+
+    /// Holds two passwords against each other.
+    pub fn compare(&mut self, first: &str, second: &str) -> Result<Compared, String> {
+        let reply = self.call("strength.compare", &json!({}), &[], &[first.as_bytes(), second.as_bytes()])?;
+        reply_json(&reply)
+    }
+
+    /// A new SSH key: the private key, the public one and its fingerprint. Nothing is saved.
+    pub fn new_ssh_key(&mut self, comment: &str) -> Result<(Zeroizing<String>, String, String), String> {
+        let reply = self.call("ssh.new", &json!({ "comment": comment }), &[], &[])?;
+        let about: Value = reply_json(&reply)?;
+        let part = |key: &str| about[key].as_str().unwrap_or_default().to_owned();
+        Ok((secret_text(reply)?, part("public_key"), part("fingerprint")))
     }
 
     /// Reads a file from another app, without changing anything yet. `key_file` is a
@@ -890,13 +1069,24 @@ impl Engine {
     pub fn add_attachment(&mut self, id: &str, file: &Path) -> Result<(), String> {
         let data = Zeroizing::new(store::read(file)?);
         let name = file.file_name().map_or_else(|| "file".to_owned(), |n| n.to_string_lossy().into_owned());
-        let reply = self.call("attachment.add", &json!({"id": id, "name": name, "mime": mime_of(&name)}), &[], &[&data])?;
+        let reply = self.call("attachment.add", &json!({"id": id, "name": name, "mime": wmpass_core::vault::mime_of(&name)}), &[], &[&data])?;
         let made: Value = reply_json(&reply)?;
         let blob = made["blob"].as_str().ok_or("no name came back")?;
         let dir = store::blob_dir(&self.path);
-        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-        std::fs::write(dir.join(blob), reply.blobs.first().ok_or("nothing came back")?).map_err(|e| e.to_string())?;
+        let sealed = reply.blobs.first().ok_or("nothing came back")?;
+        if let Err(e) = std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(dir.join(blob), sealed)) {
+            // Or the next save would list a file that is not there.
+            let _ = self.call("attachment.remove", &json!({"id": id, "blob": blob}), &[], &[]);
+            return Err(e.to_string());
+        }
         self.save()
+    }
+
+    /// Takes a file off an entry and deletes it.
+    pub fn remove_attachment(&mut self, id: &str, blob: &str) -> Result<(), String> {
+        let reply = self.change("attachment.remove", &json!({"id": id, "blob": blob}), &[])?;
+        self.delete_blobs(&reply);
+        Ok(())
     }
 }
 
@@ -915,22 +1105,6 @@ pub enum Secret {
     History(usize),
     /// The current one-time code.
     Code,
-}
-
-fn mime_of(name: &str) -> &'static str {
-    let lower = name.to_lowercase();
-    let ext = lower.rsplit('.').next().unwrap_or("");
-    match ext {
-        "png" => "image/png",
-        "jpg" | "jpeg" => "image/jpeg",
-        "gif" => "image/gif",
-        "webp" => "image/webp",
-        "pdf" => "application/pdf",
-        "txt" | "md" => "text/plain",
-        "json" => "application/json",
-        "zip" => "application/zip",
-        _ => "application/octet-stream",
-    }
 }
 
 #[cfg(test)]
@@ -982,6 +1156,137 @@ mod tests {
         second.create("note", "From two", &serde_json::Map::new(), &[]).expect("two");
         let titles: Vec<String> = second.list("", "title").expect("list").into_iter().map(|r| r.title).collect();
         assert_eq!(titles, ["From one", "From two"]);
+    }
+
+    #[test]
+    fn what_is_due_goes_for_good_with_its_files() {
+        let dir = tempfile::tempdir().expect("dir");
+        let path = dir.path().join("t.wmvault");
+        let mut engine = create(&path, "Test", b"pw", 1).expect("create");
+        let none = serde_json::Map::new();
+        let [old, fresh, due, kept] = ["Old", "Fresh", "Due", "Kept"].map(|t| engine.create("note", t, &none, &[]).expect("note"));
+        let file = dir.path().join("scan.pdf");
+        std::fs::write(&file, b"a scan").expect("file");
+        for id in [&due, &kept] {
+            engine.add_attachment(id, &file).expect("attach");
+        }
+        let blobs = |engine: &Engine| std::fs::read_dir(store::blob_dir(engine.path())).expect("blobs").count();
+        assert_eq!(blobs(&engine), 2);
+
+        // One went to the trash long ago and one just now; a third was set to destroy itself.
+        let args = json!({"ids": [old], "op": "trash"}).to_string();
+        let long_ago = now_ms() - 400 * 86_400_000;
+        engine.service.call("entries.bulk", Call { args: &args, handle: engine.handle, now_ms: long_ago, ..Call::default() }).expect("trash");
+        engine.bulk(&[fresh], "trash", json!({})).expect("trash");
+        engine.set_common(&due, json!({"destroy_at_ms": now_ms() - 1000})).expect("destroy");
+
+        assert_eq!(engine.sweep().expect("sweep"), 2);
+        assert_eq!(blobs(&engine), 1, "its file goes, the other's stays");
+        assert_eq!(engine.sweep().expect("again"), 0);
+        // It is so in the file, not only in memory, and the file that stayed still opens.
+        let Unlock::Opened(mut again, _) = unlock(&path, b"pw", None, 2).expect("opens") else { panic!("did not open") };
+        let titles = |rows: Vec<Row>| rows.into_iter().map(|r| r.title).collect::<Vec<_>>();
+        assert_eq!(titles(again.list("", "title").expect("list")), ["Kept"]);
+        assert_eq!(titles(again.list("trashed", "title").expect("list")), ["Fresh"]);
+        let blob = again.detail(&kept).expect("detail").attachment_list[0].blob.clone();
+        assert_eq!(again.open_attachment(&kept, &blob).expect("open").as_slice(), b"a scan");
+
+        // Zero days keeps the trash until it is emptied by hand.
+        again.set_vault_prefs(Some(0), None).expect("never");
+        let args = json!({"ids": [kept], "op": "trash"}).to_string();
+        again.service.call("entries.bulk", Call { args: &args, handle: again.handle, now_ms: long_ago, ..Call::default() }).expect("trash");
+        assert_eq!(again.sweep().expect("sweep"), 0);
+    }
+
+    #[test]
+    fn a_merge_loses_no_value_and_no_file() {
+        let dir = tempfile::tempdir().expect("dir");
+        let mut engine = create(&dir.path().join("t.wmvault"), "Test", b"pw", 1).expect("create");
+        let mut made = Vec::new();
+        for (user, password) in [("octo", "first-password"), ("octo@example.com", "second-password")] {
+            let plain = serde_json::Map::from_iter([("username".to_owned(), json!(user))]);
+            let id = engine.create("login", "GitHub", &plain, &[json!({"Url": "https://github.com"})]).expect("login");
+            engine.set_secret(&id, "password", password.as_bytes()).expect("password");
+            made.push(id);
+        }
+        let (keep, other) = (made[0].clone(), made[1].clone());
+        let file = dir.path().join("codes.txt");
+        std::fs::write(&file, b"recovery").expect("file");
+        engine.add_attachment(&other, &file).expect("attach");
+        let note = engine.create("note", "Note", &serde_json::Map::new(), &[]).expect("note");
+        assert!(engine.merge_entries(&keep, &[keep.clone(), note]).is_err(), "two kinds do not merge");
+
+        engine.merge_entries(&keep, &made).expect("merge");
+        let detail = engine.detail(&keep).expect("detail");
+        assert_eq!(engine.reveal(&Secret::Field("password".into()), &keep).expect("password").as_str(), "first-password");
+        let earlier: Vec<String> =
+            detail.history.iter().map(|h| engine.reveal(&Secret::History(h.index), &keep).expect("past").to_string()).collect();
+        assert!(earlier.contains(&"second-password".to_owned()), "{earlier:?}");
+        let kept = serde_json::to_string(&detail.custom_fields.iter().map(|c| c.value.clone()).collect::<Vec<_>>()).expect("json");
+        assert!(kept.contains("octo@example.com") || earlier.contains(&"octo@example.com".to_owned()), "{kept} {earlier:?}");
+        assert_eq!(engine.list("trashed", "").expect("trash").len(), 1);
+
+        // The one in the trash names the same file, which outlives it.
+        engine.bulk(&[other], "purge", json!({})).expect("purge");
+        let blob = detail.attachment_list[0].blob.clone();
+        assert_eq!(engine.open_attachment(&keep, &blob).expect("file").as_slice(), b"recovery");
+    }
+
+    #[test]
+    fn a_copy_of_the_vault_merges_from_a_file_or_a_backup() {
+        use wmpass_sinks::backups::{BundleFile, bundle};
+        let dir = tempfile::tempdir().expect("dir");
+        let path = dir.path().join("t.wmvault");
+        let none = serde_json::Map::new();
+        let mut engine = create(&path, "Test", b"pw", 1).expect("create");
+        let shared = engine.create("note", "Shared", &none, &[]).expect("note");
+        // Two copies go their own ways, each with an item and a file the vault does not have.
+        let copies = ["lone", "bundled"].map(|name| {
+            let copy = dir.path().join(format!("{name}.wmvault"));
+            std::fs::copy(&path, &copy).expect("copy");
+            let Unlock::Opened(mut other, _) = unlock(&copy, b"pw", None, 5).expect("opens") else { panic!("did not open") };
+            let id = other.create("note", name, &none, &[]).expect("note");
+            let file = dir.path().join(format!("{name}.txt"));
+            std::fs::write(&file, name).expect("file");
+            other.add_attachment(&id, &file).expect("attach");
+            (copy, id)
+        });
+        let (lone, bundled) = (&copies[0], &copies[1]);
+        engine.create("note", "Here", &none, &[]).expect("note");
+
+        assert_eq!(engine.merge_file(&lone.0).expect("lone"), 1);
+        let blob = std::fs::read_dir(store::blob_dir(&bundled.0)).expect("blobs").next().expect("one").expect("entry");
+        let blob_name = blob.file_name().to_string_lossy().into_owned();
+        let stranger = create(&dir.path().join("s.wmvault"), "Stranger", b"pw", 6).expect("create");
+        let stranger_file = std::fs::read(stranger.path()).expect("read");
+        let backup = dir.path().join("b.wmbackup");
+        let files = [
+            BundleFile { name: "vaults/0a".into(), bytes: stranger_file.clone() },
+            BundleFile { name: "vaults/0b".into(), bytes: std::fs::read(&bundled.0).expect("read") },
+            BundleFile { name: "vaults/0c".into(), bytes: vec![7; 64] },
+            BundleFile { name: "blobs/0a/aaaa".into(), bytes: b"not ours".to_vec() },
+            BundleFile { name: format!("blobs/0b/{blob_name}"), bytes: std::fs::read(blob.path()).expect("read") },
+        ];
+        std::fs::write(&backup, bundle(&files)).expect("write");
+        assert_eq!(engine.merge_file(&backup).expect("backup"), 1, "one of the three is this vault");
+
+        let Unlock::Opened(mut again, _) = unlock(&path, b"pw", None, 2).expect("opens") else { panic!("did not open") };
+        let titles: Vec<String> = again.list("", "title").expect("list").into_iter().map(|r| r.title).collect();
+        assert_eq!(titles.len(), 4, "{titles:?}");
+        assert!(again.detail(&shared).is_ok());
+        for (name, id) in [("lone", &lone.1), ("bundled", &bundled.1)] {
+            let blob = again.detail(id).expect("detail").attachment_list[0].blob.clone();
+            assert_eq!(again.open_attachment(id, &blob).expect("open").as_slice(), name.as_bytes());
+        }
+        assert!(!store::blob_dir(&path).join("aaaa").exists(), "another vault's files stay out");
+
+        // Another vault, or no vault at all, is refused and changes nothing.
+        let before = std::fs::read(&path).expect("read");
+        assert!(engine.merge_file(stranger.path()).unwrap_err().contains("not a copy of this vault"));
+        std::fs::write(&backup, bundle(&files[..1])).expect("write");
+        assert!(engine.merge_file(&backup).unwrap_err().contains("no copy of this vault"));
+        assert!(engine.merge_file(&dir.path().join("lone.txt")).is_err());
+        assert_eq!(std::fs::read(&path).expect("read"), before);
     }
 
     #[test]

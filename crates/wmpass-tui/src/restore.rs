@@ -26,6 +26,7 @@ pub use wmpass_sinks::Stored;
 
 use crate::app_folder;
 use crate::input::Input;
+use crate::store;
 
 /// The kinds of place a terminal can reach without a browser.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -229,6 +230,56 @@ pub fn install(root: &Path, bytes: &[u8]) -> Result<usize, String> {
     }
     app_folder::cover_times(root)?;
     Ok(files.iter().filter(|f| f.name.starts_with("vaults/")).count())
+}
+
+/// Merges a file into the open vault: another copy of it, or a backup, which may hold several.
+/// `merge` takes in one vault file and fails for one under another key. Attachments that came with
+/// a copy that merged go to `blobs`, where one already there stays. Returns how many copies merged.
+///
+/// The file may hold other vaults and decoys, which look alike here, so nothing says which part of
+/// it did not belong. The caller writes the vault afterwards.
+pub fn merge_backup(file: &Path, blobs: &Path, mut merge: impl FnMut(&[u8]) -> Result<(), String>) -> Result<usize, String> {
+    let bytes = store::read(file)?;
+    let mut came: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut merged = 0;
+    if backups::is_vault_file(&bytes) {
+        merge(&bytes).map_err(|_| "That file is not a copy of this vault. Only copies of one vault merge")?;
+        merged = 1;
+        // Attachments of a vault file on its own are in a folder beside it.
+        let beside = store::blob_dir(file);
+        for entry in std::fs::read_dir(&beside).into_iter().flatten().flatten() {
+            if let Some(name) = entry.file_name().to_str().filter(|_| beside != blobs && entry.path().is_file()) {
+                came.push((name.to_owned(), store::read(&entry.path())?));
+            }
+        }
+    } else {
+        let files = backups::unbundle(&bytes).ok_or("That is not a WM Pass vault or backup")?;
+        let mut ours = Vec::new();
+        for file in &files {
+            if let Some(name) = file.name.strip_prefix("vaults/")
+                && merge(&file.bytes).is_ok()
+            {
+                ours.push(format!("blobs/{name}/"));
+            }
+        }
+        merged += ours.len();
+        if merged == 0 {
+            return Err("That backup holds no copy of this vault. Only copies of one vault merge".to_owned());
+        }
+        for file in files {
+            if let Some(name) = ours.iter().find_map(|prefix| file.name.strip_prefix(prefix.as_str())) {
+                came.push((name.to_owned(), file.bytes));
+            }
+        }
+    }
+    for (name, sealed) in came {
+        let path = blobs.join(&name);
+        // Attachments sit side by side, so a name that leads elsewhere is not one.
+        if !name.contains(['/', '\\']) && !name.contains("..") && !path.exists() {
+            app_folder::write(&path, &sealed)?;
+        }
+    }
+    Ok(merged)
 }
 
 // ---- The full-screen form ----

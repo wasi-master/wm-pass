@@ -7,6 +7,7 @@
 //! note is opened for.
 
 use serde_json::{Map, Value, json};
+use wmpass_core::matching::matcher_from_typed;
 use zeroize::Zeroizing;
 
 use crate::engine::{Detail, Engine, FieldRow, Folder, Secret};
@@ -248,15 +249,41 @@ pub struct Editor {
     /// Whether typed secrets are shown.
     pub show: bool,
     pub error: Option<String>,
+    /// Something worth knowing about what a key just did, until the next one.
+    pub note: Option<String>,
     /// Set by Esc over unsaved changes, until the next key answers it.
     pub confirm_discard: bool,
+    /// Set by asking for a new key over the one that is there, until the next key answers it.
+    pub confirm_key: bool,
     /// How strong the password under the cursor is, 0 to 4.
     pub strength: Option<u8>,
     /// Custom fields taken away, by their place in the entry.
     removed_custom: Vec<usize>,
+    /// Security questions taken away, the same way.
+    removed_questions: Vec<usize>,
     /// Sites this editor does not show, such as patterns, kept as they were.
     kept_sites: Vec<Value>,
     original_sites: Vec<Value>,
+}
+
+/// A website's own name, from its address: "Example" for `https://www.example.com/login`. The
+/// apps name an item without a title the same way.
+fn title_from_site(site: &str) -> String {
+    let rest = site.split_once("://").map_or(site, |(_, rest)| rest);
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host = host.rsplit_once('@').map_or(host, |(_, host)| host);
+    let host = if host.starts_with('[') { host } else { host.split(':').next().unwrap_or("") }.to_lowercase();
+    if host.contains(char::is_whitespace) {
+        return String::new();
+    }
+    // A numbered address has no name in it to take.
+    if host.starts_with('[') || host.parse::<std::net::Ipv4Addr>().is_ok() {
+        return host;
+    }
+    let parts: Vec<&str> = host.strip_prefix("www.").unwrap_or(&host).split('.').collect();
+    let name = if parts.len() >= 2 { parts[parts.len() - 2] } else { parts[0] };
+    let mut chars = name.chars();
+    chars.next().map(|first| first.to_uppercase().chain(chars).collect()).unwrap_or_default()
 }
 
 fn app_package(site: &Value) -> Option<&str> {
@@ -273,9 +300,12 @@ impl Editor {
             on_name: false,
             show: false,
             error: None,
+            note: None,
             confirm_discard: false,
+            confirm_key: false,
             strength: None,
             removed_custom: Vec::new(),
+            removed_questions: Vec::new(),
             kept_sites: Vec::new(),
             original_sites: Vec::new(),
         }
@@ -411,9 +441,11 @@ impl Editor {
 
     /// Rates the password under the cursor.
     pub fn rate(&mut self, engine: &mut Engine) {
+        let title = self.typed_title();
+        let context: Vec<&str> = Some(title.as_str()).filter(|t| !t.is_empty()).into_iter().collect();
         let row = &self.rows[self.at.min(self.rows.len() - 1)];
         self.strength = if row.input == "password" && !row.value.is_empty() && !self.on_name {
-            engine.strength(row.value.text()).ok().map(|s| s.score)
+            engine.strength(row.value.text(), &context).ok().map(|s| s.score)
         } else {
             None
         };
@@ -439,7 +471,7 @@ impl Editor {
 
     /// Whether anything was changed.
     pub fn dirty(&self) -> bool {
-        !self.removed_custom.is_empty() || self.rows.iter().any(Row::changed)
+        !self.removed_custom.is_empty() || !self.removed_questions.is_empty() || self.rows.iter().any(Row::changed)
     }
 
     /// Moves to the next place: a named row's value after its name, then the next row.
@@ -483,7 +515,8 @@ impl Editor {
         self.error = None;
     }
 
-    /// Takes away the custom field under the cursor. Returns what happened, to say.
+    /// Takes away the custom field or security question under the cursor, once the entry is
+    /// saved. Returns what happened, to say.
     pub fn remove(&mut self) -> Result<&'static str, String> {
         let row = &self.rows[self.at];
         match (&row.slot, row.index) {
@@ -496,12 +529,12 @@ impl Editor {
                 self.on_name = false;
                 Ok("Field taken away. Esc leaves it as it was")
             }
-            (Slot::Question, None) => {
+            (Slot::Question, index) => {
+                self.removed_questions.extend(index);
                 self.rows.remove(self.at);
                 self.on_name = false;
-                Ok("Question taken away")
+                Ok("Question taken away. Esc leaves it as it was")
             }
-            (Slot::Question, Some(_)) => Err("a saved question stays; change its words or answer instead".to_owned()),
             _ => Err("only a field you added can be taken away".to_owned()),
         }
     }
@@ -541,15 +574,59 @@ impl Editor {
         Ok(())
     }
 
+    /// The first website typed or saved, for what depends on the site.
+    pub fn site(&self) -> Option<String> {
+        let row = self.rows.iter().find(|r| r.slot == Slot::Sites)?;
+        row.value.text().split([',', '\n']).map(str::trim).find(|s| !s.is_empty()).map(str::to_owned)
+    }
+
+    fn typed_title(&self) -> String {
+        self.rows.iter().find(|r| r.slot == Slot::Title).map(|r| r.value.text().trim().to_owned()).unwrap_or_default()
+    }
+
+    /// The title to save under: what was typed, or else the first website's name.
+    fn title(&self) -> String {
+        let mut title = self.typed_title();
+        if title.is_empty() {
+            title = self.site().map(|site| title_from_site(&site)).unwrap_or_default();
+        }
+        if title.is_empty() { "Untitled".to_owned() } else { title }
+    }
+
+    /// Whether the cursor is on an SSH item's private key, which can be made here.
+    pub fn on_ssh_key(&self) -> bool {
+        self.kind == "ssh" && self.rows.get(self.at).is_some_and(|r| r.slot == Slot::Field && r.key == "private_key")
+    }
+
+    /// Whether the row with the cursor holds something, in the box or saved.
+    pub fn holds_value(&self) -> bool {
+        self.rows.get(self.at).is_some_and(|r| r.unloaded() || !r.value.is_empty())
+    }
+
+    /// Fills in a new SSH key, with its public half and fingerprint.
+    pub fn new_ssh_key(&mut self, engine: &mut Engine) -> Result<(), String> {
+        let (private, public, fingerprint) = engine.new_ssh_key(&self.typed_title())?;
+        for (key, text) in [("private_key", private.as_str()), ("public_key", &public), ("fingerprint", &fingerprint)] {
+            if let Some(row) = self.rows.iter_mut().find(|r| r.slot == Slot::Field && r.key == key) {
+                row.value.set(text);
+                row.loaded = true;
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether any tags are typed.
+    pub fn tagged(&self) -> bool {
+        self.rows.iter().any(|r| r.slot == Slot::Tags && r.value.text().split(',').any(|t| !t.trim().is_empty()))
+    }
+
     fn sites(&self, text: &str, apps: &str) -> Vec<Value> {
         let mut out = self.kept_sites.clone();
         for part in text.split([',', '\n']).map(str::trim).filter(|s| !s.is_empty()) {
+            // One not touched keeps the kind of match it was saved with.
             let same = self.original_sites.iter().find(|s| site_text(s).as_deref() == Some(part));
-            out.push(match same {
-                Some(original) => original.clone(),
-                None if part.contains("://") => json!({"Url": part}),
-                None => json!({"Domain": part.to_lowercase()}),
-            });
+            let site = same.cloned().or_else(|| serde_json::to_value(matcher_from_typed(part)?).ok());
+            out.extend(site);
         }
         for package in apps.split([',', '\n', ' ']).map(str::trim).filter(|s| !s.is_empty()) {
             // The certificate it was saved with stays with it.
@@ -573,10 +650,7 @@ impl Editor {
 
     /// Writes what changed. Returns the entry's id.
     pub fn save(&mut self, engine: &mut Engine) -> Result<String, String> {
-        let title = self.rows.iter().find(|r| r.slot == Slot::Title).map(|r| r.value.text().trim().to_owned()).unwrap_or_default();
-        if title.is_empty() {
-            return Err("give it a title".to_owned());
-        }
+        let title = self.title();
         for row in self.rows.iter().filter(|r| r.is_named() && r.changed()) {
             if row.name.text().trim().is_empty() {
                 return Err(if row.slot == Slot::Question { "a security question needs its words" } else { "give each new field a name" }.to_owned());
@@ -647,13 +721,15 @@ impl Editor {
             let value = row.value.text().as_bytes();
             match row.slot {
                 Slot::Notes => engine.set_secret(&id, "notes", value)?,
-                Slot::Otp => engine.set_otp(&id, Some(value))?,
+                // A code of its own is for what its title says, as in the apps.
+                Slot::Otp => engine.set_otp(&id, Some(value), (self.kind == "otp").then_some(title.as_str()))?,
                 _ => engine.set_secret(&id, &row.key, value)?,
             }
         }
-        // A renamed hidden field keeps its value, so it is read before it is written again.
+        // A renamed hidden field keeps its value, so it is read before it is written again. A
+        // question's words change on their own, so its answer is not read for that.
         for at in 0..self.rows.len() {
-            if self.rows[at].is_named() && self.rows[at].changed() && self.rows[at].unloaded() {
+            if self.rows[at].slot == Slot::Custom && self.rows[at].changed() && self.rows[at].unloaded() {
                 let keep = self.at;
                 self.at = at;
                 let loaded = self.load_secret(engine);
@@ -667,7 +743,10 @@ impl Editor {
             let name = row.name.text().trim();
             let value = row.value.text().as_bytes();
             if row.slot == Slot::Question {
-                engine.set_question(&id, row.index, name, value)?;
+                match row.index {
+                    Some(index) if !row.value_changed() => engine.rename_question(&id, index, name)?,
+                    index => engine.set_question(&id, index, name, value)?,
+                }
             } else {
                 let kind = match (row.secret, row.custom_kind.as_str()) {
                     (true, _) => "hidden",
@@ -681,6 +760,11 @@ impl Editor {
         removed.sort_unstable_by(|a, b| b.cmp(a));
         for index in removed {
             engine.remove_custom(&id, index)?;
+        }
+        let mut removed = std::mem::take(&mut self.removed_questions);
+        removed.sort_unstable_by(|a, b| b.cmp(a));
+        for index in removed {
+            engine.remove_question(&id, index)?;
         }
         Ok(id)
     }
@@ -700,6 +784,21 @@ mod tests {
     }
 
     #[test]
+    fn a_site_gives_its_name() {
+        for (site, name) in [
+            ("https://www.example.com/login?next=a.b", "Example"),
+            ("mail.example.com:8443", "Example"),
+            ("http://me:pw@github.com", "Github"),
+            ("nas", "Nas"),
+            ("192.168.1.10:5000", "192.168.1.10"),
+            ("not an address", ""),
+            ("", ""),
+        ] {
+            assert_eq!(title_from_site(site), name, "{site}");
+        }
+    }
+
+    #[test]
     fn sites_the_editor_cannot_show_are_kept() {
         let detail = Detail {
             row: crate::engine::Row { id: "x".into(), kind: "login".into(), title: "T".into(), ..Default::default() },
@@ -714,6 +813,8 @@ mod tests {
         assert_eq!(sites[1], json!({"Url": "https://b.example"}));
         assert_eq!(sites[2]["AndroidApp"]["package"], "p");
         assert_eq!(sites[3]["AndroidApp"]["package"], "com.example.new");
+        let typed = editor.sites("example.com, http://nas.local:5000", "");
+        assert_eq!(typed, [json!({"Url": "https://example.com"}), json!({"Url": "http://nas.local:5000"})], "as every app saves a typed one");
         assert_eq!(editor.sites("", "").len(), 0, "an app taken out of the box goes");
     }
 }

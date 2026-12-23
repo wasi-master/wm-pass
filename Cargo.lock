@@ -9833,6 +9833,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "wmpass-core",
+ "wmpass-session",
  "wmpass-sinks",
  "wmpass-tui",
  "zeroize",

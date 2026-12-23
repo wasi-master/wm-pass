@@ -88,15 +88,17 @@ pub struct Section {
     pub count: usize,
     /// A heading, not a filter.
     pub heading: bool,
+    /// The folder it lists, by id, since two can share a name.
+    pub folder: Option<String>,
 }
 
 impl Section {
     fn new(icon: Glyph, label: impl Into<String>, query: impl Into<String>, count: usize) -> Self {
-        Self { icon, label: label.into(), query: query.into(), count, heading: false }
+        Self { icon, label: label.into(), query: query.into(), count, heading: false, folder: None }
     }
 
     fn heading(label: &str) -> Self {
-        Self { icon: Glyph::All, label: label.to_owned(), query: String::new(), count: 0, heading: true }
+        Self { icon: Glyph::All, label: label.to_owned(), query: String::new(), count: 0, heading: true, folder: None }
     }
 }
 
@@ -169,6 +171,35 @@ impl Line {
     }
 }
 
+/// When something set for `at` happens: how long from now, and past two days the date too. A
+/// terminal does not know the computer's time zone, so a time of day could be wrong.
+pub fn due_text(at: u64, now: u64) -> String {
+    let minutes = at.saturating_sub(now).div_ceil(60_000);
+    match minutes {
+        0 => "The next time the vault is opened".to_owned(),
+        1 => "In a minute".to_owned(),
+        2..=119 => format!("In {minutes} minutes"),
+        120..=2880 => format!("In {} hours", minutes / 60),
+        _ => format!("In {} days, on {}", minutes / 1440, crate::editor::date_text(at)),
+    }
+}
+
+/// How long a code hidden in the Codes tab shows once asked for.
+const CODE_SHOWN: Duration = Duration::from_secs(15);
+
+/// How long a counter-based code stays on screen once taken. It can be typed only here, so it
+/// stays longer than one that comes back by itself.
+const TAKEN_SHOWN: Duration = Duration::from_secs(60);
+
+/// The choices about codes that the vault screen is drawn by, from the settings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CodeLook {
+    pub hidden: bool,
+    pub by_name: bool,
+    pub next: bool,
+    pub groups: bool,
+}
+
 /// Where each part of the screen was last drawn, for the mouse.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Areas {
@@ -210,12 +241,20 @@ pub struct VaultUi {
     pub code_at: usize,
     pub code_filter: Input,
     pub filtering_codes: bool,
+    pub code_look: CodeLook,
+    /// Items whose hidden code is showing, since when.
+    pub code_shown: HashMap<String, Instant>,
+    /// Counter-based codes taken and still on screen, by item. Copying one of these again gives
+    /// the same code; only a new one moves the counter.
+    taken: HashMap<String, (Zeroizing<String>, Instant)>,
     pub generator: Generator,
     pub health: Option<Health>,
     pub health_group: usize,
     pub health_at: usize,
     /// What the Ignored group lists, as `check:id`, kept in step with the settings.
     pub health_ignored: Vec<String>,
+    /// Checks left out of the Health tab, kept in step with the settings.
+    pub health_hidden: Vec<String>,
     /// The setting picked in the Settings tab.
     pub settings_at: usize,
     /// The vault's own settings, read when the Settings tab opens.
@@ -233,7 +272,7 @@ pub struct VaultUi {
 
 /// The health report's groups, with the search word that lists each and the check's name, the
 /// one every app files an ignored item under. The last group lists what was ignored.
-pub const HEALTH_GROUPS: [(&str, &str, &str); 8] = [
+pub const HEALTH_GROUPS: [(&str, &str, &str); 9] = [
     ("Weak passwords", "weak", "weak"),
     ("Reused passwords", "reused", "reused"),
     ("Not changed in a year", "old", "old"),
@@ -241,8 +280,12 @@ pub const HEALTH_GROUPS: [(&str, &str, &str); 8] = [
     ("Plain http addresses", "", "insecure"),
     ("Duplicates", "duplicate", "duplicates"),
     ("Expiring soon", "", "expiring"),
+    ("Maybe the same account", "", "similar"),
     ("Ignored", "", ""),
 ];
+
+/// The group that lists one login saved more than once.
+pub const DUPLICATES_GROUP: usize = 5;
 
 /// The group that lists ignored items.
 pub const IGNORED_GROUP: usize = HEALTH_GROUPS.len() - 1;
@@ -252,7 +295,7 @@ pub fn check_label(check: &str) -> &str {
     HEALTH_GROUPS.iter().find(|group| group.2 == check && !check.is_empty()).map_or(check, |group| group.0)
 }
 
-/// One line of a health group: an item, or the heading over items sharing one password.
+/// One line of a health group: an item, or the heading over items that belong together.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HealthLine {
     Heading(String),
@@ -284,11 +327,15 @@ impl VaultUi {
             code_at: 0,
             code_filter: Input::new(),
             filtering_codes: false,
+            code_look: CodeLook { hidden: false, by_name: false, next: true, groups: true },
+            code_shown: HashMap::new(),
+            taken: HashMap::new(),
             generator: Generator::default(),
             health: None,
             health_group: 0,
             health_at: 0,
             health_ignored: Vec::new(),
+            health_hidden: Vec::new(),
             settings_at: 0,
             info: None,
             titles: HashMap::new(),
@@ -309,13 +356,19 @@ impl VaultUi {
         self.list.selected().and_then(|at| self.rows.get(at))
     }
 
-    /// The selected row's id.
     /// The tag picked in the sidebar, if a tag is what is picked.
     pub fn picked_tag(&self) -> Option<String> {
         let section = self.sections.get(self.section)?;
         (section.icon == Glyph::Tag && !section.heading).then(|| section.label.clone())
     }
 
+    /// The folder picked in the sidebar, by id and name, if a folder is what is picked.
+    pub fn picked_folder(&self) -> Option<(String, String)> {
+        let section = self.sections.get(self.section)?;
+        Some((section.folder.clone()?, section.label.clone()))
+    }
+
+    /// The selected row's id.
     pub fn current_id(&self) -> Option<String> {
         self.current().map(|r| r.id.clone())
     }
@@ -409,7 +462,8 @@ impl VaultUi {
             folders.sort_by_key(|f| f.name.to_lowercase());
             for folder in &folders {
                 let n = count(&|r| r.folder.as_deref() == Some(folder.id.as_str()));
-                out.push(Section::new(Glyph::Folder, folder.name.clone(), format!("folder:{}", quoted(&folder.name.to_lowercase())), n));
+                let query = format!("folder:{}", quoted(&folder.name.to_lowercase()));
+                out.push(Section { folder: Some(folder.id.clone()), ..Section::new(Glyph::Folder, folder.name.clone(), query, n) });
             }
         }
         let mut tags: BTreeMap<String, usize> = BTreeMap::new();
@@ -542,6 +596,19 @@ impl VaultUi {
         if let Some(alias) = &detail.alias {
             lines.push(Line::Value { label: "Alias".into(), text: Some(alias.clone()), secret: None, has_value: true});
         }
+        let mut dates = Vec::new();
+        if let Some(days) = detail.reminders.change_every_days.filter(|days| *days > 0) {
+            dates.push(("Change reminder", format!("Every {days} days")));
+        }
+        if let Some(at) = detail.reminders.expires_ms {
+            dates.push(("Expires", crate::editor::date_text(at)));
+        }
+        if let Some(at) = detail.row.destroy_at_ms {
+            dates.push(("Deletes itself", due_text(at, crate::engine::now_ms())));
+        }
+        for (label, text) in dates {
+            lines.push(Line::Value { label: label.into(), text: Some(text), secret: None, has_value: true });
+        }
         if !detail.custom_fields.is_empty() || !detail.questions.is_empty() {
             lines.push(Line::Heading("More fields".into()));
         }
@@ -601,6 +668,57 @@ impl VaultUi {
             (Some(d), Some(id)) if d.otp.is_some() => self.engine.codes(Some(&[id])).ok().and_then(|mut c| c.pop()),
             _ => None,
         };
+        if let Some(code) = &mut self.code {
+            Self::fill_taken(&self.taken, code);
+        }
+    }
+
+    /// Puts a counter-based code that was taken back on its item.
+    fn fill_taken(taken: &HashMap<String, (Zeroizing<String>, Instant)>, code: &mut Code) {
+        if let Some((value, _)) = taken.get(&code.id) {
+            code.code = Some(crate::engine::Wiped::new(value));
+        }
+    }
+
+    /// An item's one-time code, to hand out. A counter-based one that is on screen comes out as
+    /// it is; with none on screen a new one is taken, which uses it up, and shown.
+    pub fn take_code(&mut self, id: &str, counter: bool) -> Result<Zeroizing<String>, String> {
+        if !counter {
+            return self.engine.reveal(&Secret::Code, id);
+        }
+        if let Some((value, _)) = self.taken.get(id) {
+            return Ok(value.clone());
+        }
+        let value = self.engine.hotp_next(id)?;
+        self.taken.insert(id.to_owned(), (value.clone(), Instant::now()));
+        if self.current_id().as_deref() == Some(id) {
+            self.refresh_code();
+        }
+        if self.tab == Tab::Codes {
+            self.refresh_codes();
+        }
+        Ok(value)
+    }
+
+    /// Whether the Codes tab draws dots in place of an item's code. One that was taken is there
+    /// because it was asked for.
+    pub fn code_is_hidden(&self, id: &str) -> bool {
+        self.code_look.hidden && !self.code_shown.contains_key(id) && !self.taken.contains_key(id)
+    }
+
+    /// Takes away codes whose time on screen is up. Returns whether any went.
+    fn expire_codes(&mut self) -> bool {
+        let before = self.code_shown.len() + self.taken.len();
+        self.code_shown.retain(|_, at| at.elapsed() < CODE_SHOWN);
+        let taken = self.taken.len();
+        self.taken.retain(|_, (_, at)| at.elapsed() < TAKEN_SHOWN);
+        if taken != self.taken.len() {
+            self.refresh_code();
+            if self.tab == Tab::Codes {
+                self.refresh_codes();
+            }
+        }
+        before != self.code_shown.len() + self.taken.len()
     }
 
     /// Every live code, filtered.
@@ -613,7 +731,12 @@ impl VaultUi {
                 || c.otp.issuer.to_lowercase().contains(&filter)
                 || c.otp.account.to_lowercase().contains(&filter)
         });
-        codes.sort_by_key(|c| c.title.to_lowercase());
+        if self.code_look.by_name {
+            codes.sort_by_key(|c| if c.otp.issuer.is_empty() { &c.title } else { &c.otp.issuer }.to_lowercase());
+        }
+        for code in &mut codes {
+            Self::fill_taken(&self.taken, code);
+        }
         self.codes = codes;
         self.code_at = self.code_at.min(self.codes.len().saturating_sub(1));
     }
@@ -634,8 +757,9 @@ impl VaultUi {
         Ok(())
     }
 
-    /// Hides secrets shown longer than `keep`.
-    pub fn expire(&mut self, keep: Duration) -> bool {
+    /// Hides secrets shown longer than `keep`, or none by time when that is `None`.
+    pub fn expire(&mut self, keep: Option<Duration>) -> bool {
+        let Some(keep) = keep else { return false };
         let before = self.revealed.len();
         self.revealed.retain(|_, (_, at)| at.elapsed() < keep);
         before != self.revealed.len()
@@ -689,17 +813,22 @@ impl VaultUi {
     }
 
     /// Housekeeping, about four times a second.
-    pub fn tick(&mut self, reveal_for: Duration) -> (bool, Option<String>) {
+    pub fn tick(&mut self, reveal_for: Option<Duration>) -> (bool, Option<String>) {
         let mut redraw = self.expire(reveal_for);
+        redraw |= self.expire_codes();
         let mut news = None;
         if self.last_pull.elapsed() >= Duration::from_secs(3) {
             self.last_pull = Instant::now();
             match self.engine.pull() {
                 Ok(true) => {
                     self.merged = true;
+                    let swept = self.engine.sweep();
                     self.reload();
                     redraw = true;
-                    news = Some("Changes made elsewhere were merged in".to_owned());
+                    news = Some(match swept {
+                        Ok(_) => "Changes made elsewhere were merged in".to_owned(),
+                        Err(message) => message,
+                    });
                 }
                 Ok(false) => {}
                 Err(message) => news = Some(message),
@@ -723,6 +852,35 @@ impl VaultUi {
         if self.health_ignored.is_empty() { IGNORED_GROUP } else { HEALTH_GROUPS.len() }
     }
 
+    /// The groups the Health tab lists, by number: every one but the checks turned off. The
+    /// numbers stay what they are, so each still says which group it is.
+    pub fn health_shown(&self) -> Vec<usize> {
+        (0..self.health_groups()).filter(|n| !self.check_is_hidden(*n)).collect()
+    }
+
+    fn check_is_hidden(&self, group: usize) -> bool {
+        HEALTH_GROUPS.get(group).is_some_and(|(_, _, check)| self.health_hidden.iter().any(|hidden| hidden == check))
+    }
+
+    /// Moves to the listed group before or after, and stays at either end.
+    pub fn step_health_group(&mut self, by: isize) {
+        let shown = self.health_shown();
+        let at = shown.iter().position(|n| *n == self.health_group).unwrap_or(0);
+        if let Some(group) = shown.get(at.saturating_add_signed(by).min(shown.len().saturating_sub(1))) {
+            self.health_group = *group;
+        }
+        self.health_at = 0;
+    }
+
+    /// Keeps the cursor on a group that is listed and an item that is in it.
+    pub fn settle_health(&mut self) {
+        let shown = self.health_shown();
+        if !shown.contains(&self.health_group) {
+            self.health_group = shown.iter().copied().rfind(|n| *n < self.health_group).or(shown.first().copied()).unwrap_or(0);
+        }
+        self.health_at = self.health_at.min(self.health_ids(self.health_group).len().saturating_sub(1));
+    }
+
     /// The items in a health group, in the order the cursor moves through them.
     pub fn health_ids(&self, group: usize) -> Vec<String> {
         self.health_items(group).into_iter().map(|(id, _)| id).collect()
@@ -740,9 +898,18 @@ impl VaultUi {
     }
 
     /// The lines of a health group. Reused passwords come one group per password, each under a
-    /// heading, so each group is one password to change.
+    /// heading, so each group is one password to change. Duplicates and items that look like one
+    /// account come the same way.
     pub fn health_lines(&self, group: usize) -> Vec<HealthLine> {
+        if self.check_is_hidden(group) {
+            return Vec::new();
+        }
         let item = |id: &String| HealthLine::Item { id: id.clone(), check: None };
+        let sets = |sets: &[Vec<String>], what: &str| -> Vec<HealthLine> {
+            sets.iter()
+                .flat_map(|set| std::iter::once(HealthLine::Heading(format!("{} items {what}", set.len()))).chain(set.iter().map(item)))
+                .collect()
+        };
         if group == IGNORED_GROUP {
             return self
                 .health_ignored
@@ -754,20 +921,30 @@ impl VaultUi {
         let Some(h) = &self.health else { return Vec::new() };
         match group {
             0 => h.weak.iter().map(item).collect(),
-            1 => h
-                .reused
-                .iter()
-                .flat_map(|set| {
-                    std::iter::once(HealthLine::Heading(format!("{} items share one password", set.len()))).chain(set.iter().map(item))
-                })
-                .collect(),
+            1 => sets(&h.reused, "share one password"),
             2 => h.old.iter().map(item).collect(),
             3 => h.missing_two_factor.iter().map(item).collect(),
             4 => h.insecure_url.iter().map(item).collect(),
-            5 => h.duplicates.iter().flatten().map(item).collect(),
+            5 => sets(&h.duplicates, "hold the same login"),
             6 => h.expiring.iter().map(item).collect(),
+            7 => sets(&h.similar, "look like one account"),
             _ => Vec::new(),
         }
+    }
+
+    /// The copies of one login that the cursor is among, in the Duplicates group.
+    pub fn duplicate_set(&self) -> Option<Vec<String>> {
+        if self.health_group != DUPLICATES_GROUP || self.check_is_hidden(DUPLICATES_GROUP) {
+            return None;
+        }
+        let mut at = self.health_at;
+        self.health.as_ref()?.duplicates.iter().find_map(|set| {
+            if at < set.len() {
+                return Some(set.clone());
+            }
+            at -= set.len();
+            None
+        })
     }
 
     /// Shows an entry in the Items tab, whatever was filtered before.

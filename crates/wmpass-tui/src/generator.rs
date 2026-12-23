@@ -5,6 +5,7 @@ use wmpass_core::generator::{PassphraseSpec, PasswordSpec, Recipe, WordList};
 use zeroize::Zeroizing;
 
 use crate::engine::Strength;
+use crate::store::Prefs;
 
 /// What to make.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -17,11 +18,13 @@ pub enum Mode {
     Pronounceable,
     /// Digits.
     Pin,
+    /// What a template spells out, one character at a time.
+    Pattern,
 }
 
 impl Mode {
     /// Every mode, in order.
-    pub const ALL: [Self; 4] = [Self::Password, Self::Passphrase, Self::Pronounceable, Self::Pin];
+    pub const ALL: [Self; 5] = [Self::Password, Self::Passphrase, Self::Pronounceable, Self::Pin, Self::Pattern];
 
     /// Its name.
     pub fn name(self) -> &'static str {
@@ -30,6 +33,7 @@ impl Mode {
             Self::Passphrase => "Passphrase",
             Self::Pronounceable => "Pronounceable",
             Self::Pin => "PIN",
+            Self::Pattern => "Pattern",
         }
     }
 }
@@ -50,6 +54,8 @@ pub enum Knob {
     WordDigit,
     List,
     Syllables,
+    /// The template of a pattern, which is typed.
+    Pattern,
 }
 
 const SEPARATORS: [&str; 6] = ["-", " ", ".", "_", ",", ""];
@@ -62,6 +68,7 @@ pub struct Generator {
     pub phrase: PassphraseSpec,
     pub syllables: u32,
     pub pin: u32,
+    pub pattern: String,
     /// Which setting has the keyboard.
     pub at: usize,
     /// The value made last.
@@ -80,6 +87,7 @@ impl Default for Generator {
             phrase: PassphraseSpec { words: 4, ..PassphraseSpec::default() },
             syllables: 6,
             pin: 6,
+            pattern: "Cvcv-9999".to_owned(),
             at: 0,
             value: Zeroizing::new(String::new()),
             bits: 0.0,
@@ -88,7 +96,30 @@ impl Default for Generator {
     }
 }
 
+/// The least and the most of each number, and of a random password's and a passphrase's the
+/// Settings tab too.
+pub const LENGTHS: (u32, u32) = (8, 128);
+pub const WORDS: (u32, u32) = (3, 20);
+
 impl Generator {
+    /// A generator that starts the way the settings say.
+    pub fn from_prefs(prefs: &Prefs) -> Self {
+        let mode = match prefs.gen_mode.as_str() {
+            "passphrase" => Mode::Passphrase,
+            "pronounceable" => Mode::Pronounceable,
+            "pin" => Mode::Pin,
+            "pattern" => Mode::Pattern,
+            // The apps have types the terminal does not.
+            _ => Mode::Password,
+        };
+        let mut generator = Self { mode, ..Self::default() };
+        generator.password.length = prefs.gen_length.clamp(LENGTHS.0, LENGTHS.1);
+        generator.password.symbols = prefs.gen_symbols;
+        generator.password.exclude_ambiguous = prefs.gen_no_ambiguous;
+        generator.phrase.words = prefs.gen_words.clamp(WORDS.0, WORDS.1);
+        generator
+    }
+
     /// The settings that apply to this mode.
     pub fn knobs(&self) -> Vec<Knob> {
         let mut out = vec![Knob::Mode];
@@ -97,6 +128,7 @@ impl Generator {
             Mode::Passphrase => &[Knob::Words, Knob::Separator, Knob::Capitalise, Knob::WordDigit, Knob::List][..],
             Mode::Pronounceable => &[Knob::Syllables, Knob::Separator][..],
             Mode::Pin => &[Knob::Length][..],
+            Mode::Pattern => &[Knob::Pattern][..],
         });
         out
     }
@@ -135,6 +167,7 @@ impl Generator {
                 WordList::EffShort => "EFF short".to_owned(),
             }),
             Knob::Syllables => ("Syllables", self.syllables.to_string()),
+            Knob::Pattern => ("Pattern", self.pattern.clone()),
         }
     }
 
@@ -146,8 +179,8 @@ impl Generator {
     pub fn range(&self, knob: Knob) -> Option<(u32, u32, u32)> {
         match knob {
             Knob::Length if self.mode == Mode::Pin => Some((self.pin, 4, 20)),
-            Knob::Length => Some((self.password.length, 8, 128)),
-            Knob::Words => Some((self.phrase.words, 3, 20)),
+            Knob::Length => Some((self.password.length, LENGTHS.0, LENGTHS.1)),
+            Knob::Words => Some((self.phrase.words, WORDS.0, WORDS.1)),
             Knob::Syllables => Some((self.syllables, 2, 16)),
             _ => None,
         }
@@ -190,12 +223,43 @@ impl Generator {
                 };
             }
             Knob::Syllables => self.syllables = next,
+            // Typed, not stepped through.
+            Knob::Pattern => {}
         }
         // At least one kind of character, or there is nothing to draw from.
         let p = &mut self.password;
         if !(p.lower || p.upper || p.digits || p.symbols) {
             p.lower = true;
         }
+    }
+
+    /// Takes the settings of a ready-made recipe. Returns whether there is a mode for it.
+    pub fn apply(&mut self, recipe: Recipe) -> bool {
+        self.mode = match recipe {
+            Recipe::Password(spec) => {
+                self.password = PasswordSpec { length: spec.length.clamp(LENGTHS.0, LENGTHS.1), ..spec };
+                Mode::Password
+            }
+            Recipe::Passphrase(spec) => {
+                self.phrase = PassphraseSpec { words: spec.words.clamp(WORDS.0, WORDS.1), ..spec };
+                Mode::Passphrase
+            }
+            Recipe::Pronounceable { syllables, separator } => {
+                (self.syllables, self.phrase.separator) = (syllables, separator);
+                Mode::Pronounceable
+            }
+            Recipe::Pin { length } => {
+                self.pin = length;
+                Mode::Pin
+            }
+            Recipe::Pattern(pattern) => {
+                self.pattern = pattern;
+                Mode::Pattern
+            }
+            _ => return false,
+        };
+        self.at = 0;
+        true
     }
 
     /// The recipe, as the session reads it.
@@ -208,6 +272,7 @@ impl Generator {
                 separator: self.phrase.separator.clone(),
             },
             Mode::Pin => Recipe::Pin { length: self.pin },
+            Mode::Pattern => Recipe::Pattern(self.pattern.clone()),
         };
         serde_json::to_value(recipe).unwrap_or_else(|_| json!({"Password": {}}))
     }
@@ -227,6 +292,17 @@ mod tests {
             generator.adjust(1);
         }
         assert_eq!(generator.mode, Mode::Password);
+    }
+
+    #[test]
+    fn it_starts_as_the_settings_say() {
+        let prefs = Prefs { gen_length: 32, gen_symbols: false, gen_words: 900, ..Prefs::default() };
+        let generator = Generator::from_prefs(&prefs);
+        assert_eq!((generator.mode, generator.password.length, generator.password.symbols), (Mode::Password, 32, false));
+        assert_eq!(generator.phrase.words, WORDS.1, "held to what the terminal can make");
+        for (name, mode) in [("passphrase", Mode::Passphrase), ("pin", Mode::Pin), ("pattern", Mode::Pattern), ("lock", Mode::Password)] {
+            assert_eq!(Generator::from_prefs(&Prefs { gen_mode: name.into(), ..Prefs::default() }).mode, mode, "{name}");
+        }
     }
 
     #[test]

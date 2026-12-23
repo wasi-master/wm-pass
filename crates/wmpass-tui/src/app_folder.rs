@@ -180,10 +180,48 @@ impl DoorState {
     }
 }
 
-/// A duress password set to wipe: the vaults, their files and linked vaults go, as in the app.
+/// What a wipe removes, in the order it goes: everything the app's own wipe does, by the names it
+/// has in the app's folder. The app keeps this list as `Pass.wipe` in `ui/src/engine/pass.svelte.ts`
+/// and whatever has added itself to `pass.onWipe`, so something new there belongs here too. What
+/// those hold in memory only, such as site icons, has no file to list.
+const WIPED_FOLDERS: [&str; 4] = [
+    "vaults",
+    "blobs",
+    "linked",
+    // Offline copies of accounts held elsewhere.
+    "accounts",
+];
+const WIPED_FILES: [&str; 6] = [
+    // Which accounts those are.
+    "settings/accounts.json",
+    // Backup and sync places, with their sign-ins, and when each was last used.
+    "sealed/places.bin",
+    "settings/places.json",
+    // The devices paired for syncing, and this one's key for it.
+    "sealed/lan.bin",
+    // What the widgets show: the Health score, and codes and favorites.
+    "settings/widget-health.json",
+    "settings/widgets.json",
+];
+
+/// A duress password set to wipe: the vaults go, and with them every sign of what was in them,
+/// as in the app. The app's settings stay, apart from the result of the last breach check. One
+/// thing that will not go does not keep the rest.
 pub fn wipe(root: &Path) {
-    for part in ["vaults", "blobs", "linked"] {
+    for part in WIPED_FOLDERS {
         let _ = fs::remove_dir_all(root.join(part));
+    }
+    for file in WIPED_FILES {
+        let _ = fs::remove_file(root.join(file));
+    }
+    let path = root.join("settings").join("prefs.json");
+    if let Some(mut prefs) = fs::read(&path).ok().and_then(|raw| serde_json::from_slice::<serde_json::Map<String, serde_json::Value>>(&raw).ok())
+        && prefs.contains_key("breach_last")
+    {
+        prefs.insert("breach_last".to_owned(), "".into());
+        if let Ok(text) = serde_json::to_vec(&prefs) {
+            let _ = write(&path, &text);
+        }
     }
     let door = DoorState::load(root);
     DoorState { device: door.device, ..DoorState::default() }.save(root);
@@ -191,14 +229,14 @@ pub fn wipe(root: &Path) {
 
 /// The app's own timers, for using its vault the way it is set to: auto-lock seconds, clipboard
 /// seconds and reveal seconds, where it has them. These stay on each device, so they are not in
-/// the vault; on one computer the two apps share them.
-pub fn app_timers(root: &Path) -> (Option<u64>, Option<u64>, Option<u64>) {
+/// the vault; on one computer the two apps share them. The auto-lock is below zero for never.
+pub fn app_timers(root: &Path) -> (Option<i64>, Option<u64>, Option<u64>) {
     let prefs: serde_json::Value = fs::read(root.join("settings").join("prefs.json"))
         .ok()
         .and_then(|b| serde_json::from_slice(&b).ok())
         .unwrap_or_default();
     let get = |key: &str| prefs.get(key).and_then(serde_json::Value::as_u64);
-    (get("lock_after"), get("clipboard_seconds"), get("reveal_seconds"))
+    (prefs.get("lock_after").and_then(serde_json::Value::as_i64), get("clipboard_seconds"), get("reveal_seconds"))
 }
 
 #[cfg(test)]
@@ -222,6 +260,45 @@ mod tests {
         assert_eq!(door.retry_at, 901_000);
         door.opened();
         assert_eq!(door.waiting(1000), None);
+    }
+
+    #[test]
+    fn a_wipe_leaves_only_the_device_and_the_look() {
+        let dir = tempfile::tempdir().expect("dir");
+        let root = dir.path();
+        for folder in WIPED_FOLDERS {
+            write(&root.join(folder).join("0123abcd"), b"x").expect("write");
+        }
+        write(&root.join("blobs/4567/ffff"), b"x").expect("write");
+        for file in WIPED_FILES {
+            write(&root.join(file), b"x").expect("write");
+        }
+        write(&root.join("sealed/key"), b"key").expect("write");
+        write(&root.join("settings/prefs.json"), br#"{"look":"DARK","breach_last":"1|hibp|3|40","lock_after":-1}"#).expect("write");
+        let mut seen = serde_json::Map::new();
+        seen.insert("0123abcd".into(), 7.into());
+        DoorState { device: 42, fails: 3, retry_at: 9, seen }.save(root);
+
+        wipe(root);
+        for part in WIPED_FOLDERS.iter().chain(&WIPED_FILES) {
+            assert!(!root.join(part).exists(), "{part}");
+        }
+        let prefs: serde_json::Value = serde_json::from_slice(&fs::read(root.join("settings/prefs.json")).expect("prefs")).expect("json");
+        assert_eq!(prefs, serde_json::json!({"look": "DARK", "breach_last": "", "lock_after": -1}));
+        assert!(root.join("sealed/key").exists(), "a key that opens nothing now");
+        let door = DoorState::load(root);
+        assert_eq!((door.device, door.fails, door.retry_at, door.seen.len()), (42, 0, 0, 0));
+        // Again, with nothing there to remove.
+        wipe(root);
+    }
+
+    #[test]
+    fn the_apps_timers_tell_never_from_not_set() {
+        let dir = tempfile::tempdir().expect("dir");
+        let root = dir.path();
+        assert_eq!(app_timers(root), (None, None, None));
+        write(&root.join("settings/prefs.json"), br#"{"lock_after":-1,"reveal_seconds":0}"#).expect("write");
+        assert_eq!(app_timers(root), (Some(-1), None, Some(0)));
     }
 
     #[test]

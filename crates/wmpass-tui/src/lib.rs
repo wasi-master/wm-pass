@@ -18,6 +18,7 @@ mod input;
 pub mod join;
 mod kit;
 mod link;
+pub mod machine;
 mod motion;
 pub mod restore;
 mod settings;
@@ -30,6 +31,8 @@ use std::path::PathBuf;
 
 use ratatui::crossterm::event::{DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture};
 use ratatui::crossterm::execute;
+
+pub use store::blob_dir;
 
 /// Runs the app until it is quit. `vault` is a file to open, or `None` for the last one.
 pub fn run(vault: Option<PathBuf>) -> Result<(), String> {

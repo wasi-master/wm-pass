@@ -27,7 +27,7 @@ fn a_whole_session() {
     let dir = tempfile::tempdir().unwrap();
     let vault = dir.path().join("v.wmvault");
     let v = vault.to_str().unwrap();
-    stdout(cli(dir.path(), "pw").args(["create", v]));
+    stdout(cli(dir.path(), "pw").args(["create", v, "--weak"]));
 
     cli(dir.path(), "wrong")
         .args(["ls", v])
@@ -79,7 +79,7 @@ fn import_export_shares_and_duress() {
     let dir = tempfile::tempdir().unwrap();
     let vault = dir.path().join("v.wmvault");
     let v = vault.to_str().unwrap();
-    stdout(cli(dir.path(), "pw").args(["create", v]));
+    stdout(cli(dir.path(), "pw").args(["create", v, "--weak"]));
 
     let csv = dir.path().join("chrome.csv");
     std::fs::write(
@@ -111,7 +111,7 @@ fn import_export_shares_and_duress() {
     let recovered = stdout(
         Command::cargo_bin("wmpass")
             .unwrap()
-            .args(["recover", v, lines[0], lines[2]]),
+            .args(["recover", v, "--list", lines[0], lines[2]]),
     );
     assert!(recovered.contains("Mail"));
 
@@ -138,7 +138,7 @@ fn replaying_an_old_copy_warns() {
     let dir = tempfile::tempdir().unwrap();
     let vault = dir.path().join("v.wmvault");
     let v = vault.to_str().unwrap();
-    stdout(cli(dir.path(), "pw").args(["create", v]));
+    stdout(cli(dir.path(), "pw").args(["create", v, "--weak"]));
     stdout(cli(dir.path(), "pw").args(["add", v, "One"]));
     let old = std::fs::read(&vault).unwrap();
     stdout(cli(dir.path(), "pw").args(["add", v, "Two"]));
@@ -182,7 +182,7 @@ fn a_vault_comes_back_from_a_backup_location() {
     let dir = tempfile::tempdir().unwrap();
     let vault = dir.path().join("v.wmvault");
     let v = vault.to_str().unwrap();
-    stdout(cli(dir.path(), "pw").args(["create", v]));
+    stdout(cli(dir.path(), "pw").args(["create", v, "--weak"]));
     stdout(cli(dir.path(), "pw").args(["add", v, "Backed up", "--username", "me"]));
     let place = dir.path().join("place");
     std::fs::create_dir_all(&place).unwrap();

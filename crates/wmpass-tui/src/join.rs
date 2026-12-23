@@ -389,7 +389,7 @@ fn print_through(link: &Link, pick: bool) -> Result<(), String> {
         match note {
             Note::Waiting { code, .. } => {
                 println!();
-                println!("On the device that has your vault, open Settings, then Sync and accounts, then Add a new device.");
+                println!("On the device that has your vault, open Settings, then Sync and accounts, then Add a new device. On a phone it is Add a device, then No, it has no vault yet.");
                 match code.as_deref().and_then(|code| qr_lines(code).map(|lines| (code, lines))) {
                     Some((code, lines)) => {
                         println!("There, scan this code, or choose Find it on this network and compare six digits:");

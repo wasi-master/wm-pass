@@ -23,6 +23,7 @@ tui = ["dep:wmpass-tui", "dep:zeroize"]
 
 [dependencies]
 wmpass-core.workspace = true
+wmpass-session = { path = "../wmpass-session" }
 wmpass-tui = { path = "../wmpass-tui", optional = true }
 clap = { version = "4", features = ["derive"] }
 rpassword = "7"

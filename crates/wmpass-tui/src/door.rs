@@ -3,6 +3,7 @@
 use std::path::PathBuf;
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use wmpass_core::generator::{PassphraseSpec, Recipe, generate};
 
 use crate::input::Input;
 
@@ -45,6 +46,8 @@ pub struct Door {
     pub busy: Option<&'static str>,
     /// How strong a new password looks, 0 to 4.
     pub strength: Option<(u8, String)>,
+    /// Whether a new password is on screen, as a made one has to be to write it down.
+    pub show: bool,
 }
 
 /// What the door wants done.
@@ -58,6 +61,23 @@ pub enum Ask {
     Join,
     /// Restore it from a place its backups are kept.
     Restore,
+    /// Open it with shares of its key and set a new password.
+    Shares,
+}
+
+/// Why a password is too weak to lock a vault with, or `None` when it will do. Every app holds a
+/// new vault to the same score.
+pub fn too_weak(password: &str) -> Option<String> {
+    const ADVICE: &str = "Four or five random words work well";
+    if password.chars().count() < 8 {
+        return Some("Use at least 8 characters; a few random words work well".to_owned());
+    }
+    let strength = wmpass_core::strength::assess(password, &[]);
+    if strength.score >= wmpass_core::strength::STRONG_ENOUGH {
+        return None;
+    }
+    let why = strength.warning.unwrap_or_else(|| "That password is too easy to guess".to_owned());
+    Some(format!("{}. {ADVICE}", why.trim_end_matches('.')))
 }
 
 impl Door {
@@ -79,6 +99,7 @@ impl Door {
             notice: None,
             busy: None,
             strength: None,
+            show: false,
         };
         match path {
             Some(path) => door.path.set(&path.to_string_lossy()),
@@ -129,6 +150,7 @@ impl Door {
         self.confirm.clear();
         self.error = None;
         self.strength = None;
+        self.show = false;
         if self.mode == Mode::Create {
             self.path.set(&default_new_path().to_string_lossy());
             self.focus = Field::Name;
@@ -139,8 +161,32 @@ impl Door {
 
     /// Wipes every password box, as after a failed or finished attempt.
     pub fn wipe(&mut self) {
+        self.show = false;
         self.password.clear();
         self.confirm.clear();
+    }
+
+    fn rate(&mut self) {
+        self.strength = (!self.password.is_empty()).then(|| {
+            let s = wmpass_core::strength::assess(self.password.text(), &[]);
+            (s.score, s.crack_slow_hash)
+        });
+    }
+
+    /// Fills in five random words, on screen to be written down, and typed again under it.
+    fn suggest(&mut self) {
+        let words = PassphraseSpec { words: 5, separator: "-".to_owned(), capitalize: false, include_digit: false, ..PassphraseSpec::default() };
+        match generate(&Recipe::Passphrase(words)) {
+            Ok(made) => {
+                self.password.set(made.expose());
+                self.confirm.clear();
+                self.show = true;
+                self.error = None;
+                self.focus = Field::Confirm;
+                self.rate();
+            }
+            Err(e) => self.error = Some(e.to_string()),
+        }
     }
 
     /// Applies a key.
@@ -169,6 +215,9 @@ impl Door {
             KeyCode::Char('n') if ctrl => self.toggle_mode(),
             KeyCode::Char('g') if ctrl => return Ask::Join,
             KeyCode::Char('b') if ctrl => return Ask::Restore,
+            KeyCode::Char('s') if ctrl && self.mode == Mode::Unlock => return Ask::Shares,
+            KeyCode::Char('p') if ctrl && self.mode == Mode::Create => self.suggest(),
+            KeyCode::Char('r') if ctrl && self.mode == Mode::Create => self.show = !self.show,
             KeyCode::Char('r') if ctrl && !recent.is_empty() && self.mode == Mode::Unlock => self.recent = Some(0),
             KeyCode::Char('f') if ctrl && self.mode == Mode::Unlock => {
                 self.wants_key = !self.wants_key;
@@ -196,10 +245,7 @@ impl Door {
                 if changed {
                     self.error = None;
                     if self.mode == Mode::Create && focus == Field::Password {
-                        self.strength = (!self.password.is_empty()).then(|| {
-                            let s = wmpass_core::strength::assess(self.password.text(), &[]);
-                            (s.score, s.crack_slow_hash)
-                        });
+                        self.rate();
                     }
                 }
             }

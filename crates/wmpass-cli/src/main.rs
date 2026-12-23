@@ -5,22 +5,25 @@
 //! scripts, and anything else running as the same user can read a process's
 //! environment, so it is not for everyday use.
 
-use std::collections::HashMap;
-use std::fs;
+mod access;
+mod ask;
+mod file;
+mod items;
+
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use clap::{Parser, Subcommand};
 use wmpass_core::crypto::KdfParams;
-use wmpass_core::format::{KdfConfig, SlotAction, key_file_factor};
+use wmpass_core::format::{KdfConfig, SlotAction};
 use wmpass_core::generator::{self, PassphraseSpec, PasswordSpec, Recipe};
-use wmpass_core::model::{Kind, Lww, SiteMatcher};
-use wmpass_core::otp::OtpConfig;
-use wmpass_core::vault::{
-    Freshness, OpenOutcome, Vault, check_freshness, hex, login_entry, open_set,
-};
-use wmpass_core::{Error, Secret, categorise, emergency, health, io, search, strength};
+use wmpass_core::strength::{self, Strength, Winner};
+use wmpass_core::vault::Vault;
+use wmpass_core::{Secret, io};
+
+use file::{blob_dir, open, open_to_change, read_file, write_atomic, write_blob, write_new};
 
 #[derive(Parser)]
 #[command(
@@ -83,12 +86,39 @@ enum Command {
         /// Display name.
         #[arg(long, default_value = "Personal")]
         name: String,
+        /// Take a password that is easy to guess.
+        #[arg(long)]
+        weak: bool,
+    },
+    /// Rename a vault, on this device. Each device keeps its own name for it.
+    Rename {
+        /// Vault file.
+        vault: PathBuf,
+        /// New name.
+        name: String,
+    },
+    /// Change the vault password that is typed to open it. A key file it needs is still needed.
+    Password {
+        /// Vault file.
+        vault: PathBuf,
+        /// Give the vault a new key too, so that no copy of it written from now on opens with
+        /// anything that opened it before. Every other way in has to be added again.
+        #[arg(long)]
+        rekey: bool,
+        /// Take a password that is easy to guess.
+        #[arg(long)]
+        weak: bool,
+    },
+    /// List, add or remove what opens the vault.
+    Slots {
+        #[command(subcommand)]
+        what: Slots,
     },
     /// List entries, optionally filtered by a search query.
     Ls {
         /// Vault file.
         vault: PathBuf,
-        /// Search query, such as `tag:work has:totp`.
+        /// Search query, such as `tag:work has:otp`, `folder:Home` or `weak`.
         query: Option<String>,
     },
     /// Show one entry. Secrets stay hidden unless asked for.
@@ -97,28 +127,63 @@ enum Command {
         vault: PathBuf,
         /// Entry id or exact title.
         entry: String,
-        /// Print the password as well.
+        /// Print the password and other secrets as well.
         #[arg(long)]
         reveal: bool,
+        /// Print one value and nothing else: a field such as `username` or `password`, `title`,
+        /// `url`, `notes`, `tags`, `folder`, or the name of a field you added.
+        #[arg(long, value_name = "KEY")]
+        field: Option<String>,
     },
-    /// Add a login. The password comes from the generator unless given on stdin.
+    /// Add an item. A login's password comes from the generator unless it is given.
     Add {
         /// Vault file.
         vault: PathBuf,
         /// Title.
         title: String,
+        /// What it is: `login`, `note`, `card`, `identity`, `otp`, `ssh`, `api`, `database`,
+        /// `license`, `recovery`, `wifi` or `document`.
+        #[arg(long, default_value = "login")]
+        kind: String,
+        /// Set a field, as key=value. Also takes `title`, `tags` with commas between them, and
+        /// `folder`. Secret fields are refused here.
+        #[arg(long, value_name = "KEY=VALUE")]
+        set: Vec<String>,
+        /// Ask for a secret field, such as `password`, `notes` or `otp`. Without a terminal it
+        /// is read from stdin: all of it for one field, a line each for more.
+        #[arg(long, value_name = "KEY")]
+        secret: Vec<String>,
         /// Username.
-        #[arg(long, default_value = "")]
-        username: String,
-        /// Address.
+        #[arg(long)]
+        username: Option<String>,
+        /// Address. One without `http://` or `https://` is saved with `https://`.
         #[arg(long)]
         url: Option<String>,
         /// Read the password from stdin rather than generating one.
         #[arg(long)]
         password_stdin: bool,
-        /// Attach a one-time code from an otpauth link.
+        /// Attach a one-time code from an otpauth link. The link is a secret, so `--secret otp`,
+        /// which asks for it, is better at a shell that keeps its history.
         #[arg(long)]
         otp: Option<String>,
+    },
+    /// Change an entry. A password that is replaced stays among its earlier values.
+    Edit {
+        /// Vault file.
+        vault: PathBuf,
+        /// Entry id or exact title.
+        entry: String,
+        /// Set a field, as key=value. Also takes `title`, `tags` with commas between them, and
+        /// `folder`. Secret fields are refused here.
+        #[arg(long, value_name = "KEY=VALUE")]
+        set: Vec<String>,
+        /// Ask for a secret field, such as `password`, `notes` or `otp`. Without a terminal it
+        /// is read from stdin: all of it for one field, a line each for more.
+        #[arg(long, value_name = "KEY")]
+        secret: Vec<String>,
+        /// Add an address to a login.
+        #[arg(long)]
+        url: Vec<String>,
     },
     /// Move an entry to the trash.
     Rm {
@@ -127,7 +192,15 @@ enum Command {
         /// Entry id or exact title.
         entry: String,
     },
-    /// Print the current one-time code of an entry.
+    /// Bring an entry back from the trash.
+    RestoreItem {
+        /// Vault file.
+        vault: PathBuf,
+        /// Entry id or exact title.
+        entry: String,
+    },
+    /// Print the current one-time code of an entry. A counter-based code is used up by this, so
+    /// the next one comes next time.
     Otp {
         /// Vault file.
         vault: PathBuf,
@@ -135,23 +208,21 @@ enum Command {
         entry: String,
     },
     /// Generate a password without touching any vault.
-    Gen {
-        /// Length, or word count with `--words`.
-        #[arg(long, default_value_t = 20)]
-        length: u32,
-        /// Use random words.
-        #[arg(long)]
-        words: bool,
-        /// Leave out symbols.
-        #[arg(long)]
-        no_symbols: bool,
-    },
+    Gen(Gen),
     /// Rate a password read from stdin.
-    Strength,
+    Strength {
+        /// Read a second one, and say which is harder to guess.
+        #[arg(long)]
+        compare: bool,
+    },
     /// Print the health report.
     Health {
         /// Vault file.
         vault: PathBuf,
+        /// Also count what the vault's Health settings leave out: ignored items, logins on the
+        /// local network and hidden checks.
+        #[arg(long)]
+        all: bool,
     },
     /// Import a file from another app. The format is detected.
     Import {
@@ -163,6 +234,9 @@ enum Command {
         /// empty one is then accepted.
         #[arg(long)]
         key_file: Option<PathBuf>,
+        /// Only say what the file holds and how much of it is new.
+        #[arg(long)]
+        dry_run: bool,
     },
     /// Export. These formats hold every secret in the clear, except KDBX.
     Export {
@@ -191,19 +265,125 @@ enum Command {
         #[arg(long)]
         total: u8,
     },
-    /// Open a vault with Shamir shares and list what it holds.
+    /// Open a vault with Shamir shares and give it a new password.
     Recover {
         /// Vault file.
         vault: PathBuf,
-        /// The shares.
+        /// The shares. Asked for, or read from stdin a line each, if left out.
         shares: Vec<String>,
+        /// Only list what the vault holds.
+        #[arg(long, conflicts_with_all = ["out", "weak"])]
+        list: bool,
+        /// Write the vault here with the new password, and leave the original as it is.
+        #[arg(long)]
+        out: Option<PathBuf>,
+        /// Take a password that is easy to guess.
+        #[arg(long)]
+        weak: bool,
     },
-    /// Merge another copy of the same vault into this one.
+    /// Merge another copy of the same vault into this one: a vault file, or a backup.
     Merge {
         /// Vault file to update.
         vault: PathBuf,
         /// Other copy.
         other: PathBuf,
+    },
+}
+
+#[derive(clap::Args)]
+struct Gen {
+    /// How many characters, or words with `--words`, syllables with `--pronounceable` and
+    /// digits with `--pin`. Without it: 20 characters, or 6 of the others.
+    #[arg(long, conflicts_with = "pattern")]
+    length: Option<u32>,
+    /// Use random words.
+    #[arg(long, group = "spoken")]
+    words: bool,
+    /// Use syllables that can be said aloud.
+    #[arg(long, group = "spoken")]
+    pronounceable: bool,
+    /// Use digits only.
+    #[arg(long, conflicts_with = "spoken")]
+    pin: bool,
+    /// Spell out each character: `a` and `A` a letter, `c` and `C` a consonant, `v` and `V` a
+    /// vowel, `9` a digit, `#` a symbol, `?` any of these. Others stay, as does what follows `\`.
+    #[arg(long, value_name = "TEXT", conflicts_with_all = ["spoken", "pin"])]
+    pattern: Option<String>,
+    /// Leave out symbols.
+    #[arg(long)]
+    no_symbols: bool,
+    /// Leave out characters that look alike, such as `l` and `1`.
+    #[arg(long, conflicts_with_all = ["spoken", "pin", "pattern"])]
+    no_ambiguous: bool,
+    /// What goes between words or groups of syllables. A hyphen if left out.
+    #[arg(long, requires = "spoken")]
+    separator: Option<String>,
+    /// Start each word with a capital.
+    #[arg(long, requires = "words")]
+    capitals: bool,
+    /// Put a digit after one of the words.
+    #[arg(long, requires = "words")]
+    digit: bool,
+}
+
+impl Gen {
+    fn recipe(self) -> Recipe {
+        let separator = self.separator.unwrap_or_else(|| "-".to_owned());
+        // Six words, where the apps start at four: scripts have relied on it.
+        let few = self.length.unwrap_or(6);
+        if let Some(pattern) = self.pattern {
+            Recipe::Pattern(pattern)
+        } else if self.words {
+            Recipe::Passphrase(PassphraseSpec {
+                words: few,
+                separator,
+                capitalize: self.capitals,
+                include_digit: self.digit,
+                ..PassphraseSpec::default()
+            })
+        } else if self.pronounceable {
+            Recipe::Pronounceable { syllables: few, separator }
+        } else if self.pin {
+            Recipe::Pin { length: few }
+        } else {
+            Recipe::Password(PasswordSpec {
+                length: self.length.unwrap_or(20),
+                symbols: !self.no_symbols,
+                exclude_ambiguous: self.no_ambiguous,
+                ..PasswordSpec::default()
+            })
+        }
+    }
+}
+
+/// What to do with the ways into a vault.
+#[derive(Subcommand)]
+enum Slots {
+    /// List the passwords and key files that open the vault, by number and name.
+    List {
+        /// Vault file.
+        vault: PathBuf,
+    },
+    /// Add another password.
+    Add {
+        /// Vault file.
+        vault: PathBuf,
+        /// Need this key file along with the new password. `WMPASS_KEY_FILE` names it later.
+        #[arg(long)]
+        key_file: Option<PathBuf>,
+        /// Its name in the list.
+        #[arg(long, default_value = "")]
+        label: String,
+        /// Take a password that is easy to guess.
+        #[arg(long)]
+        weak: bool,
+    },
+    /// Remove one. The password typed to open the vault stays.
+    Remove {
+        /// Vault file.
+        vault: PathBuf,
+        /// Its number in the list.
+        number: usize,
     },
 }
 
@@ -365,259 +545,17 @@ fn device() -> u32 {
     u32::from_le_bytes(bytes)
 }
 
-fn password(prompt: &str) -> Result<Secret, String> {
-    if let Ok(value) = std::env::var("WMPASS_PASSWORD") {
-        return Ok(Secret::from(value));
-    }
-    rpassword::prompt_password(prompt)
-        .map(Secret::from)
-        .map_err(|e| format!("could not read the password: {e}"))
-}
-
-fn new_password(prompt: &str) -> Result<Secret, String> {
-    if let Ok(value) = std::env::var("WMPASS_NEW_PASSWORD") {
-        return Ok(Secret::from(value));
-    }
-    if std::env::var_os("WMPASS_PASSWORD").is_some() {
-        return password(prompt);
-    }
-    let first = password(prompt)?;
-    let second = password("Again: ")?;
-    if first == second {
-        Ok(first)
-    } else {
-        Err("those did not match".to_owned())
-    }
-}
-
-fn read_file(path: &Path) -> Result<Vec<u8>, String> {
-    fs::read(path).map_err(|e| format!("{}: {e}", path.display()))
-}
-
-/// Writes through a temporary file and a rename, keeping the old file as `.bak`, so
-/// a crash at any moment leaves a readable vault.
-fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    let mut temp = path.as_os_str().to_owned();
-    temp.push(".tmp");
-    let temp = PathBuf::from(temp);
-    fs::write(&temp, bytes).map_err(|e| format!("{}: {e}", temp.display()))?;
-    restrict(&temp);
-    if path.exists() {
-        let mut backup = path.as_os_str().to_owned();
-        backup.push(".bak");
-        fs::copy(path, PathBuf::from(backup))
-            .map_err(|e| format!("could not keep a backup: {e}"))?;
-    }
-    fs::rename(&temp, path).map_err(|e| format!("{}: {e}", path.display()))
-}
-
-#[cfg(unix)]
-fn restrict(path: &Path) {
-    use std::os::unix::fs::PermissionsExt;
-    let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
-}
-
-#[cfg(not(unix))]
-fn restrict(_path: &Path) {}
-
-fn state_file() -> Option<PathBuf> {
-    let base = std::env::var_os("WMPASS_STATE_DIR")
-        .or_else(|| std::env::var_os("XDG_STATE_HOME"))
-        .map(PathBuf::from)
-        .or_else(|| {
-            std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/state"))
-        })?;
-    Some(base.join("wmpass").join("seen.json"))
-}
-
-fn seen_generations() -> HashMap<String, u64> {
-    state_file()
-        .and_then(|path| fs::read(path).ok())
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default()
-}
-
-fn remember_generation(vault_file: &[u8], generation: u64) {
-    let Some(path) = state_file() else { return };
-    let Ok(header) = wmpass_core::format::Header::parse(vault_file) else {
-        return;
-    };
-    let mut seen = seen_generations();
-    let id = hex(header.vault_id());
-    let slot = seen.entry(id).or_default();
-    *slot = (*slot).max(generation);
-    if let Some(parent) = path.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
-    if let Ok(text) = serde_json::to_vec(&seen) {
-        let _ = fs::write(path, text);
-    }
-}
-
-fn warn_if_rolled_back(vault_file: &[u8], generation: u64) {
-    let Ok(header) = wmpass_core::format::Header::parse(vault_file) else {
-        return;
-    };
-    let seen = seen_generations()
-        .get(&hex(header.vault_id()))
-        .copied()
-        .unwrap_or(0);
-    if let Freshness::Rollback { seen, file } = check_freshness(seen, generation) {
-        eprintln!(
-            "Warning: this copy is older than one already seen here (revision {file}, seen {seen})."
-        );
-        eprintln!("Someone may have replaced it with an old version. Check your sync location.");
-    }
-}
-
-struct Opened {
-    path: PathBuf,
-    vault: Box<Vault>,
-    /// The desktop app's folder, when the vault is the one it keeps.
+/// How much work a new vault's key takes: as much as this computer has the memory for, as in the
+/// apps, or the engine's default where that cannot be told.
+fn kdf_params() -> KdfParams {
     #[cfg(feature = "tui")]
-    root: Option<PathBuf>,
-}
-
-/// The desktop app's folder, for `@app` or the folder's own path.
-#[cfg(feature = "tui")]
-fn app_root(path: &Path) -> Option<PathBuf> {
-    use wmpass_tui::app_folder;
-    if path == Path::new("@app") {
-        return app_folder::default_root();
+    if let Some(gib) = wmpass_tui::machine::memory_gib() {
+        return KdfParams::for_memory(gib);
     }
-    app_folder::is_app_folder(path).then(|| path.to_owned())
-}
-
-/// Opens the vault in the desktop app's folder that the password opens, counting a wrong one
-/// against the app's own limit, as the app and the terminal app do.
-#[cfg(feature = "tui")]
-fn open_in_app(root: &Path) -> Result<Opened, String> {
-    use wmpass_tui::app_folder::{self, DoorState};
-    let mut door = DoorState::load(root);
-    let now = now_ms();
-    if let Some(at) = door.waiting(now) {
-        return Err(format!("too many wrong passwords; try again in {} min", at.saturating_sub(now).div_ceil(60_000)));
-    }
-    let files = app_folder::files(root)?;
-    if files.is_empty() {
-        return Err("the WM Pass app has no vault on this computer yet".to_owned());
-    }
-    let secret = password("Vault password: ")?;
-    let mut factors = Vec::new();
-    if let Some(key_path) = std::env::var_os("WMPASS_KEY_FILE") {
-        factors.push(key_file_factor(&read_file(Path::new(&key_path))?));
-    }
-    let set: Vec<&[u8]> = files.iter().map(|(_, bytes)| bytes.as_slice()).collect();
-    match open_set(&set, secret.expose().as_bytes(), &factors, device()).map_err(|e| e.to_string())? {
-        OpenOutcome::Opened { index, vault } => {
-            door.opened();
-            door.save(root);
-            let (name, file) = &files[index];
-            warn_if_rolled_back(file, vault.doc.generation);
-            remember_generation(file, vault.doc.generation);
-            Ok(Opened { path: app_folder::vault_path(root, name), vault, root: Some(root.to_owned()) })
-        }
-        OpenOutcome::Duress { action, .. } => {
-            if action == SlotAction::WipeLocal {
-                app_folder::wipe(root);
-            } else {
-                door.hard_lock(now);
-                door.save(root);
-            }
-            Err("wrong password".to_owned())
-        }
-        OpenOutcome::NoMatch => {
-            door.failed(now);
-            door.save(root);
-            Err("wrong password".to_owned())
-        }
-        OpenOutcome::NeedsFactor(_) => Err("this vault also needs a second factor; set WMPASS_KEY_FILE".to_owned()),
-    }
-}
-
-fn open(path: &Path) -> Result<Opened, String> {
-    #[cfg(feature = "tui")]
-    if let Some(root) = app_root(path).or_else(|| wmpass_tui::app_folder::root_of(path)) {
-        return open_in_app(&root);
-    }
-    let file = read_file(path)?;
-    let secret = password("Vault password: ")?;
-    let mut factors = Vec::new();
-    if let Some(key_path) = std::env::var_os("WMPASS_KEY_FILE") {
-        factors.push(key_file_factor(&read_file(Path::new(&key_path))?));
-    }
-    match open_set(&[&file], secret.expose().as_bytes(), &factors, device())
-        .map_err(|e| e.to_string())?
-    {
-        OpenOutcome::Opened { vault, .. } => {
-            warn_if_rolled_back(&file, vault.doc.generation);
-            remember_generation(&file, vault.doc.generation);
-            Ok(Opened {
-                path: path.to_owned(),
-                vault,
-                #[cfg(feature = "tui")]
-                root: None,
-            })
-        }
-        // A duress password looks like a wrong one from here.
-        OpenOutcome::Duress { .. } | OpenOutcome::NoMatch => Err("wrong password".to_owned()),
-        OpenOutcome::NeedsFactor(_) => {
-            Err("this vault also needs a second factor; set WMPASS_KEY_FILE".to_owned())
-        }
-    }
-}
-
-fn save(opened: &mut Opened) -> Result<(), String> {
-    let bytes = opened.vault.save().map_err(|e| e.to_string())?;
-    #[cfg(feature = "tui")]
-    if let Some(root) = &opened.root {
-        // As the app writes its folder: no backup beside the file, the partner decoy kept the
-        // same size, and every file's time the same.
-        use wmpass_tui::app_folder;
-        app_folder::write(&opened.path, &bytes)?;
-        remember_generation(&bytes, opened.vault.doc.generation);
-        let partner = opened.vault.chaff_file_name().map_err(|e| e.to_string())?;
-        let config = opened.vault.kdf_config().map_err(|e| e.to_string())?;
-        return app_folder::cover_tracks(root, &partner, bytes.len(), |n| wmpass_core::format::chaff_like(&config, n).map_err(|e| e.to_string()));
-    }
-    write_atomic(&opened.path, &bytes)?;
-    remember_generation(&bytes, opened.vault.doc.generation);
-    Ok(())
-}
-
-fn find_id(vault: &Vault, wanted: &str) -> Result<String, String> {
-    if vault.get(wanted).is_some() {
-        return Ok(wanted.to_owned());
-    }
-    let matches: Vec<_> = vault
-        .doc
-        .entries
-        .values()
-        .filter(|entry| !entry.is_trashed() && entry.common.title.v == wanted)
-        .collect();
-    match matches.as_slice() {
-        [one] => Ok(one.id.clone()),
-        [] => Err(format!("no entry called {wanted}")),
-        _ => Err(format!(
-            "{} entries are called {wanted}; use an id",
-            matches.len()
-        )),
-    }
-}
-
-fn login_line(entry: &wmpass_core::model::Entry) -> String {
-    let user = entry.login().map_or("", |login| login.username.v.as_str());
-    format!(
-        "{}  {:<9} {}  {}",
-        &entry.id[..8.min(entry.id.len())],
-        entry.kind.name(),
-        entry.common.title.v,
-        user
-    )
+    KdfParams::default()
 }
 
 fn run(cli: Cli) -> Result<(), String> {
-    let now = now_ms();
     let Some(command) = cli.command else {
         return no_subcommand();
     };
@@ -630,148 +568,35 @@ fn run(cli: Cli) -> Result<(), String> {
         Command::AddDevice { vault, code } => wmpass_tui::add_device(vault, code.as_deref())?,
         #[cfg(feature = "tui")]
         Command::Restore { from, into, latest, list } => restore(from, into, latest, list)?,
-        Command::Create { vault, name } => {
-            if vault.exists() {
-                return Err(format!("{} already exists", vault.display()));
-            }
-            let secret = new_password("New vault password: ")?;
-            let config = KdfConfig::new(KdfParams::default()).map_err(|e| e.to_string())?;
-            let mut created =
-                Vault::create(&name, secret.expose().as_bytes(), &config, device(), now)
-                    .map_err(|e| e.to_string())?;
-            let bytes = created.save().map_err(|e| e.to_string())?;
-            write_atomic(&vault, &bytes)?;
-            println!("Created {}.", vault.display());
-        }
-        Command::Ls { vault, query } => {
+        Command::Create { vault, name, weak } => create(&vault, &name, weak)?,
+        Command::Rename { vault, name } => rename(&vault, &name)?,
+        Command::Password { vault, rekey: true, weak } => access::rekey(&vault, weak)?,
+        Command::Password { vault, rekey: false, weak } => access::change_password(&vault, weak)?,
+        Command::Slots { what } => match what {
+            Slots::List { vault } => access::list_slots(&vault)?,
+            Slots::Add { vault, key_file, label, weak } => access::add_slot(&vault, &label, key_file.as_deref(), weak)?,
+            Slots::Remove { vault, number } => access::remove_slot(&vault, number)?,
+        },
+        Command::Ls { vault, query } => items::list(&open(&vault)?.vault, query.as_deref().unwrap_or("")),
+        Command::Show { vault, entry, reveal, field } => {
             let opened = open(&vault)?;
-            let context = search::Context {
-                now_ms: now,
-                ..search::Context::default()
-            };
-            let parsed = search::Query::parse(query.as_deref().unwrap_or(""));
-            for entry in search::search(opened.vault.doc.entries.values(), &parsed, &context) {
-                println!("{}", login_line(entry));
+            let id = items::find_id(&opened.vault, &entry)?;
+            match field {
+                Some(key) => items::show_field(&opened.vault, &id, &key, reveal)?,
+                None => items::show(&opened.vault, &id, reveal)?,
             }
         }
-        Command::Show {
-            vault,
-            entry,
-            reveal,
-        } => {
-            let opened = open(&vault)?;
-            let id = find_id(&opened.vault, &entry)?;
-            let found = opened.vault.get(&id).ok_or("no such entry")?;
-            println!("Title:    {}", found.common.title.v);
-            println!("Kind:     {}", found.kind.name());
-            println!("Id:       {}", found.id);
-            if let Kind::Login(login) = &found.kind {
-                println!("Username: {}", login.username.v);
-                if reveal {
-                    println!("Password: {}", login.password.v.expose());
-                } else {
-                    println!("Password: (hidden, add --reveal)");
-                }
-                for matcher in &login.site_matchers.v {
-                    if let SiteMatcher::Url(url)
-                    | SiteMatcher::Domain(url)
-                    | SiteMatcher::Host(url) = matcher
-                    {
-                        println!("Address:  {url}");
-                    }
-                }
-            }
-            let past = found.history.len();
-            if past > 0 {
-                println!("History:  {past} earlier value(s)");
-            }
+        Command::Add { vault, title, kind, set, secret, username, url, password_stdin, otp } => {
+            items::add(&mut open_to_change(&vault)?, items::New { kind, title, username, url, password_stdin, otp, set, secret })?;
         }
-        Command::Add {
-            vault,
-            title,
-            username,
-            url,
-            password_stdin,
-            otp,
-        } => {
-            let mut opened = open(&vault)?;
-            let generated = !password_stdin;
-            let secret = if password_stdin {
-                let mut line = String::new();
-                std::io::stdin()
-                    .read_line(&mut line)
-                    .map_err(|e| e.to_string())?;
-                Secret::new(line.trim_end_matches(['\n', '\r']))
-            } else {
-                generator::password(&PasswordSpec::default()).map_err(|e| e.to_string())?
-            };
-            let at = opened.vault.tick(now);
-            let mut entry = login_entry(&title, &username, secret.expose(), at);
-            if let Some(login) = entry.login_mut() {
-                if let Some(url) = url {
-                    login.site_matchers = Lww::new(vec![SiteMatcher::Url(url)], at);
-                }
-                if let Some(uri) = otp {
-                    login.otp = Lww::new(
-                        Some(OtpConfig::from_uri(&uri).map_err(|e| e.to_string())?),
-                        at,
-                    );
-                }
-            }
-            if let Some(found) = categorise::suggest(&entry) {
-                entry.common.tags = Lww::new(vec![found.category.to_owned()], at);
-            }
-            let id = opened.vault.add(entry, now).map_err(|e| e.to_string())?;
-            save(&mut opened)?;
-            println!("Added {id}.");
-            if generated {
-                println!("Generated password: {}", secret.expose());
-            }
+        Command::Edit { vault, entry, set, secret, url } => {
+            items::edit(&mut open_to_change(&vault)?, &entry, &set, &secret, &url)?;
         }
-        Command::Rm { vault, entry } => {
-            let mut opened = open(&vault)?;
-            let id = find_id(&opened.vault, &entry)?;
-            opened.vault.trash(&id, now).map_err(|e| e.to_string())?;
-            save(&mut opened)?;
-            println!(
-                "Moved to the trash. It stays for {} days.",
-                opened.vault.doc.prefs.trash_days
-            );
-        }
-        Command::Otp { vault, entry } => {
-            let opened = open(&vault)?;
-            let id = find_id(&opened.vault, &entry)?;
-            let found = opened.vault.get(&id).ok_or("no such entry")?;
-            let config = match &found.kind {
-                Kind::Login(login) => login.otp.v.as_ref(),
-                Kind::Otp(otp) => otp.config.v.as_ref(),
-                _ => None,
-            }
-            .ok_or("that entry has no one-time code")?;
-            let code = config.code(now / 1000).map_err(|e| e.to_string())?;
-            println!("{}", code.expose());
-            if let Some(left) = config.seconds_left(now / 1000) {
-                eprintln!("{left} seconds left");
-            }
-        }
-        Command::Gen {
-            length,
-            words,
-            no_symbols,
-        } => {
-            let recipe = if words {
-                let count = if length == 20 { 6 } else { length };
-                Recipe::Passphrase(PassphraseSpec {
-                    words: count,
-                    ..PassphraseSpec::default()
-                })
-            } else {
-                Recipe::Password(PasswordSpec {
-                    length,
-                    symbols: !no_symbols,
-                    ..PasswordSpec::default()
-                })
-            };
+        Command::Rm { vault, entry } => items::trash(&mut open_to_change(&vault)?, &entry)?,
+        Command::RestoreItem { vault, entry } => items::restore(&mut open_to_change(&vault)?, &entry)?,
+        Command::Otp { vault, entry } => items::code(&mut open(&vault)?, &entry)?,
+        Command::Gen(wanted) => {
+            let recipe = wanted.recipe();
             println!(
                 "{}",
                 generator::generate(&recipe)
@@ -780,191 +605,210 @@ fn run(cli: Cli) -> Result<(), String> {
             );
             eprintln!("{:.0} bits of entropy", generator::entropy_bits(&recipe));
         }
-        Command::Strength => {
-            let mut line = String::new();
-            std::io::stdin()
-                .read_line(&mut line)
-                .map_err(|e| e.to_string())?;
-            let secret = Secret::new(line.trim_end_matches(['\n', '\r']));
-            let found = strength::assess(secret.expose(), &[]);
-            println!("Score: {}/4", found.score);
-            println!("Offline, slow hash: {}", found.crack_slow_hash);
-            println!("Offline, fast hash: {}", found.crack_fast_hash);
-            if let Some(warning) = found.warning {
-                println!("Warning: {warning}");
-            }
-            for tip in found.suggestions {
-                println!("Tip: {tip}");
-            }
+        Command::Strength { compare: false } => {
+            let secret = ask::line("Password: ")?.unwrap_or_default();
+            print_strength(&strength::assess(secret.expose(), &[]));
         }
-        Command::Health { vault } => {
-            let opened = open(&vault)?;
-            let input = health::HealthInput {
-                now_ms: now,
-                ..health::HealthInput::default()
-            };
-            let report = health::report(&opened.vault, &input);
-            println!("Score: {}/100", report.score);
-            println!("Weak: {}", report.weak.len());
-            println!("Reused groups: {}", report.reused.len());
-            println!("Old: {}", report.old.len());
-            println!("Missing two-factor: {}", report.missing_two_factor.len());
-            println!("Plain http addresses: {}", report.insecure_url.len());
-            println!("Duplicate groups: {}", report.duplicates.len());
-            println!("Expiring: {}", report.expiring.len());
-        }
-        Command::Import {
-            vault,
-            file,
-            key_file,
-        } => {
-            let mut opened = open(&vault)?;
-            let data = read_file(&file)?;
-            let format = io::detect(&data).ok_or("the format was not recognised")?;
-            let key_file = key_file.map(|path| read_file(&path)).transpose()?;
-            let source_password = if io::needs_password(&data) {
-                // The file's own password, which can differ from the vault's.
-                Some(match std::env::var("WMPASS_IMPORT_PASSWORD") {
-                    Ok(value) => Secret::from(value),
-                    Err(_) => password("Password of the file being imported: ")?,
-                })
-            } else {
-                None
-            };
-            let at = opened.vault.tick(now);
-            let imported = io::import_with_key_file(
-                format,
-                &data,
-                source_password.as_ref().map(Secret::expose),
-                key_file.as_deref(),
-                at,
-            )
-            .map_err(|e| e.to_string())?;
-            let skipped = imported.skipped.clone();
-            let report = io::apply(&mut opened.vault, imported, now).map_err(|e| e.to_string())?;
-            let blob_dir = vault.with_extension("blobs");
-            if !report.blobs.is_empty() {
-                fs::create_dir_all(&blob_dir).map_err(|e| e.to_string())?;
-                for (name, bytes) in &report.blobs {
-                    fs::write(blob_dir.join(name), bytes).map_err(|e| e.to_string())?;
-                }
-            }
-            save(&mut opened)?;
-            println!(
-                "{}: {} added, {} already present.",
-                format.name(),
-                report.added,
-                report.duplicates
-            );
-            for note in skipped {
-                println!("Note: {note}");
-            }
-        }
-        Command::Export { vault, format, out } => {
-            if out.exists() {
-                return Err(format!("{} already exists", out.display()));
-            }
-            let opened = open(&vault)?;
-            let bytes = match format.as_str() {
-                "csv" => io::export::to_csv(&opened.vault)
-                    .map_err(|e| e.to_string())?
-                    .expose()
-                    .as_bytes()
-                    .to_vec(),
-                "bitwarden" => io::export::to_bitwarden_json(&opened.vault)
-                    .map_err(|e| e.to_string())?
-                    .expose()
-                    .as_bytes()
-                    .to_vec(),
-                "html" => io::export::to_print_html(&opened.vault)
-                    .expose()
-                    .as_bytes()
-                    .to_vec(),
-                "kdbx" => {
-                    let secret = new_password("Password for the export: ")?;
-                    let entries: Vec<_> = opened
-                        .vault
-                        .doc
-                        .entries
-                        .values()
-                        .filter(|e| !e.is_trashed())
-                        .map(|e| (e, io::export::folder_path(&opened.vault, e)))
-                        .collect();
-                    io::kdbx::export_in_folders(&entries, secret.expose())
-                        .map_err(|e| e.to_string())?
-                }
-                other => return Err(format!("unknown format {other}")),
-            };
-            write_atomic(&out, &bytes)?;
-            if format != "kdbx" {
-                eprintln!(
-                    "{} holds your secrets in the clear. Delete it when you are done.",
-                    out.display()
-                );
-            }
-            println!("Wrote {}.", out.display());
-        }
+        Command::Strength { compare: true } => compare()?,
+        Command::Health { vault, all } => items::health(&open(&vault)?.vault, all),
+        Command::Import { vault, file, key_file, dry_run } => import(&vault, &file, key_file.as_deref(), dry_run)?,
+        Command::Export { vault, format, out } => export(&vault, &format, &out)?,
         Command::Duress { vault, action } => {
             let action = match action.as_str() {
                 "wipe" => SlotAction::WipeLocal,
                 "lock" => SlotAction::HardLock,
                 other => return Err(format!("unknown action {other}; use wipe or lock")),
             };
-            let mut opened = open(&vault)?;
-            let secret = new_password("Duress password: ")?;
-            opened
-                .vault
-                .add_slot(secret.expose().as_bytes(), "Duress", action, None, now)
-                .map_err(|e| e.to_string())?;
-            save(&mut opened)?;
-            println!("Added.");
+            access::add_duress(&vault, action)?;
         }
-        Command::Shares {
-            vault,
-            threshold,
-            total,
-        } => {
-            let mut opened = open(&vault)?;
-            let shares = emergency::create_shares(&mut opened.vault, threshold, total, now)
-                .map_err(|e| e.to_string())?;
-            save(&mut opened)?;
-            println!(
-                "Any {threshold} of these {total} shares open this vault. Give each person one."
-            );
-            println!(
-                "The waiting period is advice only: people holding enough shares can act at once."
-            );
-            for share in shares {
-                println!("{}: {}", share.number, share.text);
+        Command::Shares { vault, threshold, total } => access::make_shares(&vault, threshold, total)?,
+        Command::Recover { vault, shares, list, out, weak } => {
+            let opened = access::open_with(&vault, shares)?;
+            if !list {
+                return access::recover(opened, out, weak);
             }
-        }
-        Command::Recover { vault, shares } => {
-            let file = read_file(&vault)?;
-            let texts: Vec<&str> = shares.iter().map(String::as_str).collect();
-            let opened = emergency::recover(&file, &texts, device()).map_err(|e| e.to_string())?;
-            println!(
-                "Opened {}. {} entries:",
-                opened.doc.name,
-                opened.doc.entries.len()
-            );
-            for entry in opened.doc.entries.values() {
-                println!("{}", login_line(entry));
+            let doc = &opened.vault.doc;
+            println!("Opened {}. {} entries:", doc.name, doc.entries.len());
+            for entry in doc.entries.values() {
+                println!("{}", items::line_of(entry));
             }
         }
         Command::Merge { vault, other } => {
-            let mut opened = open(&vault)?;
-            let data = read_file(&other)?;
-            opened.vault.merge_file(&data).map_err(|e| match e {
-                Error::Integrity => {
-                    "that file is a different vault, or was rekeyed since".to_owned()
-                }
-                other => other.to_string(),
-            })?;
-            save(&mut opened)?;
+            let mut opened = open_to_change(&vault)?;
+            merge(&mut opened, &other)?;
+            opened.save()?;
             println!("Merged. {} entries.", opened.vault.doc.entries.len());
         }
     }
     Ok(())
+}
+
+fn create(vault: &Path, name: &str, weak: bool) -> Result<(), String> {
+    #[cfg(feature = "tui")]
+    if vault == Path::new("@app") {
+        return Err("make the WM Pass app's vault in the app, or with Ctrl+N in `wmpass tui`".to_owned());
+    }
+    if vault.exists() {
+        return Err(format!("{} already exists", vault.display()));
+    }
+    let secret = ask::new_vault_password("New vault password: ", weak)?;
+    let config = KdfConfig::new(kdf_params()).map_err(|e| e.to_string())?;
+    let mut created = Vault::create(name, secret.expose().as_bytes(), &config, device(), now_ms())
+        .map_err(|e| e.to_string())?;
+    let bytes = created.save().map_err(|e| e.to_string())?;
+    write_atomic(vault, &bytes)?;
+    println!("Created {}.", vault.display());
+    Ok(())
+}
+
+fn rename(vault: &Path, name: &str) -> Result<(), String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("a vault needs a name".to_owned());
+    }
+    let mut opened = open_to_change(vault)?;
+    name.clone_into(&mut opened.vault.doc.name);
+    opened.save()?;
+    println!("Renamed to {name} on this device. Your other devices keep their own name for it.");
+    Ok(())
+}
+
+fn print_strength(found: &Strength) {
+    println!("Score: {}/4", found.score);
+    println!("Offline, slow hash: {}", found.crack_slow_hash);
+    println!("Offline, fast hash: {}", found.crack_fast_hash);
+    if let Some(warning) = &found.warning {
+        println!("Warning: {warning}");
+    }
+    for tip in &found.suggestions {
+        println!("Tip: {tip}");
+    }
+}
+
+/// Rates two passwords side by side. Neither is shown.
+fn compare() -> Result<(), String> {
+    let missing = || "two passwords are needed, one to a line".to_owned();
+    let first = ask::line("First password: ")?.ok_or_else(missing)?;
+    let second = ask::line("Second password: ")?.ok_or_else(missing)?;
+    let found = strength::compare(first.expose(), second.expose(), &[]);
+    println!("First");
+    print_strength(&found.first);
+    println!("Second");
+    print_strength(&found.second);
+    let harder = match found.winner {
+        Winner::First => "first",
+        Winner::Second => "second",
+        Winner::Even => {
+            println!("About the same.");
+            return Ok(());
+        }
+    };
+    let times = if found.factor >= 1e9 { "over a billion".to_owned() } else { format!("about {:.0}", found.factor) };
+    println!("The {harder} is {times} times harder to guess.");
+    Ok(())
+}
+
+fn import(vault: &Path, file: &Path, key_file: Option<&Path>, dry_run: bool) -> Result<(), String> {
+    let now = now_ms();
+    let mut opened = if dry_run { open(vault)? } else { open_to_change(vault)? };
+    let data = read_file(file)?;
+    let format = io::detect(&data).ok_or("the format was not recognised")?;
+    let key_file = key_file.map(read_file).transpose()?;
+    let source_password = if io::needs_password(&data) {
+        // The file's own password, which can differ from the vault's.
+        Some(match std::env::var("WMPASS_IMPORT_PASSWORD") {
+            Ok(value) => Secret::from(value),
+            Err(_) => ask::password("Password of the file being imported: ")?,
+        })
+    } else {
+        None
+    };
+    let at = opened.vault.tick(now);
+    let imported = io::import_with_key_file(
+        format,
+        &data,
+        source_password.as_ref().map(Secret::expose),
+        key_file.as_deref(),
+        at,
+    )
+    .map_err(|e| e.to_string())?;
+    let skipped = imported.skipped.clone();
+    let mut kinds: BTreeMap<&str, usize> = BTreeMap::new();
+    for item in &imported.entries {
+        *kinds.entry(item.entry.kind.name()).or_default() += 1;
+    }
+    let report = io::apply(&mut opened.vault, imported, now).map_err(|e| e.to_string())?;
+    if dry_run {
+        // It went into the vault in memory only, which is dropped here.
+        println!("{}: {} to add, {} already present.", format.name(), report.added, report.duplicates);
+        for (kind, count) in kinds {
+            println!("  {kind}: {count}");
+        }
+    } else {
+        // Attachments first, so that the vault never names a file that is not there.
+        let blobs = blob_dir(&opened.path);
+        for (name, sealed) in &report.blobs {
+            write_blob(&blobs.join(name), sealed)?;
+        }
+        opened.save()?;
+        println!("{}: {} added, {} already present.", format.name(), report.added, report.duplicates);
+    }
+    for note in skipped {
+        println!("Note: {note}");
+    }
+    if dry_run {
+        println!("Nothing was changed.");
+    }
+    Ok(())
+}
+
+fn export(vault: &Path, format: &str, out: &Path) -> Result<(), String> {
+    if out.exists() {
+        return Err(format!("{} already exists", out.display()));
+    }
+    let opened = open(vault)?;
+    let vault = &opened.vault;
+    let mut shelved = 0;
+    let write = |text: Secret| write_new(out, text.expose().as_bytes());
+    match format {
+        "csv" => write(io::export::to_csv(vault).map_err(|e| e.to_string())?)?,
+        "bitwarden" => write(io::export::to_bitwarden_json(vault).map_err(|e| e.to_string())?)?,
+        "html" => write(io::export::to_print_html(vault))?,
+        "kdbx" => {
+            let secret = ask::new_export_password("Password for the export: ")?;
+            // The hidden shelf stays out of it, as in the apps.
+            let entries: Vec<_> = vault.visible().map(|e| (e, io::export::folder_path(vault, e))).collect();
+            shelved = vault.doc.entries.values().filter(|e| !e.is_trashed()).count() - entries.len();
+            write_new(out, &io::kdbx::export_in_folders(&entries, secret.expose()).map_err(|e| e.to_string())?)?;
+        }
+        other => return Err(format!("unknown format {other}")),
+    }
+    if format != "kdbx" {
+        eprintln!(
+            "{} holds your secrets in the clear. Delete it when you are done.",
+            out.display()
+        );
+    }
+    if shelved > 0 {
+        eprintln!("Left out {shelved} on the hidden shelf.");
+    }
+    println!("Wrote {}.", out.display());
+    Ok(())
+}
+
+/// Merges a vault file, or a backup and the attachments in it.
+#[cfg(feature = "tui")]
+fn merge(opened: &mut file::Opened, other: &Path) -> Result<(), String> {
+    let blobs = blob_dir(&opened.path);
+    let take = |copy: &[u8]| opened.vault.merge_file(copy).map(drop).map_err(|e| e.to_string());
+    wmpass_tui::restore::merge_backup(other, &blobs, take).map(drop)
+}
+
+/// Merges a vault file. Unpacking a backup comes with the full-screen app.
+#[cfg(not(feature = "tui"))]
+fn merge(opened: &mut file::Opened, other: &Path) -> Result<(), String> {
+    let merged = opened.vault.merge_file(&read_file(other)?);
+    merged.map(drop).map_err(|_| "that file is not a copy of this vault, or was rekeyed since; this build of wmpass takes no backups".to_owned())
 }
 
 /// In a terminal, the full-screen app; anywhere else, the list of subcommands, so a script

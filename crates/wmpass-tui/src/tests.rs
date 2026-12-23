@@ -17,7 +17,7 @@ fn vault(dir: &std::path::Path) -> Box<engine::Engine> {
     plain.insert("username".into(), json!("octo"));
     let id = engine.create("login", "GitHub", &plain, &[json!({"Domain": "github.com"})]).expect("login");
     engine.set_secret(&id, "password", PASSWORD.as_bytes()).expect("password");
-    engine.set_otp(&id, Some(b"otpauth://totp/GitHub:octo?secret=JBSWY3DPEHPK3PXP&issuer=GitHub")).expect("otp");
+    engine.set_otp(&id, Some(b"otpauth://totp/GitHub:octo?secret=JBSWY3DPEHPK3PXP&issuer=GitHub"), None).expect("otp");
     engine.set_common(&id, json!({"tags": ["dev"], "favourite": true})).expect("tags");
     engine.create("note", "Wi-Fi at home", &serde_json::Map::new(), &[]).expect("note");
     Box::new(engine)
@@ -343,7 +343,7 @@ fn a_small_terminal_still_offers_every_way_in() {
     let mut app = App::over(vault(dir.path()));
     app.lock("");
     let shown = screen(&mut app, 80, 24);
-    for words in ["unlock", "new vault", "from another device", "from a backup", "key file", "quit"] {
+    for words in ["unlock", "new vault", "from another device", "from a backup", "key file", "recovery shares", "quit"] {
         assert!(shown.contains(words), "{words}\n{shown}");
     }
 }
@@ -993,8 +993,9 @@ fn the_vault_password_is_changed_from_settings() {
     typed(&mut app, "a brand new pass");
     press(&mut app, KeyCode::Enter);
     let Screen::Vault(ui) = &mut app.screen else { panic!("locked") };
-    assert!(ui.engine.verify(b"a brand new pass").expect("verify"));
-    assert!(!ui.engine.verify(b"master-pw").expect("verify"));
+    let check = |ui: &mut crate::vault::VaultUi, password: &str| ui.engine.prove(&engine::Proof::new(password, None)).expect("tries");
+    assert_eq!(check(ui, "a brand new pass"), engine::Check::Yes);
+    assert_eq!(check(ui, "master-pw"), engine::Check::No);
     let path = ui.engine.path().to_owned();
     ctrl(&mut app, 'l');
     assert!(matches!(engine::unlock(&path, b"a brand new pass", None, 3), Ok(engine::Unlock::Opened(..))));
@@ -1146,4 +1147,1004 @@ fn a_vault_comes_back_from_a_backup_location_and_opens() {
     press(&mut app, KeyCode::Enter);
     settle(&mut app);
     assert!(screen(&mut app, 100, 30).contains("already a vault"));
+}
+
+/// Types over what a prompt or a box holds.
+fn retype(app: &mut App, text: &str) {
+    ctrl(app, 'u');
+    typed(app, text);
+}
+
+fn vault_ui(app: &mut App) -> &mut crate::vault::VaultUi {
+    let Screen::Vault(ui) = &mut app.screen else { panic!("locked") };
+    ui
+}
+
+/// Goes to a setting in the Settings tab.
+fn setting(app: &mut App, wanted: crate::settings::Setting) {
+    press(app, KeyCode::Char('5'));
+    vault_ui(app).settings_at = crate::settings::all().iter().position(|s| *s == wanted).expect("setting");
+}
+
+fn said(app: &App) -> &str {
+    app.toast.as_ref().map_or("", |t| t.text.as_str())
+}
+
+#[test]
+fn a_shown_secret_can_stay_until_the_item_is_left() {
+    let dir = tempfile::tempdir().expect("dir");
+    let mut app = App::over(vault(dir.path()));
+    app.command(crate::app::Command::RevealSeconds);
+    retype(&mut app, "0");
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(app.prefs.reveal_seconds, 0);
+    let held = vault_ui(&mut app).engine.synced_settings().expect("held");
+    assert_eq!(held["reveal_seconds"], 0, "it follows the vault as the apps write it");
+    setting(&mut app, crate::settings::Setting::RevealSeconds);
+    assert!(screen(&mut app, 140, 40).contains("until you leave"));
+    press(&mut app, KeyCode::Char('1'));
+
+    let show = |app: &mut App| {
+        pick(app, "GitHub");
+        press(app, KeyCode::Char('r'));
+        assert!(screen(app, 140, 40).contains(PASSWORD));
+    };
+    show(&mut app);
+    // A minute on the item and it is still there, where a time limit takes it away.
+    let minute = std::time::Instant::now().checked_sub(std::time::Duration::from_secs(60)).expect("a minute ago");
+    for shown in vault_ui(&mut app).revealed.values_mut() {
+        shown.1 = minute;
+    }
+    app.tick();
+    assert!(screen(&mut app, 140, 40).contains(PASSWORD));
+    app.prefs.reveal_seconds = 45;
+    app.tick();
+    assert!(!screen(&mut app, 140, 40).contains(PASSWORD));
+    app.prefs.reveal_seconds = 0;
+
+    // Another item, and another tab, both end it.
+    show(&mut app);
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Up);
+    assert!(!screen(&mut app, 140, 40).contains(PASSWORD));
+    show(&mut app);
+    press(&mut app, KeyCode::Char('2'));
+    press(&mut app, KeyCode::Char('1'));
+    assert!(!screen(&mut app, 140, 40).contains(PASSWORD));
+
+    app.command(crate::app::Command::RevealSeconds);
+    retype(&mut app, "2");
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(app.prefs.reveal_seconds, 5, "any other time is one that can be read in");
+}
+
+/// Types a password at the door and unlocks.
+fn unlock_at_door(app: &mut App, password: &str) {
+    typed(app, password);
+    press(app, KeyCode::Enter);
+    app.finish_for_test();
+}
+
+#[test]
+fn the_apps_folder_keeps_its_timers_and_can_refuse_every_password() {
+    use crate::app_folder;
+    let dir = tempfile::tempdir().expect("dir");
+    let root = dir.path().join("app");
+    std::fs::create_dir_all(&root).expect("root");
+    drop(engine::create(&root, "Personal", b"master-pw", 3).expect("create"));
+    let prefs = root.join("settings/prefs.json");
+    let mut app = App::over(vault(dir.path()));
+    ctrl(&mut app, 'l');
+    let minutes = |app: &mut App, text: &str| {
+        app_folder::write(&prefs, text.as_bytes()).expect("prefs");
+        let Screen::Door(door) = &mut app.screen else { panic!("not at the door") };
+        door.path.set(&root.to_string_lossy());
+        door.focus = crate::door::Field::Password;
+        unlock_at_door(app, "master-pw");
+        assert!(matches!(app.screen, Screen::Vault(_)));
+        let minutes = app.prefs.lock_minutes;
+        ctrl(app, 'l');
+        minutes
+    };
+    assert_eq!(minutes(&mut app, r#"{"lock_after": 600}"#), 10);
+    assert_eq!(minutes(&mut app, "{}"), 10, "nothing set there changes nothing here");
+    assert_eq!(minutes(&mut app, r#"{"lock_after": -1}"#), 0, "never stays never");
+    assert_eq!(minutes(&mut app, r#"{"lock_after": 0}"#), 1);
+    assert_eq!(minutes(&mut app, r#"{"lock_after": 61}"#), 2);
+
+    // Lock and refuse: the right password is refused too, and a way to say no comes first.
+    unlock_at_door(&mut app, "master-pw");
+    app.command(crate::app::Command::Panic);
+    press(&mut app, KeyCode::Char('n'));
+    assert!(matches!(app.screen, Screen::Vault(_)));
+    app.command(crate::app::Command::Panic);
+    press(&mut app, KeyCode::Char('y'));
+    assert!(matches!(app.screen, Screen::Door(_)));
+    assert!(screen(&mut app, 120, 40).contains("Every password is refused for an hour"));
+    let waiting = app_folder::DoorState::load(&root).waiting(engine::now_ms()).expect("a wait") - engine::now_ms();
+    assert!((3_500_000..=3_600_000).contains(&waiting), "{waiting}");
+    unlock_at_door(&mut app, "master-pw");
+    assert!(matches!(app.screen, Screen::Door(_)), "the right password waits too");
+    let mut door = app_folder::DoorState::load(&root);
+    door.retry_at = 0;
+    door.save(&root);
+    unlock_at_door(&mut app, "master-pw");
+    assert!(matches!(app.screen, Screen::Vault(_)), "and nothing was lost");
+}
+
+#[test]
+fn only_the_apps_vault_can_refuse_passwords() {
+    let dir = tempfile::tempdir().expect("dir");
+    let mut app = App::over(vault(dir.path()));
+    app.command(crate::app::Command::Panic);
+    assert!(app.overlay.is_none());
+    assert!(said(&app).contains("Only the WM Pass app's vault"));
+}
+
+#[test]
+fn a_new_vault_needs_a_password_that_is_hard_to_guess() {
+    let dir = tempfile::tempdir().expect("dir");
+    let mut app = App::over(vault(dir.path()));
+    ctrl(&mut app, 'l');
+    ctrl(&mut app, 'n');
+    let path = dir.path().join("new.wmvault");
+    let make = |app: &mut App, password: &str| {
+        let Screen::Door(door) = &mut app.screen else { panic!("not at the door") };
+        assert_eq!(door.mode, crate::door::Mode::Create);
+        door.path.set(&path.to_string_lossy());
+        door.password.set(password);
+        door.confirm.set(password);
+        door.focus = crate::door::Field::Confirm;
+        press(app, KeyCode::Enter);
+        app.finish_for_test();
+    };
+    for weak in ["short", "password123", "qwertyuiop"] {
+        make(&mut app, weak);
+        assert!(!path.exists(), "{weak}");
+        let Screen::Door(door) = &app.screen else { panic!("made with {weak}") };
+        assert!(door.error.as_ref().is_some_and(|e| e.contains("words work well")), "{:?}", door.error);
+    }
+
+    // A made one is on screen to write down, and typed again under it.
+    ctrl(&mut app, 'p');
+    let Screen::Door(door) = &app.screen else { panic!("not at the door") };
+    let made = door.password.text().to_owned();
+    assert_eq!(made.split('-').count(), 5, "{made}");
+    assert!(door.confirm.is_empty() && door.focus == crate::door::Field::Confirm);
+    assert!(screen(&mut app, 120, 45).contains(&made));
+    make(&mut app, &made);
+    assert!(path.exists() && matches!(app.screen, Screen::Vault(_)));
+
+    // Changing it holds to the same.
+    app.command(crate::app::Command::ChangePassword);
+    typed(&mut app, &made);
+    press(&mut app, KeyCode::Enter);
+    typed(&mut app, "password123");
+    press(&mut app, KeyCode::Enter);
+    assert!(said(&app).contains("words work well"), "{}", said(&app));
+    assert!(matches!(&app.overlay, Some(Overlay::Prompt { then: crate::app::PromptFor::Access(crate::app::access::Step::New { .. }), .. })), "asked again");
+}
+
+#[test]
+fn an_export_asks_for_its_password_twice() {
+    let dir = tempfile::tempdir().expect("dir");
+    let mut app = App::over(vault(dir.path()));
+    let path = dir.path().join("out.kdbx");
+    let to_password = |app: &mut App| {
+        app.command(crate::app::Command::Export);
+        press(app, KeyCode::Enter);
+        retype(app, &path.to_string_lossy());
+        press(app, KeyCode::Enter);
+    };
+    to_password(&mut app);
+    typed(&mut app, "short");
+    press(&mut app, KeyCode::Enter);
+    assert!(said(&app).contains("at least 8") && app.overlay.is_some());
+    typed(&mut app, "long enough");
+    press(&mut app, KeyCode::Enter);
+    typed(&mut app, "long enuogh");
+    press(&mut app, KeyCode::Enter);
+    assert!(!path.exists() && said(&app).contains("do not match"), "{}", said(&app));
+    to_password(&mut app);
+    for _ in 0..2 {
+        typed(&mut app, "long enough");
+        press(&mut app, KeyCode::Enter);
+    }
+    assert!(path.exists(), "{}", said(&app));
+}
+
+#[test]
+fn marked_items_merge_into_the_one_picked() {
+    let dir = tempfile::tempdir().expect("dir");
+    let mut engine = vault(dir.path());
+    let plain = serde_json::Map::from_iter([("username".to_owned(), json!("octo-two"))]);
+    engine.create("login", "GitHub again", &plain, &[]).expect("login");
+    let mut app = App::over(engine);
+    app.command(crate::app::Command::Merge);
+    assert!(app.overlay.is_none() && said(&app).contains("Mark two or more"));
+    // All three: a login and a note do not go together.
+    app.command(crate::app::Command::MarkAll);
+    app.command(crate::app::Command::Merge);
+    assert!(app.overlay.is_none() && said(&app).contains("one kind"), "{}", said(&app));
+    let note = vault_ui(&mut app).rows.iter().find(|r| r.kind == "note").expect("note").id.clone();
+    vault_ui(&mut app).marked.retain(|id| *id != note);
+
+    app.command(crate::app::Command::Merge);
+    let Some(Overlay::Pick { items, at, .. }) = &mut app.overlay else { panic!("no pick") };
+    assert_eq!(items.len(), 2);
+    *at = items.iter().position(|(_, text)| text.starts_with("GitHub again")).expect("second");
+    press(&mut app, KeyCode::Enter);
+    let asked = screen(&mut app, 120, 40);
+    assert!(asked.contains("Merge 2 items into one?") && asked.contains("to the trash"), "{asked}");
+    press(&mut app, KeyCode::Char('y'));
+    let ui = vault_ui(&mut app);
+    assert!(ui.marked.is_empty());
+    assert_eq!(ui.current().map(|r| r.title.as_str()), Some("GitHub again"));
+    let row = ui.current().expect("row");
+    assert!(row.has_password && row.has_otp, "what only the other had came along");
+    let trashed = ui.engine.list("trashed", "").expect("trash");
+    assert_eq!(trashed.iter().map(|r| r.title.as_str()).collect::<Vec<_>>(), ["GitHub"]);
+}
+
+#[test]
+fn a_new_item_gets_the_tag_its_site_is_known_for() {
+    let dir = tempfile::tempdir().expect("dir");
+    let mut app = App::over(vault(dir.path()));
+    let make = |app: &mut App, title: &str, site: &str, tags: &str| {
+        press(app, KeyCode::Char('n'));
+        press(app, KeyCode::Enter);
+        typed(app, title);
+        editor_to(app, |r| r.slot == crate::editor::Slot::Sites);
+        typed(app, site);
+        editor_to(app, |r| r.slot == crate::editor::Slot::Tags);
+        typed(app, tags);
+        ctrl(app, 's');
+        assert!(app.overlay.is_none());
+        current_detail(app).row.tags
+    };
+    let tags = make(&mut app, "Bank", "chase.com", "");
+    assert_eq!(tags.len(), 1, "{tags:?}");
+    assert!(said(&app).contains(&format!("tagged #{}", tags[0])), "{}", said(&app));
+    assert_eq!(make(&mut app, "Bank two", "chase.com", "mine"), ["mine"], "a typed tag is left alone");
+    assert!(make(&mut app, "Nowhere", "no-such-site-here.example", "").is_empty());
+    setting(&mut app, crate::settings::Setting::AutoTag);
+    press(&mut app, KeyCode::Enter);
+    assert!(!app.prefs.auto_tag);
+    press(&mut app, KeyCode::Char('1'));
+    assert!(make(&mut app, "Bank three", "chase.com", "").is_empty());
+}
+
+#[test]
+fn a_file_goes_and_a_link_comes_off() {
+    use crate::vault::{Line, Pane};
+    let dir = tempfile::tempdir().expect("dir");
+    let mut engine = vault(dir.path());
+    let ids: Vec<String> = engine.list("", "title").expect("list").into_iter().map(|r| r.id).collect();
+    engine.set_common(&ids[0], json!({"links": [ids[1]]})).expect("link");
+    engine.set_common(&ids[1], json!({"links": [ids[0]]})).expect("link");
+    let file = dir.path().join("codes.txt");
+    std::fs::write(&file, b"recovery").expect("file");
+    engine.add_attachment(&ids[0], &file).expect("attach");
+    let blobs = crate::store::blob_dir(engine.path());
+    let mut app = App::over(engine);
+    pick(&mut app, "GitHub");
+    let to = |app: &mut App, wanted: fn(&Line) -> bool| {
+        let ui = vault_ui(app);
+        ui.pane = Pane::Detail;
+        ui.line = ui.lines.iter().position(wanted).expect("line");
+    };
+    to(&mut app, |l| matches!(l, Line::File(_)));
+    press(&mut app, KeyCode::Char('x'));
+    press(&mut app, KeyCode::Char('n'));
+    assert_eq!(std::fs::read_dir(&blobs).expect("blobs").count(), 1, "no means no");
+    press(&mut app, KeyCode::Char('x'));
+    press(&mut app, KeyCode::Char('y'));
+    assert_eq!(std::fs::read_dir(&blobs).expect("blobs").count(), 0);
+    assert!(current_detail(&mut app).attachment_list.is_empty());
+
+    to(&mut app, |l| matches!(l, Line::Link(_)));
+    press(&mut app, KeyCode::Char('x'));
+    assert!(current_detail(&mut app).links.is_empty());
+    let other = vault_ui(&mut app).engine.detail(&ids[1]).expect("other");
+    assert_eq!(other.links, [ids[0].clone()], "the other item's own list is its own");
+    // On any other line it does nothing but say so.
+    to(&mut app, |l| matches!(l, Line::Value { .. }));
+    press(&mut app, KeyCode::Char('x'));
+    assert!(app.overlay.is_none() && said(&app).contains("Pick a file or a link"));
+}
+
+#[test]
+fn a_folder_is_renamed_and_removed_from_the_sidebar() {
+    let dir = tempfile::tempdir().expect("dir");
+    let mut engine = vault(dir.path());
+    let work = engine.add_folder("Work").expect("folder");
+    let github = engine.list("github", "").expect("list")[0].id.clone();
+    engine.bulk(std::slice::from_ref(&github), "folder", json!({"folder": work})).expect("move");
+    let mut app = App::over(engine);
+    let ui = vault_ui(&mut app);
+    ui.pane = crate::vault::Pane::Sidebar;
+    ui.section = ui.sections.iter().position(|s| s.label == "Work").expect("folder in the sidebar");
+    press(&mut app, KeyCode::Char('R'));
+    retype(&mut app, "  ");
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(vault_ui(&mut app).folders[0].name, "Work", "a folder keeps a name");
+    press(&mut app, KeyCode::Char('R'));
+    retype(&mut app, "Office");
+    press(&mut app, KeyCode::Enter);
+    let picked = vault_ui(&mut app).picked_folder().expect("still picked");
+    assert_eq!(picked, (work, "Office".to_owned()));
+    press(&mut app, KeyCode::Char('D'));
+    let asked = screen(&mut app, 120, 40);
+    assert!(asked.contains("Nothing in it is deleted"), "{asked}");
+    press(&mut app, KeyCode::Char('y'));
+    let ui = vault_ui(&mut app);
+    assert!(ui.folders.is_empty());
+    assert!(ui.engine.detail(&github).expect("still here").row.folder.is_none());
+}
+
+#[test]
+fn a_generated_password_fits_the_sites_rules() {
+    let dir = tempfile::tempdir().expect("dir");
+    let mut app = App::over(vault(dir.path()));
+    let generate = |app: &mut App, site: &str| {
+        press(app, KeyCode::Char('n'));
+        press(app, KeyCode::Enter);
+        editor_to(app, |r| r.slot == crate::editor::Slot::Sites);
+        typed(app, site);
+        editor_to(app, |r| r.key == "password");
+        ctrl(app, 'g');
+        let fitted = screen(app, 140, 45).contains("Made to fit this site's rules");
+        let Some(Overlay::Editor(editor)) = &app.overlay else { panic!("no editor") };
+        let made = editor.rows[editor.at].value.text().to_owned();
+        app.overlay = None;
+        (made, fitted)
+    };
+    // airfrance.com takes 8 to 12 characters.
+    let (made, fitted) = generate(&mut app, "airfrance.com");
+    assert!(fitted && (8..=12).contains(&made.chars().count()), "{made}");
+    let (made, fitted) = generate(&mut app, "no-such-site.example");
+    assert!(!fitted && made.chars().count() == 20, "{made}");
+    // Words were asked for, so words it is.
+    vault_ui(&mut app).generator.mode = crate::generator::Mode::Passphrase;
+    let (made, fitted) = generate(&mut app, "airfrance.com");
+    assert!(!fitted && made.contains('-'), "{made}");
+}
+
+#[test]
+fn health_lists_look_alikes_and_leaves_out_what_settings_say() {
+    let dir = tempfile::tempdir().expect("dir");
+    let mut engine = vault(dir.path());
+    for (user, site) in [("ann.lee", "https://shop.example.org"), ("annlee", "https://shop.example.org")] {
+        let plain = serde_json::Map::from_iter([("username".to_owned(), json!(user))]);
+        let id = engine.create("login", "Shop", &plain, &[json!({"Url": site})]).expect("login");
+        engine.set_secret(&id, "password", b"password1").expect("password");
+    }
+    let mut app = App::over(engine);
+    press(&mut app, KeyCode::Char('4'));
+    let shown = screen(&mut app, 140, 40);
+    assert!(shown.contains("Maybe the same account") && shown.contains("/ 100"), "{shown}");
+    let similar = crate::vault::HEALTH_GROUPS.iter().position(|g| g.2 == "similar").expect("group");
+    assert_eq!(vault_ui(&mut app).health_ids(similar).len(), 2);
+    vault_ui(&mut app).health_group = similar;
+    assert!(screen(&mut app, 140, 40).contains("2 items look like one account"));
+
+    // Two checks are turned off, one of them the first, and the arrows step over them.
+    setting(&mut app, crate::settings::Setting::HealthChecks);
+    press(&mut app, KeyCode::Enter);
+    press(&mut app, KeyCode::Enter);
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Enter);
+    assert!(app.overlay.is_some(), "it stays open for the next");
+    press(&mut app, KeyCode::Esc);
+    assert_eq!(app.prefs.health_hidden, ["weak", "old"]);
+    setting(&mut app, crate::settings::Setting::HealthScore);
+    press(&mut app, KeyCode::Enter);
+    press(&mut app, KeyCode::Char('4'));
+    let shown = screen(&mut app, 140, 40);
+    assert!(!shown.contains("/ 100") && !shown.contains("Weak passwords") && !shown.contains("Not changed in a year"), "{shown}");
+    for _ in 0..10 {
+        press(&mut app, KeyCode::Left);
+    }
+    assert_eq!(vault_ui(&mut app).health_group, 1, "the first listed");
+    press(&mut app, KeyCode::Right);
+    assert_eq!(vault_ui(&mut app).health_group, 3, "over the hidden one");
+    let (x, y) = find(&screen(&mut app, 140, 40), "Reused passwords");
+    click(&mut app, x, y);
+    assert_eq!(vault_ui(&mut app).health_group, 1, "a click lands on the group it is on");
+
+    // A check this terminal has no group for stays in the list for the apps.
+    let held = serde_json::Map::from_iter([("health_hidden".to_owned(), json!("breached,weak"))]);
+    vault_ui(&mut app).engine.sync_settings(held).expect("sync");
+    app.pull_for_test();
+    assert_eq!(app.prefs.health_hidden, ["breached", "weak"]);
+}
+
+#[test]
+fn hidden_codes_show_when_asked_and_settings_shape_them() {
+    let dir = tempfile::tempdir().expect("dir");
+    let mut app = App::over(vault(dir.path()));
+    press(&mut app, KeyCode::Char('2'));
+    app.theme = crate::theme::PLAIN.ready(true);
+    let code = |app: &mut App| vault_ui(app).codes[0].code.as_ref().expect("code").as_str().to_owned();
+    let grouped = |code: &str| format!("{} {}", &code[..3], &code[3..]);
+    let now = code(&mut app);
+    assert!(screen(&mut app, 120, 30).contains(&grouped(&now)));
+    setting(&mut app, crate::settings::Setting::CodeGroups);
+    press(&mut app, KeyCode::Enter);
+    press(&mut app, KeyCode::Char('2'));
+    let now = code(&mut app);
+    assert!(screen(&mut app, 120, 30).contains(&now));
+
+    setting(&mut app, crate::settings::Setting::CodeHidden);
+    press(&mut app, KeyCode::Enter);
+    press(&mut app, KeyCode::Char('2'));
+    let now = code(&mut app);
+    let shown = screen(&mut app, 120, 30);
+    assert!(!shown.contains(&now) && shown.contains("••••••"), "{shown}");
+    press(&mut app, KeyCode::Enter);
+    let now = code(&mut app);
+    assert!(screen(&mut app, 120, 30).contains(&now), "asked for");
+    let later = std::time::Instant::now().checked_sub(std::time::Duration::from_secs(16)).expect("then");
+    for at in vault_ui(&mut app).code_shown.values_mut() {
+        *at = later;
+    }
+    app.tick();
+    let now = code(&mut app);
+    assert!(!screen(&mut app, 120, 30).contains(&now), "and hidden again");
+}
+
+#[test]
+fn a_counted_code_on_screen_is_the_one_copied() {
+    let dir = tempfile::tempdir().expect("dir");
+    let mut engine = vault(dir.path());
+    let id = engine.create("login", "Counted", &serde_json::Map::new(), &[]).expect("login");
+    engine.set_otp(&id, Some(b"otpauth://hotp/Counted?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&counter=0"), None).expect("otp");
+    let mut app = App::over(engine);
+    pick(&mut app, "Counted");
+    assert!(screen(&mut app, 140, 40).contains("press Enter for the next code"), "looking uses nothing up");
+    press(&mut app, KeyCode::Char('t'));
+    let taken = vault_ui(&mut app).code.as_ref().and_then(|c| c.code.clone()).expect("on screen");
+    press(&mut app, KeyCode::Char('t'));
+    press(&mut app, KeyCode::Char('2'));
+    let codes = &vault_ui(&mut app).codes;
+    let shown = codes.iter().find(|c| c.id == id).expect("listed").code.clone();
+    assert_eq!(shown.as_ref().map(engine::Wiped::as_str), Some(taken.as_str()));
+    // RFC 4226's own codes for this seed, in order: only one was used up by all of that.
+    let codes = ["755224", "287082", "359152", "969429"];
+    let at = codes.iter().position(|c| *c == taken.as_str()).expect("one of them");
+    assert_eq!(vault_ui(&mut app).engine.hotp_next(&id).expect("next").as_str(), codes[at + 1]);
+}
+
+#[test]
+fn the_generator_starts_as_the_vault_says() {
+    let dir = tempfile::tempdir().expect("dir");
+    let mut app = App::over(vault(dir.path()));
+    let held = serde_json::Map::from_iter([
+        ("gen_length".to_owned(), json!(32)),
+        ("gen_symbols".to_owned(), json!(false)),
+        ("gen_show_bits".to_owned(), json!(false)),
+        ("gen_mode".to_owned(), json!("lock")),
+    ]);
+    vault_ui(&mut app).engine.sync_settings(held).expect("sync");
+    app.pull_for_test();
+    press(&mut app, KeyCode::Char('3'));
+    let value = vault_ui(&mut app).generator.value.clone();
+    assert_eq!(value.chars().count(), 32);
+    assert!(value.chars().all(|c| c.is_ascii_alphanumeric()), "{}", value.as_str());
+    assert!(!screen(&mut app, 120, 30).contains(" bits"));
+    // What was changed on the tab is not put back under someone's hands, and a type the
+    // terminal does not have stays as the app left it.
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Right);
+    let held = serde_json::Map::from_iter([("gen_words".to_owned(), json!(6))]);
+    vault_ui(&mut app).engine.sync_settings(held).expect("sync");
+    app.pull_for_test();
+    assert_eq!(vault_ui(&mut app).generator.password.length, 33);
+    assert_eq!(app.prefs.gen_mode, "lock");
+    assert_eq!(vault_ui(&mut app).engine.synced_settings().expect("held")["gen_mode"], "lock");
+}
+
+#[test]
+fn a_saved_question_is_reworded_without_its_answer_and_can_go() {
+    use crate::editor::Slot;
+    let dir = tempfile::tempdir().expect("dir");
+    let mut engine = vault(dir.path());
+    let id = engine.list("github", "").expect("list")[0].id.clone();
+    for (question, answer) in [("First pet?", "Rex"), ("First car?", "Beetle"), ("First school?", "Hill")] {
+        engine.set_question(&id, None, question, answer.as_bytes()).expect("question");
+    }
+    let mut app = App::over(engine);
+    pick(&mut app, "GitHub");
+    press(&mut app, KeyCode::Char('e'));
+    // One is reworded, and its answer never read into the editor; the one before it goes.
+    editor_to(&mut app, |r| r.slot == Slot::Question && r.name.text() == "First car?");
+    let Some(Overlay::Editor(editor)) = &mut app.overlay else { panic!("no editor") };
+    editor.on_name = true;
+    ctrl(&mut app, 'u');
+    typed(&mut app, "Model of the first car?");
+    editor_to(&mut app, |r| r.slot == Slot::Question && r.name.text() == "First pet?");
+    ctrl(&mut app, 'x');
+    let Some(Overlay::Editor(editor)) = &app.overlay else { panic!("no editor") };
+    assert!(editor.dirty());
+    assert!(editor.rows.iter().filter(|r| r.slot == Slot::Question).all(|r| r.value.is_empty() && !r.loaded));
+    ctrl(&mut app, 's');
+    assert!(app.overlay.is_none());
+    assert_eq!(current_detail(&mut app).questions, ["Model of the first car?", "First school?"]);
+    let ui = vault_ui(&mut app);
+    for (n, answer) in ["Beetle", "Hill"].into_iter().enumerate() {
+        assert_eq!(ui.engine.reveal(&engine::Secret::Question(n), &id).expect("answer").as_str(), answer);
+    }
+}
+
+#[test]
+fn the_search_takes_either_spelling_of_a_licence() {
+    let dir = tempfile::tempdir().expect("dir");
+    let mut engine = vault(dir.path());
+    engine.create("licence", "Editor key", &serde_json::Map::new(), &[]).expect("licence");
+    let mut app = App::over(engine);
+    press(&mut app, KeyCode::Char('/'));
+    typed(&mut app, "kind:license");
+    assert_eq!(vault_ui(&mut app).rows.len(), 1);
+}
+
+/// Picks the line of the open list that says `label`.
+fn choose(app: &mut App, label: &str) {
+    let Some(Overlay::Pick { items, at, .. }) = &mut app.overlay else { panic!("no list: {:?}", app.overlay) };
+    *at = items.iter().position(|(_, text)| text.contains(label)).unwrap_or_else(|| panic!("no {label} in {items:?}"));
+    press(app, KeyCode::Enter);
+}
+
+/// Types an answer into the open prompt.
+fn answer(app: &mut App, text: &str) {
+    assert!(matches!(app.overlay, Some(Overlay::Prompt { .. })), "nothing asked: {:?}, {}", app.overlay, said(app));
+    retype(app, text);
+    press(app, KeyCode::Enter);
+}
+
+/// Whether the vault file opens with a password alone.
+fn opens(path: &std::path::Path, password: &str) -> bool {
+    matches!(engine::unlock(path, password.as_bytes(), None, 9), Ok(engine::Unlock::Opened(..)))
+}
+
+const STRONG: &str = "violet anchor pebble tundra";
+
+#[test]
+fn an_item_reminds_and_deletes_itself_as_set() {
+    use crate::app::Command;
+    let dir = tempfile::tempdir().expect("dir");
+    let mut app = App::over(vault(dir.path()));
+    pick(&mut app, "GitHub");
+    let id = vault_ui(&mut app).current_id().expect("id");
+    vault_ui(&mut app)
+        .engine
+        .set_common(&id, json!({"reminders": {"change_every_days": null, "expires_ms": 4_102_444_800_000_u64, "warn_days": 9}}))
+        .expect("set");
+    vault_ui(&mut app).reload();
+    app.command(Command::Remind);
+    choose(&mut app, "Every 90 days");
+    let reminders = current_detail(&mut app).reminders;
+    assert_eq!((reminders.change_every_days, reminders.warn_days), (Some(90), 9));
+    assert_eq!(reminders.expires_ms, Some(4_102_444_800_000), "what the apps set stays");
+
+    app.command(Command::Destroy);
+    assert!(!screen(&mut app, 140, 40).contains("Keep it after all"), "nothing to keep it from yet");
+    choose(&mut app, "In a week");
+    assert!(current_detail(&mut app).row.destroy_at_ms.is_none(), "asked first");
+    let words = screen(&mut app, 140, 40);
+    assert!(words.contains("every device that syncs") && words.contains("still holds them."), "{words}");
+    press(&mut app, KeyCode::Char('y'));
+    let at = current_detail(&mut app).row.destroy_at_ms.expect("set");
+    assert!(at.abs_diff(engine::now_ms() + 7 * 86_400_000) < 60_000);
+
+    // It is in the file, and on screen after it is opened again.
+    let path = vault_ui(&mut app).engine.path().to_owned();
+    let Ok(engine::Unlock::Opened(again, _)) = engine::unlock(&path, b"master-pw", None, 9) else { panic!("did not open") };
+    let mut app = App::over(again);
+    pick(&mut app, "GitHub");
+    let shown = screen(&mut app, 140, 50);
+    assert!(shown.contains("Every 90 days") && shown.contains("Deletes itself") && shown.contains("2100"), "{shown}");
+    app.command(Command::Destroy);
+    choose(&mut app, "Keep it after all");
+    assert!(current_detail(&mut app).row.destroy_at_ms.is_none());
+    app.command(Command::Remind);
+    choose(&mut app, "Never");
+    assert!(current_detail(&mut app).reminders.change_every_days.is_none());
+}
+
+#[test]
+fn a_set_of_duplicates_becomes_the_one_that_was_picked() {
+    let dir = tempfile::tempdir().expect("dir");
+    let mut engine = vault(dir.path());
+    let mut ids = Vec::new();
+    for (title, password) in [("Old copy", "older-password-1"), ("New copy", "older-password-1")] {
+        let mut plain = serde_json::Map::new();
+        plain.insert("username".into(), json!("sam"));
+        let id = engine.create("login", title, &plain, &[json!({"Domain": "shop.example"})]).expect("login");
+        engine.set_secret(&id, "password", password.as_bytes()).expect("password");
+        ids.push(id);
+    }
+    let mut app = App::over(engine);
+    press(&mut app, KeyCode::Char('4'));
+    press(&mut app, KeyCode::Char('m'));
+    if vault_ui(&mut app).health_group != crate::vault::DUPLICATES_GROUP {
+        assert!(app.overlay.is_none() && said(&app).contains("Only duplicates"), "{}", said(&app));
+    }
+    vault_ui(&mut app).health_group = crate::vault::DUPLICATES_GROUP;
+    let shown = screen(&mut app, 140, 40);
+    assert!(shown.contains("2 items hold the same login"), "{shown}");
+    let set = vault_ui(&mut app).duplicate_set().expect("a set");
+    assert_eq!(set.len(), 2);
+    // One of them is changed since, and the other is the one to keep.
+    vault_ui(&mut app).engine.set_secret(&ids[1], "password", b"newer-password-2").expect("password");
+    press(&mut app, KeyCode::Char('m'));
+    choose(&mut app, "Old copy");
+    let asked = screen(&mut app, 140, 40);
+    assert!(asked.contains("Old copy keeps its own values"), "{asked}");
+    press(&mut app, KeyCode::Char('y'));
+    let ui = vault_ui(&mut app);
+    assert!(ui.duplicate_set().is_none(), "the report is worked out again");
+    let left = ui.engine.list("copy", "").expect("list");
+    assert_eq!(left.len(), 1);
+    assert_eq!((left[0].id.as_str(), left[0].title.as_str()), (ids[0].as_str(), "Old copy"));
+    assert_eq!(ui.engine.reveal(&engine::Secret::Field("password".into()), &ids[0]).expect("password").as_str(), "older-password-1");
+    let history = ui.engine.detail(&ids[0]).expect("detail").history;
+    assert!(!history.is_empty(), "the other password is kept as an earlier one");
+}
+
+#[test]
+fn a_password_made_of_the_title_counts_as_weak() {
+    let dir = tempfile::tempdir().expect("dir");
+    let mut engine = vault(dir.path());
+    let password = "Kestrelworks2024";
+    let alone = engine.strength(password, &[]).expect("rates").score;
+    let named = engine.strength(password, &["Kestrelworks"]).expect("rates").score;
+    assert!(named < alone, "{named} against {alone}");
+    let mut app = App::over(engine);
+    press(&mut app, KeyCode::Char('n'));
+    press(&mut app, KeyCode::Enter);
+    typed(&mut app, "Kestrelworks");
+    editor_to(&mut app, |r| r.input == "password");
+    typed(&mut app, password);
+    let Some(Overlay::Editor(editor)) = &app.overlay else { panic!("no editor") };
+    assert_eq!(editor.strength, Some(named), "the editor counts the title in");
+}
+
+#[test]
+fn an_ssh_key_is_made_in_the_editor() {
+    let dir = tempfile::tempdir().expect("dir");
+    let mut app = App::over(vault(dir.path()));
+    press(&mut app, KeyCode::Char('n'));
+    choose(&mut app, "SSH");
+    typed(&mut app, "Build server");
+    editor_to(&mut app, |r| r.key == "private_key");
+    assert!(screen(&mut app, 140, 40).contains("make a new key"));
+    ctrl(&mut app, 'g');
+    let key = |app: &App| {
+        let Some(Overlay::Editor(editor)) = &app.overlay else { panic!("no editor") };
+        editor.rows.iter().find(|r| r.key == "private_key").expect("row").value.text().to_owned()
+    };
+    let first = key(&app);
+    assert!(first.contains("PRIVATE KEY"));
+    // Another one asks before it takes the place of this one.
+    ctrl(&mut app, 'g');
+    assert!(screen(&mut app, 140, 40).contains("Replace the key"));
+    press(&mut app, KeyCode::Char('n'));
+    assert_eq!(key(&app), first);
+    ctrl(&mut app, 'g');
+    press(&mut app, KeyCode::Char('y'));
+    let second = key(&app);
+    assert_ne!(second, first);
+    ctrl(&mut app, 's');
+    assert!(app.overlay.is_none());
+    let id = vault_ui(&mut app).current_id().expect("id");
+    let detail = current_detail(&mut app);
+    let value = |key: &str| detail.fields.iter().find(|f| f.key == key).and_then(|f| f.value.as_ref()?.as_str().map(str::to_owned)).unwrap_or_default();
+    assert!(value("public_key").starts_with("ssh-ed25519 ") && value("public_key").contains("Build server"), "{}", value("public_key"));
+    assert!(value("fingerprint").starts_with("SHA256:"));
+    assert_eq!(vault_ui(&mut app).engine.reveal(&engine::Secret::Field("private_key".into()), &id).expect("key").trim(), second.trim());
+
+    // A saved one is not on screen, and is asked about all the same.
+    press(&mut app, KeyCode::Char('e'));
+    editor_to(&mut app, |r| r.key == "private_key");
+    ctrl(&mut app, 'g');
+    let Some(Overlay::Editor(editor)) = &app.overlay else { panic!("no editor") };
+    assert!(editor.confirm_key);
+}
+
+#[test]
+fn a_code_becomes_a_login_that_still_shows_it() {
+    use crate::app::Command;
+    let dir = tempfile::tempdir().expect("dir");
+    let mut app = App::over(vault(dir.path()));
+    pick(&mut app, "GitHub");
+    app.command(Command::MakeLogin);
+    assert!(said(&app).contains("Only an authenticator code"), "{}", said(&app));
+    press(&mut app, KeyCode::Char('n'));
+    choose(&mut app, "uthenticator");
+    typed(&mut app, "Chat");
+    editor_to(&mut app, |r| r.slot == crate::editor::Slot::Otp);
+    typed(&mut app, "JBSWY3DPEHPK3PXP");
+    ctrl(&mut app, 's');
+    assert!(app.overlay.is_none(), "{:?}", app.overlay);
+    let id = vault_ui(&mut app).current_id().expect("id");
+    let code = |app: &mut App| vault_ui(app).engine.codes(Some(std::slice::from_ref(&id))).expect("codes").remove(0);
+    assert_eq!(code(&mut app).otp.issuer, "Chat", "a code is for what its title says");
+    app.command(Command::MakeLogin);
+    assert!(matches!(app.overlay, Some(Overlay::Editor(_))), "ready for the rest of it");
+    ctrl(&mut app, 's');
+    let detail = current_detail(&mut app);
+    assert_eq!((detail.row.id.as_str(), detail.row.kind.as_str()), (id.as_str(), "login"));
+    assert_eq!(code(&mut app).code.expect("shown").as_str().len(), 6);
+}
+
+#[test]
+fn the_generator_takes_a_pattern_and_presets_and_saves_a_login() {
+    use crate::generator::Mode;
+    let dir = tempfile::tempdir().expect("dir");
+    let mut app = App::over(vault(dir.path()));
+    press(&mut app, KeyCode::Char('3'));
+    {
+        let ui = vault_ui(&mut app);
+        ui.generator.mode = Mode::Pattern;
+        ui.generator.at = 1;
+    }
+    press(&mut app, KeyCode::Char('g'));
+    let value = |app: &mut App| vault_ui(app).generator.value.as_str().to_owned();
+    let made = value(&mut app);
+    assert!(made.len() == 9 && made.as_bytes()[4] == b'-' && made[5..].bytes().all(|b| b.is_ascii_digit()), "{made}");
+    press(&mut app, KeyCode::Enter);
+    answer(&mut app, "99-aa");
+    let made = value(&mut app);
+    assert!(made.len() == 5 && made.as_bytes()[2] == b'-', "{made}");
+    // Refused ones say so, and leave what was made before.
+    press(&mut app, KeyCode::Enter);
+    answer(&mut app, "");
+    assert!(said(&app).contains("at least one"), "{}", said(&app));
+    assert_eq!(value(&mut app), made);
+    press(&mut app, KeyCode::Enter);
+    answer(&mut app, &"a".repeat(5000));
+    assert!(!value(&mut app).is_empty());
+    assert!(screen(&mut app, 100, 30).contains("Pattern"));
+
+    press(&mut app, KeyCode::Char('p'));
+    choose(&mut app, "PIN");
+    assert_eq!(vault_ui(&mut app).generator.mode, Mode::Pin);
+    let pin = value(&mut app);
+    assert!(pin.len() == 6 && pin.bytes().all(|b| b.is_ascii_digit()), "{pin}");
+
+    press(&mut app, KeyCode::Char('s'));
+    typed(&mut app, "Front door");
+    ctrl(&mut app, 's');
+    assert!(app.overlay.is_none());
+    let ui = vault_ui(&mut app);
+    let id = ui.engine.list("Front door", "").expect("list")[0].id.clone();
+    assert_eq!(ui.engine.reveal(&engine::Secret::Field("password".into()), &id).expect("password").as_str(), pin);
+}
+
+#[test]
+fn an_item_without_a_title_takes_its_sites_name() {
+    let dir = tempfile::tempdir().expect("dir");
+    let mut app = App::over(vault(dir.path()));
+    press(&mut app, KeyCode::Char('n'));
+    press(&mut app, KeyCode::Enter);
+    editor_to(&mut app, |r| r.slot == crate::editor::Slot::Sites);
+    typed(&mut app, "https://www.mastodon.social/login");
+    ctrl(&mut app, 's');
+    assert!(app.overlay.is_none(), "{:?}", app.overlay);
+    assert_eq!(current_detail(&mut app).row.title, "Mastodon");
+    press(&mut app, KeyCode::Char('n'));
+    press(&mut app, KeyCode::Enter);
+    ctrl(&mut app, 's');
+    assert_eq!(current_detail(&mut app).row.title, "Untitled");
+}
+
+#[test]
+fn two_passwords_are_compared_and_never_shown() {
+    let dir = tempfile::tempdir().expect("dir");
+    let mut app = App::over(vault(dir.path()));
+    app.command(crate::app::Command::Compare);
+    typed(&mut app, "sunshine1");
+    assert!(!screen(&mut app, 120, 30).contains("sunshine1"));
+    press(&mut app, KeyCode::Enter);
+    typed(&mut app, STRONG);
+    assert!(!screen(&mut app, 120, 30).contains(STRONG));
+    press(&mut app, KeyCode::Enter);
+    let shown = screen(&mut app, 120, 30);
+    assert!(shown.contains("The second is about") && shown.contains("times harder to guess"), "{shown}");
+    assert!(!shown.contains("sunshine1") && !shown.contains(STRONG));
+    press(&mut app, KeyCode::Esc);
+    assert!(app.overlay.is_none());
+}
+
+#[test]
+fn unlock_methods_are_added_and_removed_after_the_password() {
+    use crate::settings::Setting;
+    let dir = tempfile::tempdir().expect("dir");
+    let mut app = App::over(vault(dir.path()));
+    let path = vault_ui(&mut app).engine.path().to_owned();
+    setting(&mut app, Setting::Unlocks);
+    press(&mut app, KeyCode::Enter);
+    answer(&mut app, "not-it");
+    assert!(app.overlay.is_none() && said(&app).contains("not the vault's password"));
+    press(&mut app, KeyCode::Enter);
+    answer(&mut app, "master-pw");
+    choose(&mut app, "Remove Master password");
+    assert!(app.overlay.is_none() && said(&app).contains("only way in"), "{}", said(&app));
+
+    press(&mut app, KeyCode::Enter);
+    answer(&mut app, "master-pw");
+    choose(&mut app, "Add a password");
+    answer(&mut app, "Second");
+    answer(&mut app, "password123");
+    assert!(said(&app).contains("words work well"), "{}", said(&app));
+    answer(&mut app, STRONG);
+    answer(&mut app, "something else");
+    assert!(said(&app).contains("do not match") && !opens(&path, STRONG));
+
+    press(&mut app, KeyCode::Enter);
+    answer(&mut app, "master-pw");
+    choose(&mut app, "Add a password");
+    answer(&mut app, "Second");
+    answer(&mut app, STRONG);
+    answer(&mut app, STRONG);
+    assert!(said(&app).starts_with("Added"), "{}", said(&app));
+    assert!(opens(&path, STRONG) && opens(&path, "master-pw"));
+
+    // A key file goes with a password of its own.
+    let key = dir.path().join("key");
+    std::fs::write(&key, b"key bytes").expect("key");
+    let strong = "marble lantern orbit fennel";
+    press(&mut app, KeyCode::Enter);
+    answer(&mut app, STRONG);
+    choose(&mut app, "with a key file");
+    answer(&mut app, &key.to_string_lossy());
+    answer(&mut app, "Stick");
+    answer(&mut app, strong);
+    answer(&mut app, strong);
+    assert!(said(&app).contains("without the file"), "{}", said(&app));
+    assert!(matches!(engine::unlock(&path, strong.as_bytes(), None, 9), Ok(engine::Unlock::NeedsKeyFile)));
+
+    // The one that was typed stays; the other goes. The key file is asked for with its password.
+    press(&mut app, KeyCode::Enter);
+    answer(&mut app, STRONG);
+    choose(&mut app, "Remove Second");
+    press(&mut app, KeyCode::Char('y'));
+    assert!(said(&app).contains("one you just typed") && opens(&path, STRONG), "{}", said(&app));
+    press(&mut app, KeyCode::Enter);
+    answer(&mut app, strong);
+    answer(&mut app, &key.to_string_lossy());
+    choose(&mut app, "Remove Second");
+    press(&mut app, KeyCode::Char('y'));
+    assert!(said(&app).contains("no longer works") && !opens(&path, STRONG), "{}", said(&app));
+    assert!(opens(&path, "master-pw"));
+}
+
+#[test]
+fn a_rekey_says_what_it_ends_and_asks_twice() {
+    let dir = tempfile::tempdir().expect("dir");
+    let mut app = App::over(vault(dir.path()));
+    let path = vault_ui(&mut app).engine.path().to_owned();
+    app.command(crate::app::Command::Rekey);
+    answer(&mut app, "master-pw");
+    let shown = screen(&mut app, 120, 40);
+    assert!(shown.contains("The vault gets a new key") && shown.contains("afterwards."), "{shown}");
+    press(&mut app, KeyCode::Char('n'));
+    assert!(app.overlay.is_none() && opens(&path, "master-pw"));
+    app.command(crate::app::Command::Rekey);
+    answer(&mut app, "master-pw");
+    press(&mut app, KeyCode::Char('y'));
+    answer(&mut app, STRONG);
+    answer(&mut app, STRONG);
+    assert!(said(&app).starts_with("New password and key"), "{}", said(&app));
+    assert!(opens(&path, STRONG) && !opens(&path, "master-pw"));
+    assert_eq!(vault_ui(&mut app).engine.list("GitHub", "").expect("list").len(), 1, "still open");
+}
+
+#[test]
+fn duress_passwords_and_a_decoy_are_set_up() {
+    use crate::app::Command;
+    let dir = tempfile::tempdir().expect("dir");
+    let mut app = App::over(vault(dir.path()));
+    app.command(Command::Duress);
+    answer(&mut app, "master-pw");
+    assert!(!screen(&mut app, 120, 40).contains("decoy"), "a file has no door to hide one behind");
+    choose(&mut app, "locks the vault");
+    let shown = screen(&mut app, 120, 40);
+    assert!(shown.contains("This vault is a file of its own") && shown.contains("nothing is locked or") && shown.contains("the same?"), "{shown}");
+    press(&mut app, KeyCode::Esc);
+
+    let root = dir.path().join("app");
+    std::fs::create_dir_all(&root).expect("root");
+    let mut app = App::over(Box::new(engine::create(&root, "Personal", b"master-pw", 3).expect("create")));
+    app.command(Command::Duress);
+    answer(&mut app, "master-pw");
+    choose(&mut app, "locks the vault");
+    assert!(screen(&mut app, 120, 40).contains("looks like a wrong password"));
+    press(&mut app, KeyCode::Char('y'));
+    answer(&mut app, "Work");
+    answer(&mut app, "short");
+    answer(&mut app, "short");
+    assert_eq!(said(&app), "Lockout password added");
+
+    app.command(Command::Duress);
+    answer(&mut app, "master-pw");
+    choose(&mut app, "decoy");
+    let shown = screen(&mut app, 120, 40);
+    assert!(shown.contains("It does not stand up to") && shown.contains("Enter for Personal:"), "{shown}");
+    answer(&mut app, "");
+    answer(&mut app, STRONG);
+    answer(&mut app, STRONG);
+    assert!(said(&app).starts_with("The decoy vault is ready"), "{}", said(&app));
+    ctrl(&mut app, 'l');
+    unlock_at_door(&mut app, STRONG);
+    assert!(matches!(app.screen, Screen::Vault(_)));
+    assert_eq!(vault_ui(&mut app).total, 0, "nothing in it yet");
+    ctrl(&mut app, 'l');
+    unlock_at_door(&mut app, "short");
+    unlock_at_door(&mut app, "master-pw");
+    let Screen::Door(door) = &app.screen else { panic!("opened in the wait") };
+    assert!(door.error.as_ref().is_some_and(|e| e.contains("Try again")), "{:?}", door.error);
+}
+
+#[test]
+fn an_emergency_kit_opens_the_vault_at_the_door() {
+    let dir = tempfile::tempdir().expect("dir");
+    let mut app = App::over(vault(dir.path()));
+    let path = vault_ui(&mut app).engine.path().to_owned();
+    let kit = dir.path().join("kit.txt");
+    app.command(crate::app::Command::Kit);
+    answer(&mut app, "master-pw");
+    choose(&mut app, "3 people");
+    choose(&mut app, "Any 2 of the 3");
+    answer(&mut app, &kit.to_string_lossy());
+    assert!(!kit.exists(), "asked first");
+    let shown = screen(&mut app, 120, 40);
+    assert!(shown.contains("Any 2 of the 3 people") && shown.contains("software can enforce."), "{shown}");
+    press(&mut app, KeyCode::Char('y'));
+    let text = std::fs::read_to_string(&kit).expect("written");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(&kit).expect("file").permissions().mode() & 0o777, 0o600);
+    }
+    let shares: Vec<&str> = text.lines().filter(|l| l.starts_with("WMPS1")).collect();
+    assert_eq!(shares.len(), 3);
+    assert!(!screen(&mut app, 120, 40).contains("WMPS1"), "the shares are in the file only");
+    press(&mut app, KeyCode::Esc);
+
+    ctrl(&mut app, 'l');
+    ctrl(&mut app, 's');
+    answer(&mut app, "WMPS1-AAAAA");
+    assert!(said(&app).contains("typed correctly"), "{}", said(&app));
+    answer(&mut app, shares[0]);
+    assert!(screen(&mut app, 120, 40).contains("Share 2 of the 2"));
+    answer(&mut app, &shares[0].to_lowercase());
+    assert!(said(&app).contains("in already"), "{}", said(&app));
+    answer(&mut app, shares[2]);
+    assert!(opens(&path, "master-pw"), "nothing is changed yet");
+    answer(&mut app, STRONG);
+    answer(&mut app, STRONG);
+    assert!(said(&app).starts_with("Open again"), "{}", said(&app));
+    assert_eq!(vault_ui(&mut app).total, 2);
+    assert!(opens(&path, STRONG) && !opens(&path, "master-pw"));
+}
+
+#[test]
+fn a_kit_that_cannot_be_written_shows_its_shares() {
+    let dir = tempfile::tempdir().expect("dir");
+    let mut app = App::over(vault(dir.path()));
+    app.command(crate::app::Command::Kit);
+    answer(&mut app, "master-pw");
+    choose(&mut app, "2 people");
+    choose(&mut app, "Any 2 of the 2");
+    answer(&mut app, &dir.path().join("no/such/folder/kit.txt").to_string_lossy());
+    press(&mut app, KeyCode::Char('y'));
+    let mut seen = screen(&mut app, 120, 60);
+    press(&mut app, KeyCode::Down);
+    seen.push_str(&screen(&mut app, 120, 60));
+    assert!(seen.contains("could not be written") && seen.contains("Share 2") && seen.contains("WMPS1"), "{seen}");
+    ctrl(&mut app, 'c');
+    app.lock("");
+    assert!(app.overlay.is_none() && !screen(&mut app, 120, 60).contains("WMPS1"));
 }

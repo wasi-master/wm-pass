@@ -6,10 +6,12 @@
 
 use std::collections::HashMap;
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 use wmpass_core::vault::{Freshness, check_freshness, hex};
 
 /// Where state lives: `WMPASS_STATE_DIR`, then the platform's usual place.
@@ -46,11 +48,11 @@ pub struct Prefs {
     /// name: the 30 seconds older versions saved, with no way to change it, give way to 60.
     #[serde(rename = "clipboard_seconds")]
     pub clip_seconds: u32,
-    /// Hide a revealed secret after this many seconds.
+    /// Hide a revealed secret after this many seconds. Zero keeps it until the item is left.
     pub reveal_seconds: u32,
     /// This device's number, which breaks ties when two copies merge.
     pub device: u32,
-    /// Whether the theme, icons and reveal time follow the vault to other devices.
+    /// Whether the settings in [`SYNCED`] follow the vault to other devices.
     pub sync_settings: bool,
     /// Keys from those that stay on this device, such as `tui_theme`.
     pub sync_skip: Vec<String>,
@@ -58,6 +60,68 @@ pub struct Prefs {
     pub health_ignored: Vec<String>,
     /// Leaves logins only for the router, a NAS or other devices at home out of Health.
     pub health_skip_local: bool,
+    /// Checks Health does not list, by the names every app uses. One the terminal has no group
+    /// for, such as `breached`, is kept as it came.
+    pub health_hidden: Vec<String>,
+    /// Whether Health shows its score.
+    pub health_score: bool,
+    /// Whether a new item without tags gets the one its site is known for.
+    pub auto_tag: bool,
+    /// Whether the Codes tab hides each code until it is asked for.
+    pub code_hidden: bool,
+    /// `name`, or `default` for the vault's own order.
+    pub code_sort: String,
+    /// Whether the code after this one shows near the change.
+    pub code_next: bool,
+    /// Whether a code is written in two groups.
+    pub code_groups: bool,
+    /// What the generator starts with: a type by the apps' name for it. One the terminal does
+    /// not have is kept, and a random password made in its place.
+    pub gen_mode: String,
+    pub gen_length: u32,
+    pub gen_words: u32,
+    pub gen_symbols: bool,
+    pub gen_no_ambiguous: bool,
+    /// Whether the generator shows strength in bits.
+    pub gen_show_bits: bool,
+}
+
+/// The settings that follow the vault, by the key they travel under. The terminal's themes are
+/// not the apps' themes, so they and the icons travel under names of their own; the rest are
+/// shared with every app.
+pub const SYNCED: [&str; 18] = [
+    "tui_theme",
+    "tui_icons",
+    "reveal_seconds",
+    "health_ignored",
+    "health_skip_local",
+    "health_hidden",
+    "health_score",
+    "auto_tag",
+    "code_hidden",
+    "code_sort",
+    "code_next",
+    "code_groups",
+    "gen_mode",
+    "gen_length",
+    "gen_words",
+    "gen_symbols",
+    "gen_no_ambiguous",
+    "gen_show_bits",
+];
+
+/// The longest time a shown secret can stay, in seconds, other than until the item is left.
+pub const REVEAL_MOST: u32 = 3600;
+
+/// Puts `new` in `slot`. Returns whether that changed it.
+fn put<T: PartialEq>(slot: &mut T, new: T) -> bool {
+    let changed = *slot != new;
+    *slot = new;
+    changed
+}
+
+fn text_list(text: &str) -> Vec<String> {
+    text.split(',').filter(|part| !part.is_empty()).map(str::to_owned).collect()
 }
 
 impl Default for Prefs {
@@ -69,12 +133,25 @@ impl Default for Prefs {
             motion: true,
             lock_minutes: 5,
             clip_seconds: 60,
-            reveal_seconds: 20,
+            reveal_seconds: 45,
             device: 0,
             sync_settings: true,
             sync_skip: Vec::new(),
             health_ignored: Vec::new(),
             health_skip_local: true,
+            health_hidden: Vec::new(),
+            health_score: true,
+            auto_tag: true,
+            code_hidden: false,
+            code_sort: "default".to_owned(),
+            code_next: true,
+            code_groups: true,
+            gen_mode: "password".to_owned(),
+            gen_length: 20,
+            gen_words: 4,
+            gen_symbols: true,
+            gen_no_ambiguous: false,
+            gen_show_bits: true,
         }
     }
 }
@@ -82,6 +159,83 @@ impl Default for Prefs {
 const RECENT_KEPT: usize = 8;
 
 impl Prefs {
+    /// The switch a synced setting is, if it is one.
+    fn flag(&mut self, key: &str) -> Option<&mut bool> {
+        Some(match key {
+            "health_skip_local" => &mut self.health_skip_local,
+            "health_score" => &mut self.health_score,
+            "auto_tag" => &mut self.auto_tag,
+            "code_hidden" => &mut self.code_hidden,
+            "code_next" => &mut self.code_next,
+            "code_groups" => &mut self.code_groups,
+            "gen_symbols" => &mut self.gen_symbols,
+            "gen_no_ambiguous" => &mut self.gen_no_ambiguous,
+            "gen_show_bits" => &mut self.gen_show_bits,
+            _ => return None,
+        })
+    }
+
+    /// A setting from [`SYNCED`], as it travels.
+    pub fn synced(&self, key: &str) -> Value {
+        match key {
+            "tui_theme" => json!(self.theme),
+            "tui_icons" => json!(self.icons),
+            "reveal_seconds" => json!(self.reveal_seconds),
+            "health_ignored" => json!(self.ignored_text()),
+            "health_skip_local" => json!(self.health_skip_local),
+            "health_hidden" => json!(self.health_hidden.join(",")),
+            "health_score" => json!(self.health_score),
+            "auto_tag" => json!(self.auto_tag),
+            "code_hidden" => json!(self.code_hidden),
+            "code_sort" => json!(self.code_sort),
+            "code_next" => json!(self.code_next),
+            "code_groups" => json!(self.code_groups),
+            "gen_mode" => json!(self.gen_mode),
+            "gen_length" => json!(self.gen_length),
+            "gen_words" => json!(self.gen_words),
+            "gen_symbols" => json!(self.gen_symbols),
+            "gen_no_ambiguous" => json!(self.gen_no_ambiguous),
+            "gen_show_bits" => json!(self.gen_show_bits),
+            _ => Value::Null,
+        }
+    }
+
+    /// Takes a setting from [`SYNCED`] as another device left it. Returns whether it changed. A
+    /// value of the wrong kind is left alone.
+    pub fn take_synced(&mut self, key: &str, value: &Value) -> bool {
+        if let Some(flag) = self.flag(key) {
+            return value.as_bool().is_some_and(|on| put(flag, on));
+        }
+        let number = value.as_u64().and_then(|n| u32::try_from(n).ok());
+        let word = value.as_str().filter(|word| !word.is_empty() && word.len() <= 32).map(str::to_owned);
+        match key {
+            "reveal_seconds" => number.filter(|n| *n <= REVEAL_MOST).is_some_and(|n| put(&mut self.reveal_seconds, n)),
+            "gen_length" => number.is_some_and(|n| put(&mut self.gen_length, n)),
+            "gen_words" => number.is_some_and(|n| put(&mut self.gen_words, n)),
+            "gen_mode" => word.is_some_and(|word| put(&mut self.gen_mode, word)),
+            "code_sort" => word.filter(|w| w == "default" || w == "name").is_some_and(|word| put(&mut self.code_sort, word)),
+            "tui_theme" => value.as_str().is_some_and(|name| put(&mut self.theme, name.to_owned())),
+            "tui_icons" => value.as_str().is_some_and(|name| put(&mut self.icons, name.to_owned())),
+            "health_hidden" => value.as_str().is_some_and(|text| put(&mut self.health_hidden, text_list(text))),
+            "health_ignored" => {
+                let before = self.health_ignored.clone();
+                if let Some(text) = value.as_str() {
+                    self.set_ignored_text(text);
+                }
+                before != self.health_ignored
+            }
+            _ => false,
+        }
+    }
+
+    /// Lists a check in Health, or leaves it out.
+    pub fn hide_check(&mut self, check: &str, hide: bool) {
+        self.health_hidden.retain(|c| c != check);
+        if hide {
+            self.health_hidden.push(check.to_owned());
+        }
+    }
+
     /// The ignored items by check, as the health report takes them.
     pub fn ignored_checks(&self) -> std::collections::BTreeMap<String, Vec<String>> {
         let mut out: std::collections::BTreeMap<String, Vec<String>> = std::collections::BTreeMap::new();
@@ -118,11 +272,24 @@ impl Prefs {
         state_dir().map(|dir| dir.join("tui.json"))
     }
 
+    /// The preferences a file holds. The 20 seconds older versions showed a secret for, saved
+    /// whether or not anyone chose them, give way to the apps' 45; `auto_tag` is in every file
+    /// written since. Left alone, they would travel to the apps as if chosen here.
+    fn parse(bytes: &[u8]) -> Option<Self> {
+        let raw: Value = serde_json::from_slice(bytes).ok()?;
+        let old = raw.get("auto_tag").is_none();
+        let mut prefs: Self = serde_json::from_value(raw).ok()?;
+        if old && prefs.reveal_seconds == 20 {
+            prefs.reveal_seconds = Self::default().reveal_seconds;
+        }
+        Some(prefs)
+    }
+
     /// Reads the preferences, or the defaults when there are none.
     pub fn load() -> Self {
         let mut prefs: Self = Self::path()
             .and_then(|path| fs::read(path).ok())
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .and_then(|bytes| Self::parse(&bytes))
             .unwrap_or_default();
         if prefs.device == 0 {
             let mut bytes = [0u8; 4];
@@ -223,14 +390,20 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
     fs::rename(&temp, path).map_err(|e| format!("{}: {e}", path.display()))
 }
 
-/// Writes a new file nobody else may read. Refuses to replace one.
+/// Writes a new file nobody else may read, at any moment. Refuses to replace one.
 pub fn write_new(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    if path.exists() {
-        return Err(format!("{} already exists", path.display()));
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
     }
-    fs::write(path, bytes).map_err(|e| format!("{}: {e}", path.display()))?;
-    restrict(path);
-    Ok(())
+    let mut file = options.open(path).map_err(|e| match e.kind() {
+        std::io::ErrorKind::AlreadyExists => format!("{} already exists", path.display()),
+        _ => format!("{}: {e}", path.display()),
+    })?;
+    file.write_all(bytes).and_then(|()| file.sync_all()).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 #[cfg(unix)]
@@ -293,6 +466,49 @@ mod tests {
         assert_eq!((old.clip_seconds, old.lock_minutes), (60, 9));
         let new: Prefs = serde_json::from_str(r#"{"clipboard_seconds": 15}"#).expect("new prefs");
         assert_eq!(new.clip_seconds, 15);
+    }
+
+    #[test]
+    fn the_old_reveal_time_gives_way_and_a_chosen_one_stays() {
+        let old = Prefs::parse(br#"{"reveal_seconds": 20, "lock_minutes": 9}"#).expect("old");
+        assert_eq!((old.reveal_seconds, old.lock_minutes), (45, 9));
+        assert_eq!(Prefs::parse(br#"{"reveal_seconds": 60}"#).expect("old").reveal_seconds, 60);
+        assert_eq!(Prefs::parse(br#"{"reveal_seconds": 20, "auto_tag": true}"#).expect("new").reveal_seconds, 20);
+    }
+
+    #[test]
+    fn every_synced_setting_travels_and_a_wrong_kind_is_left() {
+        let from = Prefs {
+            theme: "day".into(),
+            icons: "nerd".into(),
+            reveal_seconds: 0,
+            health_ignored: vec!["weak:a".into()],
+            health_skip_local: false,
+            health_hidden: vec!["breached".into(), "old".into()],
+            health_score: false,
+            auto_tag: false,
+            code_hidden: true,
+            code_sort: "name".into(),
+            code_next: false,
+            code_groups: false,
+            gen_mode: "pattern".into(),
+            gen_length: 32,
+            gen_words: 6,
+            gen_symbols: false,
+            gen_no_ambiguous: true,
+            gen_show_bits: false,
+            ..Prefs::default()
+        };
+        let mut to = Prefs::default();
+        for key in SYNCED {
+            assert_ne!(from.synced(key), Prefs::default().synced(key), "{key} is not one of the test's");
+            assert!(to.take_synced(key, &from.synced(key)), "{key}");
+            assert!(!to.take_synced(key, &from.synced(key)), "{key} twice is no change");
+            assert!(!to.take_synced(key, &json!([1])), "{key} of the wrong kind");
+        }
+        assert_eq!(to, from);
+        assert!(!to.take_synced("code_sort", &json!("sideways")));
+        assert!(!to.take_synced("reveal_seconds", &json!(REVEAL_MOST + 1)));
     }
 
     #[test]

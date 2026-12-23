@@ -17,13 +17,16 @@ use crate::editor::{Editor, Slot};
 use crate::engine::{self, ImportPreview, Secret, Unlock, Wiped};
 use crate::settings::{self, Look, Setting};
 use crate::draw::Hit;
+use crate::generator::{Generator, Knob, Mode};
 use crate::input::Input;
 use crate::link::{LinkUi, Role, Stage};
 use crate::motion::Motion;
-use crate::store::{self, Prefs};
+use crate::store::{self, Prefs, SYNCED};
 use crate::theme::Theme;
-use crate::vault::{HEALTH_GROUPS, Line, Pane, Tab, VaultUi};
+use crate::vault::{CodeLook, HEALTH_GROUPS, Line, Pane, Tab, VaultUi};
 use crate::{draw, vault};
+
+pub mod access;
 
 /// A short message at the bottom.
 #[derive(Debug, Clone)]
@@ -61,6 +64,10 @@ pub enum PromptFor {
     ImportPassword(PathBuf, Option<PathBuf>),
     ExportPath(String),
     ExportPassword(String, PathBuf),
+    /// The export's password again: a typo in it would lock the copy for good.
+    ConfirmExport(String, PathBuf, Wiped),
+    /// Another copy of this vault, to merge in.
+    MergePath,
     AttachAdd(String),
     AttachSave { id: String, blob: String, name: String },
     ShelfPassword,
@@ -69,13 +76,19 @@ pub enum PromptFor {
     RevealSeconds,
     TrashDays,
     HistoryLimit,
+    GenLength,
+    GenWords,
     VaultName,
-    /// The vault's password now, before a new one.
-    CurrentPassword,
-    NewPassword,
-    /// The new password again, to be sure of it.
-    ConfirmPassword(Wiped),
+    /// The template of the generator's pattern.
+    GenPattern,
+    /// Two passwords to hold against each other.
+    CompareFirst,
+    CompareSecond(Wiped),
+    /// A step of changing what opens the vault.
+    Access(access::Step),
     RenameTag(String),
+    /// A folder's new name, by the folder's id.
+    RenameFolder(String),
 }
 
 /// What a confirmation does on yes.
@@ -86,6 +99,15 @@ pub enum Act {
     Export(String, PathBuf),
     Import,
     DeleteTag(String),
+    /// Takes away a folder, by its id and name.
+    DeleteFolder(String, String),
+    RemoveFile { id: String, blob: String, name: String },
+    /// Folds items into the one kept.
+    Merge { keep: String, ids: Vec<String> },
+    /// Has an item delete itself, this many ms from the answer.
+    Destroy { id: String, after_ms: u64 },
+    Access(access::Go),
+    Panic,
 }
 
 /// What a pick is for.
@@ -96,6 +118,17 @@ pub enum PickFor {
     RemoveTag(Vec<String>),
     Color(Vec<String>),
     ExportFormat,
+    /// Which of the marked items a merge keeps.
+    MergeInto(Vec<String>),
+    /// A check to list in Health or leave out; the list stays open for the next.
+    HealthChecks,
+    /// How often to be reminded to change an item's password.
+    Reminder(String),
+    /// When an item deletes itself.
+    Destroy(String),
+    /// A ready-made recipe for the generator.
+    Preset,
+    Access(access::List),
 }
 
 /// A palette command.
@@ -112,10 +145,14 @@ pub enum Command {
     RemoveTag,
     RenameTag,
     DeleteTag,
+    RenameFolder,
+    DeleteFolder,
+    RemoveLine,
     WifiCode,
     Color,
     Hide,
     Link,
+    Merge,
     Mark,
     MarkAll,
     NewFolder,
@@ -124,6 +161,7 @@ pub enum Command {
     CopyCode,
     Import,
     Export,
+    MergeFile,
     Attach,
     Shelf,
     Theme,
@@ -143,18 +181,22 @@ pub enum Command {
     RevealSeconds,
     RenameVault,
     ChangePassword,
+    Rekey,
+    Unlocks,
+    Duress,
+    Kit,
+    Remind,
+    Destroy,
+    MakeLogin,
+    Compare,
     Help,
     Lock,
+    Panic,
     Quit,
 }
 
-/// The terminal's settings that follow the vault, by the key they travel under. Its themes are
-/// not the apps' themes, so they travel under names of their own; the reveal time and the
-/// Health choices are shared with every app.
-const SYNCED: [&str; 5] = ["tui_theme", "tui_icons", "reveal_seconds", "health_ignored", "health_skip_local"];
-
 /// Every palette command, with its words and key.
-pub const COMMANDS: [(Command, &str, &str); 45] = [
+pub const COMMANDS: [(Command, &str, &str); 59] = [
     (Command::New, "New item", "n"),
     (Command::Edit, "Edit item", "e"),
     (Command::CopyPassword, "Copy password", "c"),
@@ -167,18 +209,26 @@ pub const COMMANDS: [(Command, &str, &str); 45] = [
     (Command::RemoveTag, "Remove a tag", "-"),
     (Command::RenameTag, "Rename a tag on every item", "R"),
     (Command::DeleteTag, "Delete a tag from every item", "D"),
+    (Command::RenameFolder, "Rename a folder", "R"),
+    (Command::DeleteFolder, "Remove a folder, not what is in it", "D"),
     (Command::WifiCode, "Show the Wi-Fi network's QR code", "w"),
     (Command::Color, "Color", ""),
     (Command::Hide, "Put on or take off the hidden shelf", ""),
     (Command::Mark, "Mark or unmark, to act on several", "space"),
     (Command::MarkAll, "Mark all listed, or none", ""),
     (Command::Link, "Link the marked items together", ""),
+    (Command::Merge, "Merge the marked items into one", ""),
     (Command::Duplicate, "Duplicate item", "ctrl+d"),
     (Command::Attach, "Attach a file", "a"),
+    (Command::RemoveLine, "Remove the picked file or link", "x"),
+    (Command::Remind, "Remind me to change its password", ""),
+    (Command::Destroy, "Have the item delete itself", ""),
+    (Command::MakeLogin, "Make this code a login", ""),
     (Command::Trash, "Move to the trash", "d"),
     (Command::NewFolder, "New folder", ""),
     (Command::Import, "Import from another app", ""),
     (Command::Export, "Export", ""),
+    (Command::MergeFile, "Merge a file: a copy of this vault or a backup", ""),
     (Command::Shelf, "Open or close the hidden shelf", ""),
     (Command::Theme, "Theme", "ctrl+t"),
     (Command::Icons, "Nerd Font icons on or off", ""),
@@ -192,6 +242,11 @@ pub const COMMANDS: [(Command, &str, &str); 45] = [
     (Command::RevealSeconds, "Hide a shown secret after…", ""),
     (Command::RenameVault, "Rename the vault", ""),
     (Command::ChangePassword, "Change the vault password", ""),
+    (Command::Rekey, "Change the vault password and rekey", ""),
+    (Command::Unlocks, "Unlock methods: passwords and key files", ""),
+    (Command::Duress, "Duress: a password that locks or wipes, or a decoy vault", ""),
+    (Command::Kit, "Emergency kit: shares for people you trust", ""),
+    (Command::Compare, "Compare two passwords", ""),
     (Command::Items, "Go to Items", "1"),
     (Command::Codes, "Go to Codes", "2"),
     (Command::Generator, "Go to Generator", "3"),
@@ -199,6 +254,7 @@ pub const COMMANDS: [(Command, &str, &str); 45] = [
     (Command::Settings, "Go to Settings", "5"),
     (Command::Help, "Keys", "?"),
     (Command::Lock, "Lock now", "ctrl+l"),
+    (Command::Panic, "Lock and refuse passwords for an hour", ""),
     (Command::Quit, "Quit", "q"),
 ];
 
@@ -217,6 +273,37 @@ pub const HUES: [(&str, &str); 12] = [
     ("330", "Pink"),
     ("355", "Rose"),
 ];
+
+/// How often to be reminded of an old password, as the apps offer it.
+const REMIND_DAYS: [u32; 4] = [30, 90, 180, 365];
+
+/// How long from now an item can delete itself, in ms, and what each is called. Zero keeps it.
+const DESTROY: [(u64, &str); 5] = [
+    (0, "Keep it after all"),
+    (3_600_000, "In an hour"),
+    (24 * 3_600_000, "Tomorrow"),
+    (7 * 24 * 3_600_000, "In a week"),
+    (30 * 24 * 3_600_000, "In a month"),
+];
+
+/// Said while a password is worked on.
+const WORKING: &str = "Working…";
+
+/// "12", "1,200", and for more than anyone counts, "over a billion".
+fn times(factor: f64) -> String {
+    if factor >= 1e9 {
+        return "over a billion".to_owned();
+    }
+    let digits = format!("{:.0}", factor.max(1.0));
+    let mut out = String::new();
+    for (n, ch) in digits.chars().enumerate() {
+        if n > 0 && (digits.len() - n) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    out
+}
 
 /// "1 item", "3 items".
 fn items(n: usize) -> String {
@@ -271,6 +358,8 @@ pub enum Overlay {
     Restore(Box<crate::restore::RestoreUi>),
     /// A Wi-Fi network's code, for another phone's camera.
     WifiCode { ssid: String, qr: crate::join::Qr },
+    /// Something to read, too long for a message at the bottom.
+    Notice { title: String, body: Wiped, scroll: u16 },
 }
 
 impl Overlay {
@@ -288,6 +377,7 @@ impl Overlay {
             Self::Link(_) => 9,
             Self::Restore(_) => 10,
             Self::WifiCode { .. } => 11,
+            Self::Notice { .. } => 12,
         }
     }
 }
@@ -313,7 +403,9 @@ fn fuzzy(haystack: &str, needle: &str) -> Option<usize> {
         return Some(0);
     }
     if let Some(at) = haystack.find(needle) {
-        return Some(at);
+        // Inside a word is a worse find than the start of one: "gen" is not for "emergency".
+        let inside = haystack[..at].ends_with(char::is_alphanumeric);
+        return Some(at + if inside { 50 } else { 0 });
     }
     let mut chars = haystack.char_indices();
     let (mut first, mut last) = (None, 0);
@@ -429,6 +521,20 @@ impl App {
         self.key(key);
     }
 
+    /// For tests: the slow work a key left for after the next frame.
+    #[cfg(test)]
+    pub fn finish_for_test(&mut self) {
+        if let Some(ask) = self.deferred.take() {
+            self.finish_door(ask);
+        }
+    }
+
+    /// For tests: settings read from the vault, as when it opens.
+    #[cfg(test)]
+    pub fn pull_for_test(&mut self) {
+        self.pull_settings();
+    }
+
     pub fn say(&mut self, level: Level, text: impl Into<String>) {
         self.toast = Some(Toast { text: text.into(), level, at: Instant::now() });
     }
@@ -452,7 +558,18 @@ impl App {
                     // Windows reports releases too; only presses do anything.
                     Event::Key(key) if key.kind != KeyEventKind::Release => {
                         self.last_input = Instant::now();
+                        let slow = self.takes_a_moment(key);
+                        if slow {
+                            // Said at once: a message still fading in would not be seen.
+                            self.say(Level::Info, WORKING);
+                            let motion = std::mem::replace(&mut self.prefs.motion, false);
+                            terminal.draw(|frame| draw::draw(frame, self))?;
+                            self.prefs.motion = motion;
+                        }
                         self.key(key);
+                        if slow && self.toast.as_ref().is_some_and(|t| t.text == WORKING) {
+                            self.toast = None;
+                        }
                     }
                     Event::Mouse(mouse) => {
                         self.last_input = Instant::now();
@@ -480,6 +597,18 @@ impl App {
             self.lock("");
         }
         Ok(())
+    }
+
+    /// Whether a key starts work with the vault's password, which takes a second or more on
+    /// purpose.
+    fn takes_a_moment(&self, key: KeyEvent) -> bool {
+        key.code == KeyCode::Enter
+            && match &self.overlay {
+                Some(Overlay::Prompt { then: PromptFor::Access(step), .. }) => step.is_slow(),
+                Some(Overlay::Prompt { then: PromptFor::ShelfPassword, .. }) => true,
+                Some(Overlay::Confirm { act: Act::Access(go), .. }) => go.is_slow(),
+                _ => false,
+            }
     }
 
     fn typing_multiline(&self) -> bool {
@@ -520,7 +649,9 @@ impl App {
                 self.lock(&format!("Locked after {minutes} minutes without a key press"));
                 return true;
             }
-            let (redraw, news) = ui.tick(Duration::from_secs(u64::from(self.prefs.reveal_seconds.max(5))));
+            // Zero leaves a shown secret until the item is left.
+            let reveal_for = Some(self.prefs.reveal_seconds).filter(|s| *s > 0).map(|s| Duration::from_secs(u64::from(s.max(5))));
+            let (redraw, news) = ui.tick(reveal_for);
             changed |= redraw;
             if std::mem::take(&mut ui.merged) {
                 self.pull_settings();
@@ -539,13 +670,18 @@ impl App {
     fn follow_app_timers(&mut self, root: &std::path::Path) {
         let (lock, clip, reveal) = crate::app_folder::app_timers(root);
         if let Some(seconds) = lock {
-            self.prefs.lock_minutes = u32::try_from(seconds.div_ceil(60)).unwrap_or(u32::MAX).min(24 * 60);
+            // The app's never is below zero, and the terminal's is zero. The app's own zero locks
+            // almost at once, for which the shortest time here is the nearest.
+            self.prefs.lock_minutes = match u64::try_from(seconds) {
+                Err(_) => 0,
+                Ok(seconds) => u32::try_from(seconds.div_ceil(60)).unwrap_or(u32::MAX).clamp(1, 24 * 60),
+            };
         }
         if let Some(seconds) = clip {
             self.prefs.clip_seconds = u32::try_from(seconds).unwrap_or(u32::MAX).min(3600);
         }
         if let Some(seconds) = reveal {
-            self.prefs.reveal_seconds = u32::try_from(seconds).unwrap_or(u32::MAX).min(3600);
+            self.prefs.reveal_seconds = u32::try_from(seconds).unwrap_or(u32::MAX).min(store::REVEAL_MOST);
         }
     }
 
@@ -553,16 +689,6 @@ impl App {
 
     fn syncs(&self, key: &str) -> bool {
         self.prefs.sync_settings && !self.prefs.sync_skip.iter().any(|skipped| skipped == key)
-    }
-
-    fn synced_value(&self, key: &str) -> serde_json::Value {
-        match key {
-            "tui_theme" => json!(self.prefs.theme),
-            "tui_icons" => json!(self.prefs.icons),
-            "health_ignored" => json!(self.prefs.ignored_text()),
-            "health_skip_local" => json!(self.prefs.health_skip_local),
-            _ => json!(self.prefs.reveal_seconds),
-        }
     }
 
     /// Takes the settings other devices left in the vault, then leaves any this terminal has
@@ -574,63 +700,66 @@ impl App {
         let Screen::Vault(ui) = &mut self.screen else { return };
         let Ok(held) = ui.engine.synced_settings() else { return };
         let defaults = Prefs::default();
-        let mut health_changed = false;
+        let mut changed = Vec::new();
         let mut missing = serde_json::Map::new();
         for key in SYNCED {
             if !self.syncs(key) {
                 continue;
             }
             let Some(value) = held.get(key) else {
-                let fresh = match key {
-                    "tui_theme" => self.prefs.theme == defaults.theme,
-                    "tui_icons" => self.prefs.icons == defaults.icons,
-                    "health_ignored" => self.prefs.health_ignored == defaults.health_ignored,
-                    "health_skip_local" => self.prefs.health_skip_local == defaults.health_skip_local,
-                    _ => self.prefs.reveal_seconds == defaults.reveal_seconds,
-                };
-                if !fresh {
-                    missing.insert(key.to_owned(), self.synced_value(key));
+                if self.prefs.synced(key) != defaults.synced(key) {
+                    missing.insert(key.to_owned(), self.prefs.synced(key));
                 }
                 continue;
             };
-            match key {
-                "tui_theme" => {
-                    if let Some(name) = value.as_str().filter(|name| *name != self.prefs.theme) {
-                        name.clone_into(&mut self.prefs.theme);
-                        self.theme = Theme { g: self.theme.g, ..Theme::pick(name) };
-                    }
-                }
-                "tui_icons" => {
-                    if let Some(name) = value.as_str().filter(|name| *name != self.prefs.icons) {
-                        name.clone_into(&mut self.prefs.icons);
-                        self.theme.g = crate::glyphs::Glyphs::pick(name);
-                    }
-                }
-                "health_ignored" => {
-                    if let Some(text) = value.as_str().filter(|text| *text != self.prefs.ignored_text()) {
-                        self.prefs.set_ignored_text(text);
-                        health_changed = true;
-                    }
-                }
-                "health_skip_local" => {
-                    if let Some(on) = value.as_bool().filter(|on| *on != self.prefs.health_skip_local) {
-                        self.prefs.health_skip_local = on;
-                        health_changed = true;
-                    }
-                }
-                _ => {
-                    if let Some(seconds) = value.as_u64().filter(|s| *s <= 3600).and_then(|s| u32::try_from(s).ok()) {
-                        self.prefs.reveal_seconds = seconds;
-                    }
-                }
+            if self.prefs.take_synced(key, value) {
+                changed.push(key);
             }
         }
         self.prefs.save();
-        if health_changed {
-            self.refresh_health();
-        }
+        self.apply_synced(&changed);
         if let Screen::Vault(ui) = &mut self.screen {
             let _ = ui.engine.sync_settings(missing);
+        }
+    }
+
+    /// Brings the screen in step with settings that changed, by their keys.
+    fn apply_synced(&mut self, changed: &[&str]) {
+        for key in changed {
+            match *key {
+                "tui_theme" => self.saved_theme(),
+                "tui_icons" => self.theme.g = crate::glyphs::Glyphs::pick(&self.prefs.icons),
+                _ => {}
+            }
+        }
+        let Screen::Vault(ui) = &mut self.screen else { return };
+        ui.code_look = CodeLook {
+            hidden: self.prefs.code_hidden,
+            by_name: self.prefs.code_sort == "name",
+            next: self.prefs.code_next,
+            groups: self.prefs.code_groups,
+        };
+        ui.health_hidden.clone_from(&self.prefs.health_hidden);
+        // What is being made on the Generator tab is left alone; a new start is for next time.
+        if ui.tab != Tab::Generator && changed.iter().any(|key| key.starts_with("gen_") && *key != "gen_show_bits") {
+            ui.generator = Generator::from_prefs(&self.prefs);
+        }
+        if ui.tab == Tab::Codes {
+            ui.refresh_codes();
+        }
+        if changed.iter().any(|key| matches!(*key, "health_ignored" | "health_skip_local")) {
+            self.refresh_health();
+        } else {
+            ui.settle_health();
+        }
+    }
+
+    /// Changes a setting that follows the vault.
+    fn set_synced(&mut self, key: &str, value: &serde_json::Value) {
+        if self.prefs.take_synced(key, value) {
+            self.prefs.save();
+            self.push_setting(key);
+            self.apply_synced(&[key]);
         }
     }
 
@@ -640,9 +769,7 @@ impl App {
         let Screen::Vault(ui) = &mut self.screen else { return };
         ui.health = ui.engine.health(&self.prefs.ignored_checks(), self.prefs.health_skip_local).ok();
         ui.health_ignored.clone_from(&self.prefs.health_ignored);
-        ui.health_group = ui.health_group.min(ui.health_groups() - 1);
-        let len = ui.health_ids(ui.health_group).len();
-        ui.health_at = ui.health_at.min(len.saturating_sub(1));
+        ui.settle_health();
     }
 
     /// Leaves one setting in the vault for the other devices, if this terminal lets it go.
@@ -651,7 +778,7 @@ impl App {
             return;
         }
         let mut values = serde_json::Map::new();
-        values.insert(key.to_owned(), self.synced_value(key));
+        values.insert(key.to_owned(), self.prefs.synced(key));
         if let Screen::Vault(ui) = &mut self.screen {
             let _ = ui.engine.sync_settings(values);
         }
@@ -704,6 +831,7 @@ impl App {
                         let into = crate::restore::default_target().filter(|root| !app_folder_has_vault(root));
                         self.overlay = Some(Overlay::Restore(Box::new(crate::restore::RestoreUi::new(into))));
                     }
+                    Ask::Shares => self.start_recovery(),
                     ask => {
                         door.busy = Some(if ask == Ask::Create { "Making your vault…" } else { "Unlocking…" });
                         door.error = None;
@@ -742,8 +870,9 @@ impl App {
                     door.focus = door::Field::Confirm;
                     return;
                 }
-                if door.password.text().chars().count() < 8 {
-                    door.error = Some("Use at least 8 characters; a few random words work well".into());
+                if let Some(why) = door::too_weak(door.password.text()) {
+                    door.error = Some(why);
+                    door.focus = door::Field::Password;
                     return;
                 }
                 let name = if door.name.is_empty() { "Personal".to_owned() } else { door.name.text().to_owned() };
@@ -771,10 +900,7 @@ impl App {
                         return;
                     }
                     Ok(Unlock::NeedsHardware) => Err("This vault needs a hardware key. Open it in the desktop or phone app".into()),
-                    Ok(Unlock::Waiting(at)) => {
-                        let minutes = at.saturating_sub(engine::now_ms()).div_ceil(60_000);
-                        Err(format!("Too many wrong passwords. Try again in {minutes} min"))
-                    }
+                    Ok(Unlock::Waiting(at)) => Err(engine::waiting_text(at)),
                     Err(e) => Err(e),
                 }
             }
@@ -783,26 +909,37 @@ impl App {
         match result {
             Ok((engine, rollback)) => {
                 door.wipe();
-                self.prefs.remember(&path);
-                let name = engine.name.clone();
-                if let Some(root) = engine.app_folder() {
-                    self.follow_app_timers(root);
-                }
-                self.screen = Screen::Vault(Box::new(VaultUi::new(engine)));
-                self.pull_settings();
-                match rollback {
-                    Some((seen, file)) => self.say(
-                        Level::Warn,
-                        format!("This copy is older than one seen here (revision {file}, seen {seen}). Check your sync"),
-                    ),
-                    None => self.say(Level::Good, format!("{name} unlocked")),
-                }
+                self.enter(engine, rollback, &path);
             }
             Err(message) => {
                 door.wipe();
                 door.focus = door::Field::Password;
                 door.error = Some(message);
             }
+        }
+    }
+
+    /// Goes in to a vault that has just been opened from `path`.
+    fn enter(&mut self, mut engine: Box<engine::Engine>, rollback: Option<(u64, u64)>, path: &std::path::Path) {
+        self.prefs.remember(path);
+        let name = engine.name.clone();
+        if let Some(root) = engine.app_folder() {
+            self.follow_app_timers(root);
+        }
+        let swept = engine.sweep();
+        let mut ui = VaultUi::new(engine);
+        ui.generator = Generator::from_prefs(&self.prefs);
+        self.screen = Screen::Vault(Box::new(ui));
+        self.apply_synced(&[]);
+        self.pull_settings();
+        match (rollback, swept) {
+            (Some((seen, file)), _) => self.say(
+                Level::Warn,
+                format!("This copy is older than one seen here (revision {file}, seen {seen}). Check your sync"),
+            ),
+            (None, Err(e)) => self.say(Level::Warn, format!("What was due to be deleted is still there: {e}")),
+            (None, Ok(0)) => self.say(Level::Good, format!("{name} unlocked")),
+            (None, Ok(n)) => self.say(Level::Good, format!("{name} unlocked. {} due to be deleted went for good", items(n))),
         }
     }
 
@@ -877,6 +1014,9 @@ impl App {
 
     fn switch_tab(&mut self, tab: Tab) {
         let Screen::Vault(ui) = &mut self.screen else { return };
+        if tab != ui.tab {
+            ui.revealed.clear();
+        }
         ui.tab = tab;
         match tab {
             Tab::Codes => ui.refresh_codes(),
@@ -954,6 +1094,8 @@ impl App {
                 KeyCode::Enter => ui.pane = Pane::List,
                 KeyCode::Char('R') if ui.picked_tag().is_some() => self.command(Command::RenameTag),
                 KeyCode::Char('D') | KeyCode::Delete if ui.picked_tag().is_some() => self.command(Command::DeleteTag),
+                KeyCode::Char('R') if ui.picked_folder().is_some() => self.command(Command::RenameFolder),
+                KeyCode::Char('D') | KeyCode::Delete if ui.picked_folder().is_some() => self.command(Command::DeleteFolder),
                 _ => self.item_action(key),
             },
             Pane::List => match key.code {
@@ -973,6 +1115,7 @@ impl App {
                 KeyCode::Enter | KeyCode::Char('y') => self.copy_line(),
                 KeyCode::Char('r') | KeyCode::Char(' ') => self.reveal_line(),
                 KeyCode::Char('o') => self.save_attachment(),
+                KeyCode::Char('x') => self.command(Command::RemoveLine),
                 _ => self.item_action(key),
             },
         }
@@ -1162,6 +1305,98 @@ impl App {
                     Err(e) => self.say(Level::Bad, e),
                 }
             }
+            Command::Merge => {
+                let ids = ui.marked.clone();
+                if ids.len() < 2 {
+                    return self.say(Level::Info, "Mark two or more with space first");
+                }
+                if ui.engine.read_only {
+                    return self.say(Level::Info, "This vault is read-only");
+                }
+                self.ask_merge("Merge into which one?", ids);
+            }
+            Command::Remind | Command::Destroy | Command::MakeLogin => {
+                let Some(detail) = ui.detail.clone() else {
+                    return self.say(Level::Info, "Pick an item first");
+                };
+                if ui.in_trash() {
+                    return self.say(Level::Info, "Bring the item back from the trash first");
+                }
+                if ui.engine.read_only {
+                    return self.say(Level::Info, "This vault is read-only");
+                }
+                self.item_later(command, detail);
+            }
+            Command::Compare => self.prompt("Compare two passwords", "The first one. Neither is saved or shown", true, PromptFor::CompareFirst),
+            Command::RemoveLine => {
+                let (Some(line), Some(id)) = (ui.lines.get(ui.line).cloned(), ui.current_id()) else {
+                    return self.say(Level::Info, "Pick a file or a link in the item first");
+                };
+                if ui.in_trash() {
+                    return self.say(Level::Info, "Bring the item back from the trash first");
+                }
+                match line {
+                    Line::File(file) => {
+                        self.overlay = Some(Overlay::Confirm {
+                            title: "Remove the file?".into(),
+                            body: format!("{} is deleted from this item for good. This cannot be undone.", file.name),
+                            act: Act::RemoveFile { id, blob: file.blob, name: file.name },
+                            danger: true,
+                        });
+                    }
+                    Line::Link(other) => {
+                        let links = ui.detail.as_ref().map(|d| d.links.iter().filter(|l| **l != other).cloned().collect::<Vec<_>>()).unwrap_or_default();
+                        let title = ui.titles.get(&other).map_or_else(|| "The item".to_owned(), |(title, _)| title.clone());
+                        match ui.engine.set_common(&id, json!({"links": links})) {
+                            Ok(()) => {
+                                ui.reload();
+                                self.say(Level::Good, format!("{title} is no longer listed here. It may still list this item"));
+                            }
+                            Err(e) => self.say(Level::Bad, e),
+                        }
+                    }
+                    _ => self.say(Level::Info, "Pick a file or a link in the item first"),
+                }
+            }
+            Command::RenameFolder | Command::DeleteFolder => {
+                let Some((id, name)) = ui.picked_folder() else {
+                    return self.say(Level::Info, "Pick a folder in the sidebar first");
+                };
+                if command == Command::RenameFolder {
+                    self.overlay = Some(Overlay::Prompt {
+                        title: format!("Rename {name}"),
+                        hint: "The folder's new name. What is in it stays in it".into(),
+                        input: Input::with(&name),
+                        secret: false,
+                        then: PromptFor::RenameFolder(id),
+                    });
+                } else {
+                    let items = plural_items(ui.sections.get(ui.section).map_or(0, |s| s.count));
+                    self.overlay = Some(Overlay::Confirm {
+                        title: format!("Remove the folder {name}?"),
+                        body: format!("It holds {items}. Nothing in it is deleted: the items stay in the vault, without a folder."),
+                        act: Act::DeleteFolder(id, name),
+                        danger: false,
+                    });
+                }
+            }
+            Command::MergeFile => {
+                if ui.engine.read_only {
+                    return self.say(Level::Info, "This vault is read-only");
+                }
+                self.prompt("Merge a file", "Path of another copy of this vault: a vault file, or a backup", false, PromptFor::MergePath);
+            }
+            Command::Panic => {
+                if ui.engine.app_folder().is_none() {
+                    return self.say(Level::Info, "Only the WM Pass app's vault can refuse passwords. ctrl+l locks this one");
+                }
+                self.overlay = Some(Overlay::Confirm {
+                    title: "Lock and refuse passwords for an hour?".into(),
+                    body: "Nothing is lost. Every password is refused for an hour, the right one included, here and in the app.".into(),
+                    act: Act::Panic,
+                    danger: true,
+                });
+            }
             Command::NewFolder => {
                 let ids = ui.current_id().into_iter().collect();
                 self.prompt("New folder", "Its name", false, PromptFor::NewFolder(ids));
@@ -1266,7 +1501,7 @@ impl App {
                 self.prefs.save();
                 if self.prefs.sync_settings {
                     self.pull_settings();
-                    self.say(Level::Info, "Theme, icons, reveal time and Health choices now follow the vault");
+                    self.say(Level::Info, "Theme, icons, reveal time and the other shared settings now follow the vault");
                 } else {
                     self.say(Level::Info, "Settings stay on this computer");
                 }
@@ -1314,7 +1549,7 @@ impl App {
                 let input = Input::with(&self.prefs.reveal_seconds.to_string());
                 self.overlay = Some(Overlay::Prompt {
                     title: "Hide a shown secret after".into(),
-                    hint: "Seconds a password stays on the screen once shown".into(),
+                    hint: "Seconds a password stays on the screen once shown. 0 keeps it until you leave the item".into(),
                     input,
                     secret: false,
                     then: PromptFor::RevealSeconds,
@@ -1324,18 +1559,17 @@ impl App {
                 let input = Input::with(&ui.engine.name);
                 self.overlay = Some(Overlay::Prompt {
                     title: "Rename the vault".into(),
-                    hint: "Its name here and on your other devices".into(),
+                    hint: "Its name on this device. Each device keeps its own".into(),
                     input,
                     secret: false,
                     then: PromptFor::VaultName,
                 });
             }
-            Command::ChangePassword => {
-                if ui.engine.read_only {
-                    return self.say(Level::Info, "This vault is read-only");
-                }
-                self.prompt("Change the vault password", "First, the password it opens with now", true, PromptFor::CurrentPassword);
-            }
+            Command::ChangePassword => self.start_access(access::Errand::Change),
+            Command::Rekey => self.start_access(access::Errand::Rekey),
+            Command::Unlocks => self.start_access(access::Errand::Unlocks),
+            Command::Duress => self.start_access(access::Errand::Duress),
+            Command::Kit => self.start_access(access::Errand::Kit),
             Command::Help => self.overlay = Some(Overlay::Help { scroll: 0 }),
             Command::Lock => self.lock("Locked"),
             Command::IntoApp => {
@@ -1439,8 +1673,7 @@ impl App {
         if ui.detail.as_ref().is_some_and(|d| d.otp.is_none()) {
             return self.say(Level::Info, "No one-time code here");
         }
-        let code = if hotp { ui.engine.hotp_next(&id) } else { ui.engine.reveal(&Secret::Code, &id) };
-        match code {
+        match ui.take_code(&id, hotp) {
             Ok(code) => {
                 let wait = self.clip_for();
                 let route = self.clip.copy(&code, true, wait);
@@ -1561,9 +1794,10 @@ impl App {
             KeyCode::Enter | KeyCode::Char('c' | 'y') => {
                 let Some(code) = ui.codes.get(ui.code_at) else { return };
                 let (id, hotp, title) = (code.id.clone(), code.otp.kind == "hotp", code.title.clone());
-                let value = if hotp { ui.engine.hotp_next(&id) } else { ui.engine.reveal(&Secret::Code, &id) };
-                match value {
+                match ui.take_code(&id, hotp) {
                     Ok(value) => {
+                        // Asked for, so it shows a while where codes are hidden.
+                        ui.code_shown.insert(id, Instant::now());
                         let wait = self.clip_for();
                         let route = self.clip.copy(&value, true, wait);
                         self.copied(&format!("Code for {title}"), route, true);
@@ -1584,8 +1818,10 @@ impl App {
         let Screen::Vault(ui) = &mut self.screen else { return };
         let recipe = ui.generator.recipe();
         match ui.engine.generate(&recipe) {
+            // What was made before stays, rather than an empty password to copy.
+            Ok((value, _)) if value.is_empty() => self.say(Level::Bad, "That pattern makes nothing"),
             Ok((value, bits)) => {
-                ui.generator.strength = ui.engine.strength(&value).ok();
+                ui.generator.strength = ui.engine.strength(&value, &[]).ok();
                 ui.generator.value = value;
                 ui.generator.bits = bits;
             }
@@ -1601,6 +1837,35 @@ impl App {
         match key.code {
             KeyCode::Down | KeyCode::Char('j') => generator.at = (generator.at + 1).min(knobs - 1),
             KeyCode::Up | KeyCode::Char('k') => generator.at = generator.at.saturating_sub(1),
+            KeyCode::Enter | KeyCode::Char(' ') if generator.knob() == Knob::Pattern => {
+                self.overlay = Some(Overlay::Prompt {
+                    title: "Pattern".into(),
+                    hint: "a A letter, c C consonant, v V vowel, 9 digit, # symbol, ? any of them. The rest stays as typed, and so does what follows \\".into(),
+                    input: Input::with(&generator.pattern),
+                    secret: false,
+                    then: PromptFor::GenPattern,
+                });
+            }
+            KeyCode::Char('p') => match ui.engine.presets() {
+                Ok(presets) => {
+                    // Each row carries its recipe, which holds no secret.
+                    let items = presets.into_iter().map(|(name, recipe)| (recipe.to_string(), name)).collect();
+                    self.overlay = Some(Overlay::Pick { title: "Presets".into(), items, at: 0, then: PickFor::Preset });
+                }
+                Err(e) => self.say(Level::Bad, e),
+            },
+            KeyCode::Char('s') => {
+                let value = generator.value.clone();
+                if value.is_empty() {
+                    return self.say(Level::Info, "Make one first");
+                }
+                let mut editor = Self::new_editor(ui, "login");
+                if let Some(row) = editor.rows.iter_mut().find(|r| r.input == "password") {
+                    row.value.set(&value);
+                    row.loaded = true;
+                }
+                self.overlay = Some(Overlay::Editor(Box::new(editor)));
+            }
             KeyCode::Right | KeyCode::Char('l' | 'L') => {
                 generator.adjust(fast);
                 self.regenerate();
@@ -1632,12 +1897,10 @@ impl App {
         let ids: Vec<String> = items.iter().map(|(id, _)| id.clone()).collect();
         match key.code {
             KeyCode::Left | KeyCode::Char('h') => {
-                ui.health_group = ui.health_group.saturating_sub(1);
-                ui.health_at = 0;
+                ui.step_health_group(-1);
             }
             KeyCode::Right | KeyCode::Char('l') => {
-                ui.health_group = (ui.health_group + 1).min(ui.health_groups() - 1);
-                ui.health_at = 0;
+                ui.step_health_group(1);
             }
             KeyCode::Down | KeyCode::Char('j') => ui.health_at = (ui.health_at + 1).min(ids.len().saturating_sub(1)),
             KeyCode::Up | KeyCode::Char('k') => ui.health_at = ui.health_at.saturating_sub(1),
@@ -1645,8 +1908,20 @@ impl App {
                 self.refresh_health();
                 self.say(Level::Info, "Checked again");
             }
+            KeyCode::Char('m') => {
+                let Some(ids) = ui.duplicate_set() else {
+                    return self.say(Level::Info, "Only duplicates can be merged. Pick one of them first");
+                };
+                if ui.engine.read_only {
+                    return self.say(Level::Info, "This vault is read-only");
+                }
+                self.ask_merge("Which one stays?", ids);
+            }
             KeyCode::Char('i') => {
                 let group = ui.health_group;
+                if ui.health_shown().is_empty() {
+                    return;
+                }
                 let Some((id, ignored_for)) = items.get(ui.health_at).cloned() else { return };
                 let title = ui.titles.get(&id).map_or_else(|| "A deleted item".to_owned(), |(title, _)| title.clone());
                 let (check, ignore) = match ignored_for {
@@ -1790,6 +2065,17 @@ impl App {
                 }
                 _ => true,
             },
+            Overlay::Notice { scroll, .. } => match key.code {
+                KeyCode::Down | KeyCode::Char('j') => {
+                    *scroll = scroll.saturating_add(1);
+                    true
+                }
+                KeyCode::Up | KeyCode::Char('k') => {
+                    *scroll = scroll.saturating_sub(1);
+                    true
+                }
+                _ => !matches!(key.code, KeyCode::Esc | KeyCode::Enter),
+            },
             Overlay::WifiCode { .. } => !matches!(key.code, KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q' | 'w')),
             Overlay::Link(link) => match self.link_key(link, key) {
                 Some(keep) => keep,
@@ -1837,12 +2123,19 @@ impl App {
                 _ => EditorDo::Stay,
             };
         }
+        if std::mem::take(&mut editor.confirm_key) {
+            if matches!(key.code, KeyCode::Char('y' | 'Y')) {
+                editor.error = editor.new_ssh_key(&mut ui.engine).err();
+            }
+            return EditorDo::Stay;
+        }
         let at = editor.at.min(editor.rows.len() - 1);
         let (multiline, named, action, slot) = {
             let row = &editor.rows[at];
             (row.value.multiline && !editor.on_name, row.is_named(), row.is_action(), row.slot.clone())
         };
         let last = at + 1 == editor.rows.len();
+        editor.note = None;
         match key.code {
             KeyCode::Esc if editor.dirty() => {
                 editor.confirm_discard = true;
@@ -1876,13 +2169,39 @@ impl App {
                 }
             }
             KeyCode::Char('g') if ctrl => {
-                let row = editor.row();
-                if row.input == "password" {
-                    let recipe = ui.generator.recipe();
-                    if let Ok((value, _)) = ui.engine.generate(&recipe) {
-                        row.value.set(&value);
-                        row.loaded = true;
-                        editor.show = true;
+                if editor.on_ssh_key() {
+                    // One there already may be the only copy of what opens a server.
+                    if editor.holds_value() {
+                        editor.confirm_key = true;
+                        return EditorDo::Stay;
+                    }
+                    match editor.new_ssh_key(&mut ui.engine) {
+                        Ok(()) => editor.note = Some("A new key, with its public key and fingerprint below".to_owned()),
+                        Err(e) => editor.error = Some(e),
+                    }
+                }
+                if editor.rows[at].input == "password" {
+                    // A site's own rules win over the generator's, for a random password: one
+                    // the site refuses is no use. Words and PINs were asked for as they are.
+                    let ruled = editor
+                        .site()
+                        .filter(|_| ui.generator.mode == Mode::Password)
+                        .and_then(|site| ui.engine.generate_for_site(&site, ui.generator.password.length));
+                    editor.note = ruled.is_some().then(|| "Made to fit this site's rules".to_owned());
+                    let value = match ruled {
+                        Some(value) => Ok(value),
+                        None => ui.engine.generate(&ui.generator.recipe()).map(|(value, _)| value),
+                    };
+                    match value {
+                        Ok(value) if value.is_empty() => editor.error = Some("the generator's pattern makes nothing".to_owned()),
+                        Ok(value) => {
+                            let row = editor.row();
+                            row.value.set(&value);
+                            row.loaded = true;
+                            editor.show = true;
+                            editor.error = None;
+                        }
+                        Err(e) => editor.error = Some(e),
                     }
                 }
             }
@@ -1944,9 +2263,19 @@ impl App {
         let new = editor.id.is_none();
         match editor.save(&mut ui.engine) {
             Ok(id) => {
+                // The item is saved either way, so a tag that will not go on is no failure.
+                let tag = (new && self.prefs.auto_tag && !editor.tagged())
+                    .then(|| ui.engine.site_tag(&id))
+                    .flatten()
+                    .filter(|tag| ui.engine.set_common(&id, json!({"tags": [tag]})).is_ok());
                 ui.reload();
                 ui.refresh_list(Some(id));
-                self.say(Level::Good, if new { "Saved" } else { "Changes saved" });
+                let text = match (new, tag) {
+                    (true, Some(tag)) => format!("Saved, and tagged #{tag}"),
+                    (true, None) => "Saved".to_owned(),
+                    (false, _) => "Changes saved".to_owned(),
+                };
+                self.say(Level::Good, text);
                 true
             }
             Err(e) => {
@@ -1981,12 +2310,48 @@ impl App {
                 Self::write_export(ui, &format, &path, &password)
             }
             Act::DeleteTag(tag) => ui.engine.remove_tag(&tag).map(|n| format!("Took #{tag} off {}", plural_items(n))),
+            Act::DeleteFolder(id, name) => ui.engine.remove_folder(&id).map(|()| format!("Folder {name} removed. Its items stay")),
+            Act::RemoveFile { id, blob, name } => ui.engine.remove_attachment(&id, &blob).map(|()| format!("Removed {name}")),
+            Act::Merge { keep, ids } => {
+                let done = ui.engine.merge_entries(&keep, &ids);
+                if done.is_ok() {
+                    ui.marked.clear();
+                    ui.reload();
+                    ui.refresh_list(Some(keep));
+                }
+                done.map(|()| format!("Merged {}. The others are in the trash", items(ids.len())))
+            }
+            Act::Destroy { id, after_ms } => {
+                let at = engine::now_ms().saturating_add(after_ms);
+                ui.engine.set_destroy(&id, Some(at)).map(|()| format!("Deletes itself: {}", vault::due_text(at, engine::now_ms()).to_lowercase()))
+            }
+            Act::Access(go) => return self.access_confirmed(go),
+            Act::Panic => return self.panic_lock(),
         };
         ui.reload();
+        if ui.tab == Tab::Health {
+            self.refresh_health();
+        } else {
+            // Worked out again when it is next looked at.
+            ui.health = None;
+        }
         match result {
             Ok(text) => self.say(Level::Good, text),
             Err(e) => self.say(Level::Bad, e),
         }
+    }
+
+    /// Refuses every password for the app's vault for an hour, then locks. The wait is written
+    /// first: a lock that then opened to the password would be worse than none.
+    fn panic_lock(&mut self) {
+        let Screen::Vault(ui) = &self.screen else { return };
+        let Some(root) = ui.engine.app_folder() else { return };
+        let now = engine::now_ms();
+        let mut door = crate::app_folder::DoorState::load(root);
+        door.hard_lock(now);
+        door.save(root);
+        let refused = crate::app_folder::DoorState::load(root).waiting(now).is_some();
+        self.lock(if refused { "Locked. Every password is refused for an hour" } else { "Locked, but the wait could not be saved: the password still opens it" });
     }
 
     fn write_export(ui: &mut VaultUi, format: &str, path: &std::path::Path, password: &str) -> Result<String, String> {
@@ -1999,38 +2364,99 @@ impl App {
         })
     }
 
+    /// An editor for a new item, in the folder or with the tag that is listed.
+    fn new_editor(ui: &VaultUi, kind: &str) -> Editor {
+        let fields: Vec<engine::FieldRow> = wmpass_session::fields::fields_of(kind)
+            .iter()
+            .map(|f| engine::FieldRow {
+                key: f.key.to_owned(),
+                label: f.label.to_owned(),
+                input: serde_json::to_value(f.input).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default(),
+                secret: f.secret,
+                choices: f.choices.iter().map(|c| (*c).to_owned()).collect(),
+                suggestions: f.suggestions.iter().map(|c| (*c).to_owned()).collect(),
+                has_value: false,
+                value: None,
+            })
+            .collect();
+        let mut editor = Editor::new(kind, &fields);
+        editor.organize(&ui.folders, None);
+        let section = ui.sections.get(ui.section);
+        if let Some(tag) = section.filter(|s| s.query.starts_with("tag:"))
+            && let Some(row) = editor.rows.iter_mut().find(|r| r.slot == Slot::Tags)
+        {
+            row.value.set(&tag.label);
+        }
+        // A new item made while a folder is listed goes into it.
+        if let Some(folder) = section.filter(|s| s.query.starts_with("folder:"))
+            && let Some(row) = editor.rows.iter_mut().find(|r| r.slot == Slot::Folder)
+            && row.choices.contains(&folder.label)
+        {
+            row.value.set(&folder.label);
+        }
+        editor
+    }
+
+    /// Asks which of these items a merge keeps.
+    fn ask_merge(&mut self, title: &str, ids: Vec<String>) {
+        let Screen::Vault(ui) = &mut self.screen else { return };
+        match ui.engine.merge_plan(&ids) {
+            Ok((plan, _)) => {
+                let items = plan
+                    .into_iter()
+                    .map(|item| {
+                        let who = if item.subtitle.is_empty() { String::new() } else { format!(" · {}", item.subtitle) };
+                        let text = format!("{}{who} · changed {}", item.title, crate::editor::date_text(item.changed_ms));
+                        (item.id, text)
+                    })
+                    .collect();
+                self.overlay = Some(Overlay::Pick { title: title.into(), items, at: 0, then: PickFor::MergeInto(ids) });
+            }
+            Err(e) => self.say(Level::Bad, e),
+        }
+    }
+
+    /// The commands that set something about one item for later, or make a code a login.
+    fn item_later(&mut self, command: Command, detail: engine::Detail) {
+        let Screen::Vault(ui) = &mut self.screen else { return };
+        let id = detail.row.id.clone();
+        match command {
+            Command::Remind => {
+                let now = detail.reminders.change_every_days;
+                if !detail.row.has_password && now.is_none() && detail.reminders.expires_ms.is_none() {
+                    return self.say(Level::Info, "It has no password to change");
+                }
+                let mut items = vec![(String::new(), "Never".to_owned())];
+                items.extend(REMIND_DAYS.iter().map(|days| (days.to_string(), format!("Every {days} days"))));
+                let at = items.iter().position(|(days, _)| days.parse().ok() == now).unwrap_or(0);
+                self.overlay = Some(Overlay::Pick { title: "Remind me to change it".into(), items, at, then: PickFor::Reminder(id) });
+            }
+            Command::Destroy => {
+                let set = detail.row.destroy_at_ms.is_some();
+                let items = DESTROY.iter().filter(|(ms, _)| *ms > 0 || set).map(|(ms, when)| (ms.to_string(), (*when).to_owned())).collect();
+                self.overlay = Some(Overlay::Pick { title: "Destroy itself".into(), items, at: 0, then: PickFor::Destroy(id) });
+            }
+            _ => {
+                if detail.row.kind != "otp" {
+                    return self.say(Level::Info, "Only an authenticator code can become a login");
+                }
+                match ui.engine.convert(&id) {
+                    Ok(()) => {
+                        ui.reload();
+                        ui.refresh_list(Some(id));
+                        self.command(Command::Edit);
+                    }
+                    Err(e) => self.say(Level::Bad, e),
+                }
+            }
+        }
+    }
+
     fn picked(&mut self, then: PickFor, choice: String) {
         let Screen::Vault(ui) = &mut self.screen else { return };
         match then {
             PickFor::NewKind => {
-                let fields: Vec<engine::FieldRow> = wmpass_session::fields::fields_of(&choice)
-                    .iter()
-                    .map(|f| engine::FieldRow {
-                        key: f.key.to_owned(),
-                        label: f.label.to_owned(),
-                        input: serde_json::to_value(f.input).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default(),
-                        secret: f.secret,
-                        choices: f.choices.iter().map(|c| (*c).to_owned()).collect(),
-                        suggestions: f.suggestions.iter().map(|c| (*c).to_owned()).collect(),
-                        has_value: false,
-                        value: None,
-                    })
-                    .collect();
-                let mut editor = Editor::new(&choice, &fields);
-                editor.organize(&ui.folders, None);
-                let section = ui.sections.get(ui.section);
-                if let Some(tag) = section.filter(|s| s.query.starts_with("tag:"))
-                    && let Some(row) = editor.rows.iter_mut().find(|r| r.slot == Slot::Tags)
-                {
-                    row.value.set(&tag.label);
-                }
-                // A new item made while a folder is listed goes into it.
-                if let Some(folder) = section.filter(|s| s.query.starts_with("folder:"))
-                    && let Some(row) = editor.rows.iter_mut().find(|r| r.slot == Slot::Folder)
-                    && row.choices.contains(&folder.label)
-                {
-                    row.value.set(&folder.label);
-                }
+                let editor = Self::new_editor(ui, &choice);
                 self.overlay = Some(Overlay::Editor(Box::new(editor)));
             }
             PickFor::MoveFolder(ids) if choice == "+" => {
@@ -2066,6 +2492,64 @@ impl App {
                     Err(e) => self.say(Level::Bad, e),
                 }
             }
+            PickFor::MergeInto(ids) => {
+                let title = ui.titles.get(&choice).map_or_else(|| "The item".to_owned(), |(title, _)| title.clone());
+                let others = ids.len() - 1;
+                self.overlay = Some(Overlay::Confirm {
+                    title: format!("Merge {} into one?", items(ids.len())),
+                    body: format!(
+                        "{title} keeps its own values. What differs in the other{} is kept beside them or in its earlier values. The other{} to the trash.",
+                        if others == 1 { "" } else { "s" },
+                        if others == 1 { " goes" } else { "s go" },
+                    ),
+                    act: Act::Merge { keep: choice, ids },
+                    danger: false,
+                });
+            }
+            PickFor::Reminder(id) => {
+                let days = choice.parse().ok();
+                match ui.engine.set_reminder(&id, days) {
+                    Ok(()) => {
+                        ui.reload();
+                        self.say(Level::Good, days.map_or_else(|| "No reminder to change it".to_owned(), |n| format!("Health lists it when its password is {n} days old")));
+                    }
+                    Err(e) => self.say(Level::Bad, e),
+                }
+            }
+            PickFor::Destroy(id) => {
+                let title = ui.titles.get(&id).map_or_else(|| "The item".to_owned(), |(title, _)| title.clone());
+                let Some((_, when)) = DESTROY.iter().find(|(ms, _)| ms.to_string() == choice).filter(|(ms, _)| *ms > 0) else {
+                    match ui.engine.set_destroy(&id, None) {
+                        Ok(()) => {
+                            ui.reload();
+                            self.say(Level::Good, format!("{title} stays"));
+                        }
+                        Err(e) => self.say(Level::Bad, e),
+                    }
+                    return;
+                };
+                self.overlay = Some(Overlay::Confirm {
+                    title: format!("Delete itself {}?", when.to_lowercase()),
+                    body: format!(
+                        "{title}: on the day, its secrets and attachments are erased on every device that syncs. A copy taken before then still holds them."
+                    ),
+                    act: Act::Destroy { id, after_ms: choice.parse().unwrap_or(0) },
+                    danger: true,
+                });
+            }
+            PickFor::Preset => {
+                if serde_json::from_str(&choice).is_ok_and(|recipe| ui.generator.apply(recipe)) {
+                    self.regenerate();
+                }
+            }
+            PickFor::Access(list) => self.access_picked(list, &choice),
+            PickFor::HealthChecks => {
+                self.prefs.hide_check(&choice, !self.prefs.health_hidden.contains(&choice));
+                self.prefs.save();
+                self.push_setting("health_hidden");
+                self.apply_synced(&["health_hidden"]);
+                self.pick_checks(&choice);
+            }
             PickFor::ExportFormat => {
                 let name = ui.engine.path().file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "vault".into());
                 let ext = match choice.as_str() {
@@ -2086,7 +2570,26 @@ impl App {
         }
     }
 
+    /// The checks Health can list, each with whether it does, the cursor on `at`.
+    fn pick_checks(&mut self, at: &str) {
+        let items: Vec<(String, String)> = HEALTH_GROUPS
+            .iter()
+            .filter(|(_, _, check)| !check.is_empty())
+            .map(|(label, _, check)| {
+                let on = !self.prefs.health_hidden.iter().any(|hidden| hidden == check);
+                ((*check).to_owned(), format!("{}  {label}", if on { "[x]" } else { "[ ]" }))
+            })
+            .collect();
+        let at = items.iter().position(|(check, _)| check == at).unwrap_or(0);
+        self.overlay = Some(Overlay::Pick { title: "Problems to list".into(), items, at, then: PickFor::HealthChecks });
+    }
+
     fn answered(&mut self, then: PromptFor, answer: Zeroizing<String>) {
+        // Recovery shares are asked for at the door, with no vault open yet.
+        let then = match then {
+            PromptFor::Access(step) => return self.access_answered(step, &answer),
+            then => then,
+        };
         let Screen::Vault(ui) = &mut self.screen else { return };
         let text = answer.trim();
         match then {
@@ -2121,6 +2624,36 @@ impl App {
                         }
                         self.say(Level::Good, format!("Renamed #{from} to #{to} on {}", plural_items(n)));
                     }
+                    Err(e) => self.say(Level::Bad, e),
+                }
+            }
+            PromptFor::RenameFolder(id) => {
+                if text.is_empty() {
+                    return self.say(Level::Info, "A folder needs a name");
+                }
+                match ui.engine.rename_folder(&id, text) {
+                    Ok(()) => {
+                        ui.reload();
+                        if let Some(at) = ui.sections.iter().position(|s| s.folder.as_deref() == Some(id.as_str())) {
+                            ui.section = at;
+                            ui.refresh_list(None);
+                        }
+                        self.say(Level::Good, format!("Folder renamed {text}"));
+                    }
+                    Err(e) => self.say(Level::Bad, e),
+                }
+            }
+            PromptFor::MergePath => {
+                if text.is_empty() {
+                    return;
+                }
+                let result = ui.engine.merge_file(&store::expand(text)).and_then(|copies| ui.engine.sweep().map(|_| copies));
+                // Even one that failed half way may have brought something in.
+                ui.reload();
+                self.pull_settings();
+                match result {
+                    Ok(1) => self.say(Level::Good, "Merged. The vault now has what both copies had"),
+                    Ok(copies) => self.say(Level::Good, format!("Merged {copies} copies of this vault")),
                     Err(e) => self.say(Level::Bad, e),
                 }
             }
@@ -2198,7 +2731,14 @@ impl App {
             }
             PromptFor::ExportPassword(format, path) => {
                 if answer.chars().count() < 8 {
-                    return self.say(Level::Bad, "Use at least 8 characters for the export's password");
+                    self.say(Level::Bad, "Use at least 8 characters for the export's password");
+                    return self.prompt("Password for the export", "KeePass will ask for it", true, PromptFor::ExportPassword(format, path));
+                }
+                self.prompt("Password for the export", "The same password again", true, PromptFor::ConfirmExport(format, path, Wiped::new(&answer)));
+            }
+            PromptFor::ConfirmExport(format, path, first) => {
+                if first.as_str() != answer.as_str() {
+                    return self.say(Level::Bad, "Those passwords do not match. Nothing was written");
                 }
                 let result = Self::write_export(ui, &format, &path, &answer);
                 match result {
@@ -2262,6 +2802,17 @@ impl App {
                 }
                 Err(_) => self.say(Level::Bad, "That is not a whole number"),
             },
+            PromptFor::GenLength | PromptFor::GenWords => match text.parse::<u32>() {
+                Ok(n) => {
+                    let (key, (least, most)) = if matches!(then, PromptFor::GenLength) {
+                        ("gen_length", crate::generator::LENGTHS)
+                    } else {
+                        ("gen_words", crate::generator::WORDS)
+                    };
+                    self.set_synced(key, &json!(n.clamp(least, most)));
+                }
+                Err(_) => self.say(Level::Bad, "That is not a whole number"),
+            },
             PromptFor::VaultName => {
                 if text.is_empty() {
                     return self.say(Level::Info, "A vault needs a name");
@@ -2274,37 +2825,58 @@ impl App {
                     Err(e) => self.say(Level::Bad, e),
                 }
             }
-            PromptFor::CurrentPassword => match ui.engine.verify(answer.as_bytes()) {
-                Ok(true) => self.prompt("Change the vault password", "The new password. A few random words work well", true, PromptFor::NewPassword),
-                Ok(false) => self.say(Level::Bad, "That is not the vault's password"),
-                Err(e) => self.say(Level::Bad, e),
-            },
-            PromptFor::NewPassword => {
-                if answer.chars().count() < 8 {
-                    self.say(Level::Bad, "Use at least 8 characters; a few random words work well");
-                    return self.prompt("Change the vault password", "The new password. A few random words work well", true, PromptFor::NewPassword);
+            PromptFor::GenPattern => {
+                // As typed, spaces and all: they are part of what it makes.
+                if answer.is_empty() {
+                    return self.say(Level::Info, "A pattern needs at least one letter");
                 }
-                self.prompt("Change the vault password", "The new password again", true, PromptFor::ConfirmPassword(Wiped::new(&answer)));
+                answer.as_str().clone_into(&mut ui.generator.pattern);
+                self.regenerate();
             }
-            PromptFor::ConfirmPassword(first) => {
-                if first.as_str() != answer.as_str() {
-                    self.say(Level::Bad, "Those passwords do not match. Nothing was changed");
+            PromptFor::CompareFirst if answer.is_empty() => {}
+            PromptFor::CompareFirst => {
+                self.prompt("Compare two passwords", "The second one", true, PromptFor::CompareSecond(Wiped::new(&answer)));
+            }
+            PromptFor::CompareSecond(first) => {
+                if answer.is_empty() {
                     return;
                 }
-                match ui.engine.change_password(answer.as_bytes()) {
-                    Ok(()) => self.say(Level::Good, "Password changed. Your other devices take the new one with the next sync"),
+                match ui.engine.compare(first.as_str(), &answer) {
+                    Ok(found) => {
+                        let verdict = if found.winner == "even" {
+                            "About the same.".to_owned()
+                        } else {
+                            format!("The {} is about {} times harder to guess.", found.winner, times(found.factor))
+                        };
+                        let body = format!(
+                            "{verdict}\n\nThe first would hold for {}.\nThe second would hold for {}.",
+                            found.first.crack_slow_hash, found.second.crack_slow_hash
+                        );
+                        self.notice("Compare two passwords", &body);
+                    }
                     Err(e) => self.say(Level::Bad, e),
                 }
             }
+            // Taken before the vault was looked for.
+            PromptFor::Access(_) => {}
         }
     }
 
+    fn notice(&mut self, title: &str, body: &str) {
+        self.overlay = Some(Overlay::Notice { title: title.into(), body: Wiped::new(body), scroll: 0 });
+    }
+
     fn set_reveal(&mut self, seconds: u32) {
-        self.prefs.reveal_seconds = seconds.clamp(5, 3600);
+        self.prefs.reveal_seconds = if seconds == 0 { 0 } else { seconds.clamp(5, store::REVEAL_MOST) };
         self.prefs.save();
         self.push_setting("reveal_seconds");
         let seconds = self.prefs.reveal_seconds;
-        self.say(Level::Good, format!("A shown secret hides again after {}", settings::seconds(seconds)));
+        let text = if seconds == 0 {
+            "A shown secret stays until you leave the item".to_owned()
+        } else {
+            format!("A shown secret hides again after {}", settings::seconds(seconds))
+        };
+        self.say(Level::Good, text);
     }
 
     /// Sets how long the trash keeps things, or how many past values a field keeps.
@@ -2378,6 +2950,24 @@ impl App {
                     self.set_vault_pref(trash, n);
                 }
             }
+            Setting::CodeSort => {
+                let other = if self.prefs.code_sort == "name" { "default" } else { "name" };
+                self.set_synced("code_sort", &json!(other));
+            }
+            Setting::GenMode => {
+                let at = settings::GEN_MODES.iter().position(|(mode, _)| *mode == self.prefs.gen_mode).unwrap_or(0);
+                let len = settings::GEN_MODES.len();
+                let next = if up { (at + 1) % len } else { (at + len - 1) % len };
+                self.set_synced("gen_mode", &json!(settings::GEN_MODES[next].0));
+            }
+            Setting::GenLength => {
+                let n = settings::step(&settings::GEN_LENGTHS, self.prefs.gen_length, up);
+                self.set_synced("gen_length", &json!(n));
+            }
+            Setting::GenWords => {
+                let n = settings::step(&settings::GEN_WORDS, self.prefs.gen_words, up);
+                self.set_synced("gen_words", &json!(n));
+            }
             _ if setting.look() == Look::Toggle => self.open_setting(setting),
             _ => {}
         }
@@ -2402,6 +2992,10 @@ impl App {
             Setting::RevealSeconds => self.command(Command::RevealSeconds),
             Setting::Shelf => self.command(Command::Shelf),
             Setting::Password => self.command(Command::ChangePassword),
+            Setting::Rekey => self.command(Command::Rekey),
+            Setting::Unlocks => self.command(Command::Unlocks),
+            Setting::Duress => self.command(Command::Duress),
+            Setting::Kit => self.command(Command::Kit),
             Setting::VaultName => self.command(Command::RenameVault),
             Setting::TrashDays => {
                 let now = ui.info.as_ref().map_or(0, |i| i.trash_days);
@@ -2415,8 +3009,31 @@ impl App {
             Setting::SkipLocal => self.command(Command::SkipLocal),
             Setting::Import => self.command(Command::Import),
             Setting::Export => self.command(Command::Export),
+            Setting::MergeFile => self.command(Command::MergeFile),
             Setting::AddDevice => self.command(Command::AddDevice),
             Setting::IntoApp => self.command(Command::IntoApp),
+            Setting::Panic => self.command(Command::Panic),
+            Setting::HealthChecks => self.pick_checks(""),
+            Setting::CodeSort | Setting::GenMode => self.adjust(setting, true),
+            Setting::GenLength => {
+                self.overlay = Some(number("Length", "How long a random password starts out, 8 to 128", self.prefs.gen_length, PromptFor::GenLength));
+            }
+            Setting::GenWords => {
+                self.overlay = Some(number("Words", "How many words a passphrase starts out with, 3 to 20", self.prefs.gen_words, PromptFor::GenWords));
+            }
+            Setting::AutoTag
+            | Setting::CodeHidden
+            | Setting::CodeNext
+            | Setting::CodeGroups
+            | Setting::GenSymbols
+            | Setting::GenAmbiguous
+            | Setting::GenBits
+            | Setting::HealthScore => {
+                if let Some(key) = setting.synced_toggle() {
+                    let on = self.prefs.synced(key) == json!(true);
+                    self.set_synced(key, &json!(!on));
+                }
+            }
         }
     }
 
@@ -2679,7 +3296,7 @@ impl App {
                 *picked = step(*picked, by, items.len());
                 return;
             }
-            Some(Overlay::Help { scroll }) => {
+            Some(Overlay::Help { scroll } | Overlay::Notice { scroll, .. }) => {
                 *scroll = scroll.saturating_add_signed(by as i16);
                 return;
             }
@@ -2728,8 +3345,7 @@ impl App {
             }
             Tab::Health => {
                 if let Some(Hit::HealthGroup(_)) = over {
-                    ui.health_group = step(ui.health_group, by, ui.health_groups());
-                    ui.health_at = 0;
+                    ui.step_health_group(by);
                 } else {
                     let len = ui.health_ids(ui.health_group).len();
                     ui.health_at = step(ui.health_at, by, len);
