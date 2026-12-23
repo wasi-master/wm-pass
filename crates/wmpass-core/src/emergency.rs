@@ -14,6 +14,9 @@ use crate::otp::{base32_decode, base32_encode};
 use crate::vault::Vault;
 use crate::{Error, Result, crypto};
 
+/// The name of the slot a kit's shares open.
+pub const KIT_LABEL: &str = "Emergency access";
+
 const PREFIX: &str = "WMPS1-";
 const CHECK_LEN: usize = 4;
 const MAX_SHARES: u8 = 32;
@@ -83,7 +86,7 @@ pub fn create_shares(
     }
     let secret = crypto::random_key()?;
     let root = RootKey::from_high_entropy(&secret)?;
-    vault.add_slot_with_root(&root, "Emergency access", SlotAction::Open, None, now_ms)?;
+    vault.add_slot_with_root(&root, KIT_LABEL, SlotAction::Open, None, now_ms)?;
     let rng = UnwrapErr(SysRng);
     let shares = Gf256::split_bytes(usize::from(threshold), usize::from(total), &secret[..], rng)
         .map_err(|_| Error::Crypto)?;
@@ -283,6 +286,46 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn a_recovered_vault_gets_a_new_master_password_and_keeps_the_rest() {
+        fn action(vault: &mut Vault, password: &[u8]) -> Option<SlotAction> {
+            let file = vault.save().unwrap();
+            let root = Header::parse(&file).unwrap().config().unwrap().derive(password).unwrap();
+            match Header::parse(&file).unwrap().unlock(&root, &[]).unwrap() {
+                Unlock::Opened { action, .. } => Some(action),
+                _ => None,
+            }
+        }
+        // The first slot was freed and taken again, once by a lockout password and once by a kit.
+        let mut vault = fast_vault(1);
+        vault.add_slot(b"second", "Second", SlotAction::Open, None, 2).unwrap();
+        vault.remove_slot(0, 3).unwrap();
+        vault.add_slot(b"locks", "Duress", SlotAction::HardLock, None, 4).unwrap();
+        let shares = create_shares(&mut vault, 2, 2, 5).unwrap();
+        let texts = [shares[0].text.as_str(), shares[1].text.as_str()];
+        let mut back = recover(&vault.save().unwrap(), &texts, 9).unwrap();
+        for taken in ["locks", "second"] {
+            assert!(back.set_master_password(taken.as_bytes(), 6).is_err(), "{taken}");
+        }
+        assert_eq!(back.set_master_password(b"after", 6).unwrap(), 3, "beside the others");
+        assert_eq!(action(&mut back, b"locks"), Some(SlotAction::HardLock));
+        assert_eq!(action(&mut back, b"second"), Some(SlotAction::Open));
+        assert_eq!(action(&mut back, b"after"), Some(SlotAction::Open));
+
+        // Again, and now there is one to replace, wherever it is.
+        let mut back = recover(&back.save().unwrap(), &texts, 9).unwrap();
+        assert_eq!(back.set_master_password(b"later", 7).unwrap(), 3);
+        assert_eq!((action(&mut back, b"after"), action(&mut back, b"later")), (None, Some(SlotAction::Open)));
+        assert_eq!(back.set_master_password(b"later", 8).unwrap(), 3, "the same one again is no clash");
+        assert!(recover(&back.save().unwrap(), &texts, 9).is_ok(), "the kit still works");
+
+        // With every slot taken and no master password among them, the kit makes room.
+        back.remove_slot(3, 9).unwrap();
+        while back.add_slot_with_root(&RootKey::from_high_entropy(&crypto::random_key().unwrap()).unwrap(), "x", SlotAction::Open, None, 9).is_ok() {}
+        assert_eq!(back.set_master_password(b"last", 10).unwrap(), 2);
+        assert_eq!(action(&mut back, b"last"), Some(SlotAction::Open));
     }
 
     #[test]

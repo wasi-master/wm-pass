@@ -201,7 +201,7 @@ pub fn call(
     wmpass_net::http::block_on(call_over(&wmpass_net::http::Blocking(&native), service, method, handle, args, secret, online, now_ms))
 }
 
-/// One call over HTTP, on whatever client the shell has.
+/// One call over HTTP, on whatever client the shell has, or a handover, which needs none.
 #[allow(clippy::too_many_lines, clippy::too_many_arguments)]
 pub async fn call_over(
     http: &impl AsyncHttp,
@@ -219,6 +219,7 @@ pub async fn call_over(
         run(service)
     };
     match method {
+        method if crate::handover::is_share_method(method) => crate::handover::call(service, method, handle, args, now_ms),
         "breach.password" => {
             #[derive(Deserialize, Default)]
             #[serde(default)]

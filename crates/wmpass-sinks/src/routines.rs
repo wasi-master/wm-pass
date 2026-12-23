@@ -59,9 +59,11 @@ pub async fn backup<S: Sink>(sink: &S, bytes: &[u8], now_ms: u64, device: u32, k
     if !mine.iter().any(|(_, file)| file.name == name) {
         return Err(Fault::NotVerified);
     }
+    // By the time in the name: not every place has one of its own, and Git never does.
     mine.sort_by_key(|(stamp, _)| std::cmp::Reverse(*stamp));
     let mut rotated = 0;
-    for (_, old) in mine.iter().skip(keep.max(1)) {
+    // The new one stays even where the clock was set back and it looks like the oldest.
+    for (_, old) in mine.iter().skip(keep.max(1)).filter(|(_, file)| file.name != name) {
         sink.delete(old).await?;
         rotated += 1;
     }
@@ -222,6 +224,17 @@ mod tests {
         assert_eq!(mine, vec![14, 13, 12]);
         assert!(listed.iter().any(|(_, d, _)| *d == 99));
         assert!(dir.path().join("unrelated.txt").exists());
+    }
+
+    #[test]
+    fn a_clock_set_back_does_not_rotate_the_new_copy_away() {
+        let dir = tempfile::tempdir().unwrap();
+        let sink = Folder::new(dir.path());
+        for now in [500, 600, 100] {
+            block_on(backup(&sink, b"data", now, 1, 1)).unwrap();
+        }
+        let stamps: Vec<u64> = block_on(list_backups(&sink)).unwrap().iter().map(|(stamp, _, _)| *stamp).collect();
+        assert_eq!(stamps, [600, 100]);
     }
 
     /// Silently corrupts writes, and fails if rotation runs afterwards.

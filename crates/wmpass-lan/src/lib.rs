@@ -11,12 +11,20 @@
 //! a commit and reveal, and the people holding the devices compare them. An attacker in the
 //! middle has one chance in a million per attempt.
 
+#[cfg(feature = "net")]
 pub mod channel;
+#[cfg(feature = "net")]
 pub mod discovery;
+#[cfg(feature = "net")]
+mod invite;
+#[cfg(feature = "net")]
 pub mod join;
+#[cfg(feature = "net")]
 pub mod merge;
+#[cfg(feature = "net")]
 pub mod pair;
 pub mod share;
+#[cfg(feature = "net")]
 pub mod sync;
 
 use serde::{Deserialize, Serialize};
@@ -97,6 +105,7 @@ impl From<std::io::Error> for LanError {
     }
 }
 
+#[cfg(feature = "net")]
 impl From<snow::Error> for LanError {
     fn from(_: snow::Error) -> Self {
         Self::Handshake
@@ -166,6 +175,7 @@ pub enum Role {
 }
 
 /// Sets the timeouts a stalled peer needs, so nothing blocks forever.
+#[cfg(feature = "net")]
 pub fn prepare(stream: &std::net::TcpStream) -> Result<()> {
     let limit = Some(std::time::Duration::from_secs(30));
     stream.set_read_timeout(limit)?;

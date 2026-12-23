@@ -11,10 +11,16 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+default = ["net"]
+# Everything that opens a connection. Without it only the handover of one entry by code is left,
+# which is what a browser can do.
+net = ["dep:snow", "dep:mdns-sd"]
+
 [dependencies]
 wmpass-core.workspace = true
-snow = "0.10"
-mdns-sd = "0.21"
+snow = { version = "0.10", optional = true }
+mdns-sd = { version = "0.21", optional = true }
 x25519-dalek.workspace = true
 serde.workspace = true
 rmp-serde.workspace = true
@@ -22,3 +28,7 @@ zeroize.workspace = true
 thiserror.workspace = true
 base64 = "0.23.1"
 getrandom.workspace = true
+
+[[test]]
+name = "lan"
+required-features = ["net"]

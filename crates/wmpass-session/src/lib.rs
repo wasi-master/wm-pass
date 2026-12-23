@@ -14,6 +14,8 @@
 
 mod combine;
 pub mod fields;
+#[cfg(feature = "online")]
+mod handover;
 #[cfg(feature = "net")]
 mod lan;
 #[cfg(feature = "online")]

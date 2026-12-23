@@ -702,7 +702,52 @@ fn text_of(reply: &Reply) -> String {
     String::from_utf8(reply.secret.as_ref().unwrap().to_vec()).unwrap()
 }
 
+#[test]
+fn changing_a_password_changes_the_one_typed_and_no_other() {
+    let mut s = Service::new(1);
+    let h = new_vault(&mut s);
+    secret_call(&mut s, "slot.add", h, json!({"label": "Second", "action": "open"}), b"second");
+    call(&mut s, "slot.remove", h, json!({"index": 0}));
+    // This takes the free first place: it locks the vault, and must not be the one that is changed.
+    secret_call(&mut s, "slot.add", h, json!({"label": "Lock", "action": "lock"}), b"lock it");
+    let typed = |s: &mut Service, password: &[u8]| json_of(&secret_call(s, "vault.verify", h, json!({}), password));
+    assert_eq!(typed(&mut s, b"wrong"), json!({"ok": false, "index": null}));
+    assert_eq!(typed(&mut s, b"lock it"), json!({"ok": false, "index": null}));
+    let found = typed(&mut s, b"second");
+    assert_eq!(found, json!({"ok": true, "index": 1}));
+
+    let args = json!({"index": found["index"]}).to_string();
+    let taken = s.call("vault.change_password", Call { handle: h, args: &args, secret: b"lock it", ..Call::default() });
+    assert!(taken.is_err(), "it would lock the vault, not open it");
+    secret_call(&mut s, "vault.change_password", h, json!({"index": found["index"]}), b"third");
+    assert_eq!(typed(&mut s, b"third")["index"], 1);
+    assert_eq!(typed(&mut s, b"second")["ok"], false);
+    let slots = json_of(&call(&mut s, "slot.list", h, json!({})));
+    let labels: Vec<&Value> = slots.as_array().unwrap().iter().map(|s| &s["label"]).collect();
+    assert_eq!(labels, ["Lock", "Second"]);
+}
+
 /// The seed RFC 4226 lists its codes for: 755224, 287082, 359152 and so on.
+#[test]
+fn shares_set_a_new_master_password_without_taking_the_kits_place() {
+    let mut s = Service::new(1);
+    let h = new_vault(&mut s);
+    secret_call(&mut s, "slot.add", h, json!({"label": "Second", "action": "open"}), b"second");
+    call(&mut s, "slot.remove", h, json!({"index": 0}));
+    let kit = text_of(&call(&mut s, "emergency.kit", h, json!({"threshold": 2, "total": 2})));
+    let shares: Vec<&str> = kit.lines().collect();
+    let args = json!({"shares": shares}).to_string();
+    let file = call(&mut s, "vault.save", h, json!({})).blobs[0].clone();
+    let recovered = s.call("emergency.recover", Call { args: &args, blobs: &[&file], ..Call::default() }).unwrap();
+    let back = json_of(&recovered)["handle"].as_u64().unwrap();
+    let set = secret_call(&mut s, "emergency.set_password", back, json!({}), b"after");
+    assert_eq!(json_of(&set)["index"], 2);
+    let labels: Vec<Value> = json_of(&call(&mut s, "slot.list", back, json!({}))).as_array().unwrap().iter().map(|s| s["label"].clone()).collect();
+    assert_eq!(labels, ["Emergency access", "Second", "Master password"]);
+    let file = call(&mut s, "vault.save", back, json!({})).blobs[0].clone();
+    s.call("emergency.recover", Call { args: &args, blobs: &[&file], ..Call::default() }).unwrap();
+}
+
 const HOTP: &[u8] = b"otpauth://hotp/Bank:me?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&counter=0";
 
 #[test]
@@ -784,6 +829,63 @@ fn a_file_without_a_type_gets_one_from_its_name() {
     let list = json_of(&call(&mut s, "entry.get", h, json!({"id": id})))["attachment_list"].clone();
     assert_eq!(list[0]["mime"], "image/png");
     assert_eq!(list[1]["mime"], "image/x-own", "a type that was given stays");
+}
+
+/// An item called `title` with `file` attached, and the name the file is kept under.
+fn with_file(s: &mut Service, h: u64, title: &str, file: &[u8]) -> (String, String) {
+    let id = json_of(&call(s, "entry.create", h, json!({"kind": "login", "title": title})))["id"].as_str().unwrap().to_owned();
+    let args = json!({"id": id, "name": format!("{title}.txt")}).to_string();
+    let reply = s.call("attachment.add", Call { handle: h, args: &args, blobs: &[file], now_ms: 1_700_000_000_000, ..Call::default() }).unwrap();
+    let blob = json_of(&reply)["blob"].as_str().unwrap().to_owned();
+    (id, blob)
+}
+
+#[test]
+fn a_file_merged_into_another_item_is_not_deleted_until_nothing_lists_it() {
+    let mut s = Service::new(1);
+    let h = new_vault(&mut s);
+    let gone = |reply: &Reply| json_of(reply)["delete_blobs"].clone();
+
+    // Merged by hand: the one in the trash goes first, then the one that stayed.
+    let (keep, _) = with_file(&mut s, h, "Keep", b"one");
+    let (extra, file) = with_file(&mut s, h, "Extra", b"two");
+    call(&mut s, "entries.merge", h, json!({"keep": keep, "ids": [keep, extra]}));
+    assert_eq!(gone(&call(&mut s, "entry.purge", h, json!({"id": extra}))), json!([]));
+    let last = gone(&call(&mut s, "entry.purge", h, json!({"id": keep})));
+    assert_eq!(last.as_array().unwrap().len(), 2);
+    assert!(last.as_array().unwrap().contains(&json!(file)));
+
+    // Merged by the health check, then taken off one of them.
+    let (keep, _) = with_file(&mut s, h, "Keep", b"one");
+    let (extra, _) = with_file(&mut s, h, "Extra", b"two");
+    call(&mut s, "health.merge_duplicates", h, json!({"keep": keep, "remove": extra}));
+    let lists = |s: &mut Service, id: &str| -> Vec<String> {
+        let shown = json_of(&call(s, "entry.get", h, json!({"id": id})));
+        shown["attachment_list"].as_array().unwrap().iter().map(|a| a["blob"].as_str().unwrap().to_owned()).collect()
+    };
+    let shared = lists(&mut s, &extra).into_iter().find(|blob| lists(&mut s, &keep).contains(blob)).unwrap();
+    assert_eq!(gone(&call(&mut s, "attachment.remove", h, json!({"id": keep, "blob": shared}))), json!([]));
+    assert_eq!(gone(&call(&mut s, "attachment.remove", h, json!({"id": extra, "blob": shared}))), json!([shared]));
+
+    // Both holders in one go: the name comes back once.
+    let (keep, _) = with_file(&mut s, h, "Keep", b"one");
+    let (extra, file) = with_file(&mut s, h, "Extra", b"two");
+    call(&mut s, "entries.merge", h, json!({"keep": keep, "ids": [keep, extra]}));
+    let both = gone(&call(&mut s, "entries.bulk", h, json!({"ids": [extra, keep], "op": "purge"})));
+    assert_eq!(both.as_array().unwrap().iter().filter(|b| **b == json!(file)).count(), 1);
+}
+
+#[test]
+fn a_sweep_that_frees_no_file_still_wants_saving() {
+    let mut s = Service::new(1);
+    let h = new_vault(&mut s);
+    let id = login(&mut s, h);
+    call(&mut s, "entry.trash", h, json!({"id": id}));
+    call(&mut s, "vault.save", h, json!({}));
+    let later = 1_700_000_000_000 + 400 * 86_400_000;
+    let swept = s.call("vault.sweep", Call { handle: h, args: "{}", now_ms: later, ..Call::default() }).unwrap();
+    assert_eq!(json_of(&swept), json!({"delete_blobs": [], "removed": 1}));
+    assert_eq!(json_of(&call(&mut s, "vault.info", h, json!({})))["dirty"], json!(true));
 }
 
 #[test]

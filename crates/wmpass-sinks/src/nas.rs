@@ -891,7 +891,15 @@ mod pin_tests {
                 let mut tls = rustls::StreamOwned::new(connection, socket);
                 let mut seen = Vec::new();
                 let mut buffer = [0u8; 4096];
-                while !seen.windows(4).any(|w| w == b"\r\n\r\n") {
+                // To the end of the body: closing with some of it unread resets the connection, and
+                // the client can then lose the answer.
+                let whole = |seen: &[u8]| {
+                    let Some(end) = seen.windows(4).position(|w| w == b"\r\n\r\n") else { return false };
+                    let head = String::from_utf8_lossy(&seen[..end]).to_ascii_lowercase();
+                    let length = head.lines().find_map(|l| l.strip_prefix("content-length:")?.trim().parse::<usize>().ok());
+                    seen.len() >= end + 4 + length.unwrap_or(0)
+                };
+                while !whole(&seen) {
                     match tls.read(&mut buffer) {
                         Ok(0) | Err(_) => break,
                         Ok(n) => seen.extend_from_slice(&buffer[..n]),

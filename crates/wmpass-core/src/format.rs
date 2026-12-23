@@ -395,6 +395,16 @@ impl Header {
         factors: &[FactorOutput],
         current: &VaultKey,
     ) -> Result<Option<SlotAction>> {
+        Ok(self.slot_found(root, factors, current)?.map(|(_, action)| action))
+    }
+
+    /// The same, with the slot's place. Every record is tried even after a match.
+    pub fn slot_found(
+        &self,
+        root: &RootKey,
+        factors: &[FactorOutput],
+        current: &VaultKey,
+    ) -> Result<Option<(usize, SlotAction)>> {
         let id = self.vault_id().to_vec();
         let mut keys = vec![root.slot_key(&id, None)?];
         for factor in factors {
@@ -406,7 +416,7 @@ impl Header {
                 if let Some((opened, action)) = self.open_slot(index, key)
                     && bool::from(opened.0[..].ct_eq(&current.0[..]))
                 {
-                    found.get_or_insert(action);
+                    found.get_or_insert((index, action));
                 }
             }
         }

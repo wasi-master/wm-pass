@@ -14,16 +14,17 @@ workspace = true
 [features]
 default = []
 # Network features over HTTP: breach checks, aliases, inboxes, icons, Bitwarden accounts. The
-# browser builds have these, over fetch.
-online = ["dep:wmpass-net", "dep:wmpass-bw"]
+# browser builds have these, over fetch. With them comes handing over one entry by code, which
+# uses no network at all.
+online = ["dep:wmpass-net", "dep:wmpass-bw", "dep:wmpass-lan"]
 # Those on a blocking client, and the local network, for desktop and Android.
-net = ["online", "wmpass-net/native", "wmpass-bw/native", "dep:wmpass-lan"]
+net = ["online", "wmpass-net/native", "wmpass-bw/native", "wmpass-lan/net"]
 
 [dependencies]
 wmpass-core.workspace = true
 wmpass-net = { path = "../wmpass-net", optional = true }
 wmpass-bw = { path = "../wmpass-bw", optional = true }
-wmpass-lan = { path = "../wmpass-lan", optional = true }
+wmpass-lan = { path = "../wmpass-lan", default-features = false, optional = true }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

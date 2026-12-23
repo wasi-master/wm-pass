@@ -2,29 +2,27 @@
 //!
 //! Two ways. For an entry that fits in a QR code, the receiver shows an offer holding a
 //! throwaway public key, and the sender shows back a code only that key can open, so a
-//! photograph of either code is useless. A larger entry goes over the network, with the QR
-//! holding the secret for one connection.
+//! photograph of either code is useless. Nothing here opens a connection, so browsers have it
+//! too. A larger entry goes over the network, with the QR holding the secret for one
+//! connection, which is `ShareInvite`.
 
-use std::io::{Read, Write};
-
-use serde::{Deserialize, Serialize};
 use wmpass_core::crypto;
 use wmpass_core::model::{Entry, Lww};
 use x25519_dalek::{PublicKey, StaticSecret};
 use zeroize::Zeroizing;
 
-use crate::channel::Channel;
-use crate::{Identity, LanError, Result, Role, decode, encode};
+#[cfg(feature = "net")]
+pub use crate::invite::ShareInvite;
+use crate::{LanError, Result, decode, encode};
 
 /// How long a code stays good.
 pub const SHARE_TTL_MS: u64 = 120_000;
 /// Allowance for clocks disagreeing when the sender checks an offer.
-const SKEW_MS: u64 = 600_000;
+pub(crate) const SKEW_MS: u64 = 600_000;
 /// What fits a QR code that phone cameras read reliably.
 pub const MAX_QR_BYTES: usize = 2_000;
 const OFFER: &str = "wmpass-offer:1:";
 const SEALED: &str = "wmpass-share:1:";
-const INVITE: &str = "wmpass-invite:1:";
 
 /// A copy safe to hand over: no history, no attachments or their keys, a new id, nothing
 /// that says where it lived.
@@ -94,7 +92,7 @@ impl ShareReceiver {
 }
 
 /// Seals an entry to a scanned offer, giving the text to show back. Refuses one too large
-/// for a code, which then goes through [`ShareInvite`] instead.
+/// for a code, which then goes over the network instead.
 pub fn seal_to_offer(offer: &str, entry: &Entry, now_ms: u64) -> Result<String> {
     let body = offer.strip_prefix(OFFER).ok_or(LanError::BadCode)?;
     let (public, expires) = body.split_once(':').ok_or(LanError::BadCode)?;
@@ -121,70 +119,29 @@ pub fn seal_to_offer(offer: &str, entry: &Entry, now_ms: u64) -> Result<String> 
     Ok(text)
 }
 
-/// A one-connection invitation for entries too large for a QR code.
-#[derive(Clone, PartialEq, Eq)]
-pub struct ShareInvite {
-    secret: Zeroizing<[u8; 32]>,
-    /// Where the sender listens.
-    pub address: String,
-    /// When it stops working.
-    pub expires_ms: u64,
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-impl std::fmt::Debug for ShareInvite {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ShareInvite").field("address", &self.address).field("expires_ms", &self.expires_ms).finish_non_exhaustive()
-    }
-}
-
-impl ShareInvite {
-    /// A new invitation.
-    pub fn new(address: &str, now_ms: u64) -> Result<Self> {
-        Ok(Self {
-            secret: Zeroizing::new(crypto::random_array()?),
-            address: address.to_owned(),
-            expires_ms: now_ms.saturating_add(SHARE_TTL_MS),
-        })
+    fn receiver() -> ShareReceiver {
+        let secret = StaticSecret::from([7; 32]);
+        let public = PublicKey::from(&secret);
+        ShareReceiver { secret, public, expires_ms: 121_000 }
     }
 
-    /// The text to draw as a QR code.
-    pub fn text(&self) -> String {
-        format!("{INVITE}{}:{}:{}", encode(&self.secret[..]), self.expires_ms, encode(self.address.as_bytes()))
-    }
+    /// Both texts as version 0.1.1 wrote them. Devices on that version have to go on
+    /// understanding this one, and the other way round, with or without the network features.
+    #[test]
+    fn the_texts_are_the_ones_other_versions_know() {
+        const OFFERED: &str = "wmpass-offer:1:E75P6uryBMf9M1j8nAByGIHRdCeBKCJ-xnTzf3_pe20:121000";
+        const ANSWERED: &str = "wmpass-share:1:DKQJs1dAlurpL_DO6xXXARih1hW9fLDaQ7U2eS2P0g7B1tbbPRF6hMVmzDilaL5pQmAUUZqD03CiH-UTaSmkB0hnCGQADsSbfCJmhwj8lfr6SuuBQda6EacTU0wC1hZSfgL8s-psjhE6g-wU9hnUCXbqbyjwtO4Ym1XfLd9H2-O0pV7jYxz7zQa9lH-w3MrElcupqnh-R3_QD0NdaUlm2hT-6AigPMj5OZfs5hwE_keSD8vhN9KjssQDxuYkmqNdWXYKhjX8vfpJWi1JuUm1oXlospmTcXpXLr5K5OBQXcPmqV68NLCDisqcGmYQH6Nbv5IQTLo1-R09tHBpr8ynZhvat1niT7v0zKj2D2ZQHPFZWAWTk9lz5NlfUnuVeJnEVQbbV3tdhlc9eHuQ_-6VktaHehmeVZrpGKW98dZklcj5ivQ9-O2w3WOCdK4Et65FbSHo_MndpOQ9wKRJ_GEgpi5nn8FTSVmD41KCFirNgrQQHJo0CB2cm88CWdSq43Iv-xTJy5s181B55ftyjlc8wEwMQYi6nT1CEbv2_lxen5j0i57ZHp10cGNNhLVx67kSmWyFBI8eaR77-iIBYl9YvNFbm6nc3XlNHLqE9xTHbjk-thyFk7BrWHmUKtWmr6NOieCnir5zEvo19143Zxqcf6X480BJkjFLjrG67CIZzOgSHrEX9-yrJVZr2lwZvZ-jPBFPZaY_rlntGrzDqtNIEGNCkZKRo724mTwyAdxs3rd-p2eNGnqp4XPpDnY_d7Drj63lbgt4PXAW8d2KoDB3JfZ25GcECEOYxcVT44oigVHkQ7DpX07Fq5TMQWTNAfgINk5ds9i0nYE1Z3Y7milTkG4vImbRW4kp2-Of7cLlydB2HXwL-BnXNAOcZ1InsB5MgOfKtHPWPf8c_nbPnyTrgSN-H1B10zF1ZOgGQiON7mic4Nl42rMzdAUh1hIfiSP3XbLms7p3m5OMY2sYBjQa_Lpf50WCxMw-ejbWfS5bU4EJeqrFVa1I1f_rgXdW8ltfgkWlUdv5puz49cFRBY-65K2mHR37wiSsZylVxR5zR9m1CEhkQA7nMPNRzjgE43cU9qemAIijLEtfBdBVr8vz4Gg1oyAs1_JX2PynJuhmIn76r3XjTj-f8XuV5w1yUAytcozkBaugMCbQB2eKyK1MOaLKFtO7_hgvZQ9ilHPHigZrKXpW4BtaQ50nyhP-6SzGM8iZaLgeKDAM7zU1v3mr4HWZSMJQHisEgRVLGbO9HxTVUyXEHmCIWMUGGfOvjepVbL2I63h8Mtb0rT8tpOeuKfVyaegjUCLzMU4nj23M_zUV3xBxqkXvHiR7sOrkIadNaqw";
+        assert_eq!(receiver().offer_text(), OFFERED);
+        let got = receiver().open(ANSWERED, 2000).unwrap();
+        assert_eq!(got.common.title.v, "Wi-Fi at home");
+        assert_eq!(got.login().unwrap().password.v.expose(), "hunter2");
 
-    /// Reads a scanned invitation.
-    pub fn parse(text: &str, now_ms: u64) -> Result<Self> {
-        let body = text.strip_prefix(INVITE).ok_or(LanError::BadCode)?;
-        let mut parts = body.split(':');
-        let secret: [u8; 32] = decode(parts.next().ok_or(LanError::BadCode)?)?.as_slice().try_into().map_err(|_| LanError::BadCode)?;
-        let expires_ms: u64 = parts.next().ok_or(LanError::BadCode)?.parse().map_err(|_| LanError::BadCode)?;
-        let address = String::from_utf8(decode(parts.next().ok_or(LanError::BadCode)?)?).map_err(|_| LanError::BadCode)?;
-        if now_ms > expires_ms.saturating_add(SKEW_MS) {
-            return Err(LanError::Expired);
-        }
-        Ok(Self { secret: Zeroizing::new(secret), address, expires_ms })
+        let answer = seal_to_offer(OFFERED, &got, 2000).unwrap();
+        assert!(answer.starts_with(SEALED));
+        assert_eq!(receiver().open(&answer, 2000).unwrap().login().unwrap().password.v.expose(), "hunter2");
     }
-
-    /// Sends the entry to whoever connected. Consumes the invitation, so it works once.
-    pub fn serve<S: Read + Write>(self, stream: S, entry: &Entry, now_ms: u64) -> Result<()> {
-        if now_ms > self.expires_ms {
-            return Err(LanError::Expired);
-        }
-        let identity = Identity::generate()?;
-        let mut channel = Channel::handshake(stream, &identity, Role::Responder, Some(&self.secret))?;
-        channel.send_value(&Handover { entry: shareable(entry) })
-    }
-
-    /// Fetches the entry.
-    pub fn fetch<S: Read + Write>(self, stream: S) -> Result<Entry> {
-        let identity = Identity::generate()?;
-        let mut channel = Channel::handshake(stream, &identity, Role::Initiator, Some(&self.secret))?;
-        let handover: Handover = channel.recv_value()?;
-        Ok(handover.entry)
-    }
-}
-
-#[derive(Serialize, Deserialize)]
-struct Handover {
-    entry: Entry,
 }

@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 use wmpass_core::format::FactorKind;
-use wmpass_core::model::{Entry, FieldKind, Kind, SiteMatcher};
+use wmpass_core::model::{Entry, FieldKind, Kind, Lww, SiteMatcher};
 use wmpass_core::vault::{hex, mime_of};
 use wmpass_core::{health, otp};
 
@@ -193,6 +193,10 @@ pub struct OtpView {
     pub digits: u32,
     /// Seconds per code, for time-based ones.
     pub period: Option<u32>,
+    /// When an entry's code was last set up or its counter moved on: the same text means the
+    /// same code comes next. Its form means nothing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub set_at: Option<String>,
 }
 
 /// Describes OTP settings without the seed.
@@ -208,7 +212,17 @@ pub fn otp_view(config: &otp::OtpConfig) -> OtpView {
         kind,
         digits: config.digits,
         period,
+        set_at: None,
     }
+}
+
+/// The same for the ones an entry holds.
+fn entry_otp(held: &Lww<Option<otp::OtpConfig>>) -> Option<OtpView> {
+    let at = held.at;
+    held.v.as_ref().map(|config| OtpView {
+        set_at: Some(format!("{}.{}.{}", at.ms, at.counter, at.device)),
+        ..otp_view(config)
+    })
 }
 
 /// A past value's description.
@@ -305,7 +319,7 @@ pub fn detail(entry: &Entry) -> Detail {
         Kind::Login(login) => (
             // An app saved as a website address, as some exports do, shows as the app.
             login.site_matchers.v.iter().map(wmpass_core::matching::normalized_matcher).collect(),
-            login.otp.v.as_ref().map(otp_view),
+            entry_otp(&login.otp),
             login
                 .passkeys
                 .v
@@ -323,7 +337,7 @@ pub fn detail(entry: &Entry) -> Detail {
         ),
         Kind::Otp(otp) => (
             Vec::new(),
-            otp.config.v.as_ref().map(otp_view),
+            entry_otp(&otp.config),
             Vec::new(),
             None,
             Vec::new(),

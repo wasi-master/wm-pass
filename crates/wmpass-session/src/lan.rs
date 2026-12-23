@@ -1,18 +1,14 @@
-//! The local network: pairing, sync and joining between devices, and the one-time QR handover.
-//! Raw sockets, so native only.
+//! The local network: pairing, sync and joining between devices. Raw sockets, so native only.
 
-use std::collections::HashMap;
 use std::net::{TcpListener, TcpStream};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 use serde_json::{Value, json};
-use wmpass_core::crypto;
 use wmpass_lan::discovery::{self, Advert};
 use wmpass_lan::join::{self, Arrival, Joined, PendingJoin};
 use wmpass_lan::pair::{PairingQr, PendingCode, begin_code_pairing};
-use wmpass_lan::share::{self, ShareReceiver};
 use wmpass_lan::merge::{self, Agreed, Merged};
 use wmpass_lan::sync::{self, BlobStore, Failure, Incoming, PendingMerge};
 use wmpass_lan::{Identity, LanError, Peer, Role};
@@ -30,7 +26,6 @@ struct Held {
     code: Option<PendingCode<TcpStream>>,
     /// A new device waiting for its person to compare digits.
     joining: Option<PendingJoin<TcpStream>>,
-    offers: HashMap<String, ShareReceiver>,
     cancelled: bool,
     /// Waiting for paired devices for as long as the vault is open, apart from the screens
     /// above, so leaving a screen does not stop it.
@@ -198,8 +193,6 @@ struct LanArgs {
     blob_dir: String,
     port: u16,
     ms: u64,
-    token: String,
-    id: String,
     /// For `lan.serve`: wait on the background listener, with no time limit.
     background: bool,
     /// For `lan.merge`: whether this device's vault is the one kept.
@@ -258,7 +251,7 @@ fn connect(address: &str) -> Result<TcpStream, SessionError> {
 
 /// Whether a call needs the local network.
 pub fn is_lan_method(method: &str) -> bool {
-    method.starts_with("lan.") || method.starts_with("share.")
+    method.starts_with("lan.")
 }
 
 /// One call on the local network.
@@ -530,39 +523,6 @@ pub fn call(service: &Mutex<Option<Service>>, method: &str, handle: u64, args: &
             let blobs = FolderBlobs(a.blob_dir.clone().into());
             let peer = join::finish_send(pending, a.accepted, &file, &names, &blobs).map_err(lan_error)?;
             Ok(view(json!({"peer": peer_view(&peer)})))
-        }
-        // ---- one-time QR handover ----
-        "share.offer" => {
-            let receiver = ShareReceiver::new(now_ms).map_err(lan_error)?;
-            let text = receiver.offer_text();
-            let token: [u8; 8] = crypto::random_array()?;
-            let token = hex(&token);
-            held(|h| {
-                h.offers.clear();
-                h.offers.insert(token.clone(), receiver);
-            })?;
-            Ok(view(json!({"token": token, "text": text})))
-        }
-        "share.seal" => {
-            let a: LanArgs = parse(args)?;
-            with_service(&mut |service| {
-                let sealed = service.with_vault(handle, |vault| {
-                    let entry = vault.get(&a.id).ok_or_else(|| failed("invalid", "that entry is gone"))?;
-                    share::seal_to_offer(&a.text, entry, now_ms).map_err(lan_error)
-                })??;
-                Ok(view(json!({"text": sealed})))
-            })
-        }
-        "share.open" => {
-            let a: LanArgs = parse(args)?;
-            let receiver = held(|h| h.offers.remove(&a.token))?.ok_or_else(|| failed("invalid", "that offer has gone"))?;
-            let entry = receiver.open(&a.text, now_ms).map_err(lan_error)?;
-            with_service(&mut |service| {
-                let entry = entry.clone();
-                let id = service.with_vault(handle, |vault| vault.add(wmpass_core::model::Entry { id: String::new(), ..entry }, now_ms))??;
-                service.touch(handle)?;
-                Ok(view(json!({"id": id})))
-            })
         }
         _ => Err(failed("invalid", format!("no such call: {method}"))),
     }

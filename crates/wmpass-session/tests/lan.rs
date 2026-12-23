@@ -54,6 +54,26 @@ fn folder(name: &str) -> String {
 }
 
 #[test]
+fn an_item_crosses_by_two_codes_and_each_offer_opens_once() {
+    let (phone, phone_vault) = device(1, b"phone-pw", "Only on the phone");
+    let (computer, computer_vault) = device(2, b"computer-pw", "Only on the computer");
+    let refused = |s: &Mutex<Option<Service>>, method: &str, handle: u64, args: Value| net::call(s, method, handle, &args.to_string(), &[], false, NOW).unwrap_err().to_string();
+    let rows = json_of(&local(&phone, "entry.list", phone_vault, json!({"query": ""}), &[], &[]));
+    let id = rows[0]["id"].as_str().unwrap();
+
+    let old = json_of(&lan(&computer, "share.offer", 0, &json!({}), &[]));
+    let offer = json_of(&lan(&computer, "share.offer", 0, &json!({}), &[]));
+    let sealed = json_of(&lan(&phone, "share.seal", phone_vault, &json!({"id": id, "text": offer["text"]}), &[]))["text"].clone();
+    assert!(refused(&computer, "share.open", computer_vault, json!({"token": old["token"], "text": sealed})).contains("gone"), "a new offer takes the last one's place");
+
+    let got = json_of(&lan(&computer, "share.open", computer_vault, &json!({"token": offer["token"], "text": sealed}), &[]))["id"].clone();
+    assert_eq!(titles(&computer, computer_vault), ["Only on the computer", "Only on the phone"]);
+    let password = local(&computer, "entry.reveal", computer_vault, json!({"id": got, "field": "password"}), &[], &[]).secret.unwrap();
+    assert_eq!(password.as_slice(), b"Only on the phone");
+    assert!(refused(&computer, "share.open", computer_vault, json!({"token": offer["token"], "text": sealed})).contains("gone"));
+}
+
+#[test]
 fn different_vaults_say_so_on_both_ends_then_merge_and_sync() {
     let (phone, phone_vault) = device(1, b"phone-pw", "Only on the phone");
     let (computer, computer_vault) = device(2, b"computer-pw", "Only on the computer");

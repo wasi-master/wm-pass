@@ -1079,11 +1079,14 @@ impl Service {
                 })
             }
             "vault.sweep" => {
+                let before = session.vault.doc.entries.len();
                 let gone = session.vault.sweep(now);
-                if !gone.is_empty() {
+                // Items that went without a file to delete still have to be saved as gone.
+                let removed = before.saturating_sub(session.vault.doc.entries.len());
+                if removed > 0 {
                     session.touched();
                 }
-                Ok(Reply::view(json!({"delete_blobs": gone})))
+                Ok(Reply::view(json!({"delete_blobs": gone, "removed": removed})))
             }
             "vault.merge" => {
                 #[derive(Deserialize, Default)]
@@ -1145,8 +1148,8 @@ impl Service {
                 }
                 let a: A = parse(call.args)?;
                 let (factors, _) = split_factors(&a.factors, call.blobs)?;
-                let ok = session.vault.verify_password(call.secret, &factors)?;
-                Ok(Reply::view(json!({"ok": ok})))
+                let index = session.vault.slot_opened_by(call.secret, &factors)?;
+                Ok(Reply::view(json!({"ok": index.is_some(), "index": index})))
             }
             "vault.change_password" => {
                 #[derive(Deserialize, Default)]
@@ -1234,6 +1237,13 @@ impl Service {
                         .join("\n"),
                 );
                 Ok(Reply::secret(&joined))
+            }
+            // For a vault opened with shares, whose master password nobody knows any more. What
+            // else opens it stays, the kit included.
+            "emergency.set_password" => {
+                let index = session.vault.set_master_password(call.secret, now)?;
+                session.dirty = true;
+                Ok(Reply::view(json!({"index": index})))
             }
             "linked.list" => {
                 let links: Vec<Value> = session
@@ -2449,7 +2459,9 @@ impl Service {
                     entry.common.attachments = Lww::new(list, at);
                 })?;
                 session.touched();
-                Ok(Reply::view(json!({"delete_blobs": [a.blob]})))
+                // A merged entry can list the same file, which then stays.
+                let gone = session.vault.unreferenced(vec![a.blob]);
+                Ok(Reply::view(json!({"delete_blobs": gone})))
             }
             // ---- import and export ----
             "import.read" => {

@@ -18,6 +18,8 @@ pub const DOC_MINOR: u32 = 0;
 /// Days in the trash by default.
 pub const DEFAULT_TRASH_DAYS: u32 = 30;
 const DAY_MS: u64 = 86_400_000;
+/// The name of the slot a vault starts with.
+const MASTER_LABEL: &str = "Master password";
 
 /// A random hex id.
 pub fn new_id() -> Result<Id> {
@@ -245,7 +247,7 @@ impl Vault {
         let mut slots = vec![SlotInfo::default(); SLOTS];
         slots[0] = SlotInfo {
             used: true,
-            label: "Master password".to_owned(),
+            label: MASTER_LABEL.to_owned(),
         };
         let doc = VaultDoc {
             minor: DOC_MINOR,
@@ -293,8 +295,18 @@ impl Vault {
     /// Whether a password opens this vault now, for the actions that ask for it again:
     /// the hidden shelf, exporting, changing how the vault unlocks.
     pub fn verify_password(&self, password: &[u8], factors: &[FactorOutput]) -> Result<bool> {
+        Ok(self.slot_opened_by(password, factors)?.is_some())
+    }
+
+    /// Which slot a password opens the vault through, or `None` for a wrong one and for one that
+    /// locks or wipes. Changing a password has to change this slot: the first one may hold the
+    /// emergency kit or a duress password.
+    pub fn slot_opened_by(&self, password: &[u8], factors: &[FactorOutput]) -> Result<Option<usize>> {
         let root = self.header.config()?.derive(password)?;
-        Ok(self.header.slot_match(&root, factors, &self.key)? == Some(SlotAction::Open))
+        Ok(match self.header.slot_found(&root, factors, &self.key)? {
+            Some((index, SlotAction::Open)) => Some(index),
+            _ => None,
+        })
     }
 
     /// The KDF settings this file uses.
@@ -381,7 +393,8 @@ impl Vault {
         })
     }
 
-    /// Removes for good. Returns the blobs to delete, whose keys are now gone.
+    /// Removes for good. Returns the blobs to delete, which no entry refers to any more. Merged
+    /// entries list the same files, so the last one to go takes them along.
     pub fn purge(&mut self, id: &str, now_ms: u64) -> Vec<String> {
         let at = self.clock.tick(now_ms);
         let blobs = self
@@ -390,7 +403,19 @@ impl Vault {
             .remove(id)
             .map(|entry| blob_names(&entry.common.attachments.v));
         self.doc.tombstones.insert(id.to_owned(), at);
-        blobs.unwrap_or_default()
+        self.unreferenced(blobs.unwrap_or_default())
+    }
+
+    /// The names among these that no entry refers to, which are the ones safe to delete.
+    pub fn unreferenced(&self, mut names: Vec<String>) -> Vec<String> {
+        if names.is_empty() {
+            return names;
+        }
+        names.sort();
+        names.dedup();
+        let kept = self.referenced_blobs();
+        names.retain(|name| kept.binary_search(name).is_err());
+        names
     }
 
     /// Applies timers: self-destruct and trash expiry. Returns the blobs to delete.
@@ -707,6 +732,14 @@ impl Vault {
     /// password; [`Vault::rekey`] is what cuts them off.
     pub fn change_password(&mut self, index: usize, password: &[u8], now_ms: u64) -> Result<()> {
         let root = self.header.config()?.derive(password)?;
+        // One that locks or wipes would answer to it first, or be answered for.
+        let mut others = self.header.clone();
+        others.clear_slot(index)?;
+        if others.slot_match(&root, &[], &self.key)?.is_some() {
+            return Err(Error::Invalid(
+                "that password is already in use on this vault".into(),
+            ));
+        }
         let label = self
             .doc
             .slots
@@ -717,6 +750,38 @@ impl Vault {
             .write_slot(index, &root, &self.key, SlotAction::Open, None)?;
         self.note_slot(index, &label, true, now_ms);
         Ok(())
+    }
+
+    /// Gives a vault opened with emergency shares a new master password, and says which slot it
+    /// is in. It takes the place of the old one, found by its name: once ways in have come and
+    /// gone, the first slot may as well hold the emergency kit or a duress password, and those
+    /// stay. Without a master password to replace, it is added beside them.
+    pub fn set_master_password(&mut self, password: &[u8], now_ms: u64) -> Result<usize> {
+        let root = self.header.config()?.derive(password)?;
+        let named = |label: &str| self.doc.slots.iter().position(|slot| slot.used && slot.label == label);
+        let old = named(MASTER_LABEL);
+        // As in `add_slot`, but the one it replaces may have had the same password.
+        let mut others = self.header.clone();
+        if let Some(index) = old {
+            others.clear_slot(index)?;
+        }
+        if others.slot_match(&root, &[], &self.key)?.is_some() {
+            return Err(Error::Invalid(
+                "that password is already in use on this vault".into(),
+            ));
+        }
+        // With no room left a kit gives way. It can be made again, and without a password the
+        // vault could never be changed.
+        let index = match old {
+            Some(index) => index,
+            None => self
+                .free_slot()
+                .or_else(|full| named(crate::emergency::KIT_LABEL).ok_or(full))?,
+        };
+        self.header
+            .write_slot(index, &root, &self.key, SlotAction::Open, None)?;
+        self.note_slot(index, MASTER_LABEL, true, now_ms);
+        Ok(index)
     }
 
     /// Generates a new master key and clears every other slot, for after a device
@@ -734,7 +799,7 @@ impl Vault {
         self.header = header;
         self.key = key;
         self.doc.slots = vec![SlotInfo::default(); SLOTS];
-        self.note_slot(0, "Master password", true, now_ms);
+        self.note_slot(0, MASTER_LABEL, true, now_ms);
         Ok(())
     }
 
@@ -1095,6 +1160,27 @@ mod tests {
         vault.sweep(4000 + 31 * DAY_MS);
         assert!(vault.get(&gone).is_none());
         assert!(vault.get(&keep).is_some());
+    }
+
+    #[test]
+    fn a_file_two_entries_share_goes_with_the_last_one() {
+        let mut vault = fast_vault(1);
+        let at = vault.tick(2000);
+        let (record, _) = Vault::seal_attachment("a.txt", "text/plain", b"hi").unwrap();
+        let blob = record.blob.clone();
+        let ids: Vec<Id> = ["One", "Two", "Three"]
+            .into_iter()
+            .map(|title| {
+                let mut entry = login_entry(title, "", "", at);
+                entry.common.attachments = Lww::new(vec![record.clone()], at);
+                vault.add(entry, 2000).unwrap()
+            })
+            .collect();
+        assert!(vault.purge(&ids[0], 3000).is_empty());
+        vault.trash(&ids[1], 3000).unwrap();
+        assert!(vault.sweep(3000 + 31 * DAY_MS).is_empty());
+        vault.trash(&ids[2], 3000).unwrap();
+        assert_eq!(vault.sweep(3000 + 31 * DAY_MS), vec![blob]);
     }
 
     #[test]
