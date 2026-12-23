@@ -29,7 +29,7 @@ On a computer with the WM Pass desktop app, the terminal app opens the app's own
 
 Wrong passwords count against the app's own limit, whichever one they are typed into. A duress password does what it is set to do in the app.
 
-With the app's vault open, `:` then **Lock and refuse passwords for an hour** locks it at once. Every password is then refused for an hour, the right one included, in the app and in the terminal. Nothing is lost. A vault in a file of its own has no such wait, since anyone could copy the file and try there.
+With the app's vault open, `:` then **Lock and refuse passwords for an hour** locks the terminal at once. Every password is then refused for an hour, the right one included, in the app and in the terminal. An app that is already unlocked stays open until it next locks. Nothing is lost. A vault in a file of its own has no such wait, since anyone could copy the file and try there.
 
 A vault the terminal made before it knew about the app can move in: run **Keep this vault in the WM Pass app on this computer** from the `:` palette. The old file stays where it was until you delete it.
 
@@ -39,7 +39,16 @@ Subcommands take `@app` in place of a file for the same vault:
 wmpass ls @app
 ```
 
-The app's folder is `~/Library/Application Support/com.wasimaster.wmpass.desktop` on macOS, `%APPDATA%\com.wasimaster.wmpass.desktop` on Windows and `~/.local/share/com.wasimaster.wmpass.desktop` on Linux. `WMPASS_APP_DIR` points somewhere else.
+The app's folder is `~/Library/Application Support/com.wasimaster.wmpass.desktop` on macOS, `%APPDATA%\com.wasimaster.wmpass.desktop` on Windows and `~/.local/share/com.wasimaster.wmpass.desktop` on Linux. `WMPASS_APP_DIR` points somewhere else. A vault you keep in a folder of your own that is named `vaults` stays a file on its own.
+
+## Nested vaults
+
+A vault you made inside another one in the app opens here too, when the app's vault is the one open. Press `Ctrl+O`, or choose **Open a vault nested in this one** in the `:` palette, and pick it. The top of the screen then names both, such as Personal › Work, and everything you do is done in the nested one: it is saved to a file of its own, and nothing in the outer vault changes. `Ctrl+O` again goes back. Locking, by hand or by the timer, locks both.
+
+- The vault's password, its other ways in and its name are changed from the outer vault, so those commands ask you to go back first. Settings that follow the vault are kept in the outer one throughout.
+- One that has not synced to this computer yet cannot be opened until the app has brought its file, and one deleted on another device is not saved again.
+- Have a nested vault open in the terminal or in the app, not in both at once. The terminal merges in what the app wrote, but the app does not look for the terminal's changes while it has the nested vault open, and can save over them.
+- Nested vaults are made and removed in the apps. Vaults shared with other people open only there, since they need the shared place. A vault file outside the app's folder has nowhere to keep nested ones.
 
 ## Getting your vault from another device
 
@@ -65,6 +74,16 @@ wmpass add-device ~/vaults/personal.wmvault
 
 It lists the devices waiting on this network; pick one and compare six digits, since a terminal cannot scan a code. Or paste the text under the new device's QR code into the box on the same screen. With `--code` and that text, it sends without the full screen. From the full-screen app, it is **Add a new device** in the `:` palette. Both devices need to be on the same network.
 
+## Handing one item to another device
+
+One item can go to another device, or to somebody else's vault, without a file and without a network. The two devices show each other a code, as the phone and desktop apps do.
+
+To send, pick the item, then `:` and **Send to a device**. On the other device, open Sync and accounts and choose **Receive an item**; it shows a code. Copy its text, paste it here and press `Enter`. The terminal then shows the item, sealed so that only that device can open it, once. Scan it from there, or press `c` to copy it and paste it there. Most items need a large window for a QR code a camera can read, so the terminal draws one only when all of it fits.
+
+To receive, choose **Receive an item** in the `:` palette or under Settings. Scan the code on screen with the other device, or copy it with `Ctrl+Y`, and paste back the answer that device gives. The code works once and for two minutes, after which a new one takes its place.
+
+Whoever made the code can open the item, and neither side shows anything to compare, so use a code taken straight from the other device's screen. The copy leaves behind the item's attached files, its earlier values, its folder, its tags and its links. An item with a very long note is too long for this.
+
 ## Making a new vault
 
 `Ctrl+N` at the unlock screen makes a vault. Its password has to be one that is hard to guess, as in the other apps, and the screen says why when it is not. Four or five random words work well: `Ctrl+P` makes five and shows them, to write down and type once more. `Ctrl+R` shows or hides what is typed. A new password under Settings is held to the same.
@@ -76,17 +95,19 @@ How much memory the vault's key takes to work out follows the memory of the comp
 These are under Security in the Settings tab, and in the `:` palette. Each one asks for the vault's password first, even though the vault is open, and for its key file if it has one.
 
 - **Change the vault password** gives the vault a new password. The vault key stays the same, so a backup made earlier still opens with the old one. A key file that goes with the password still does.
-- **Change the password and rekey** gives the vault a new key too and encrypts it again. Every other way in stops working until you add it back: other passwords, key files, duress passwords and an emergency kit. Lock the vault and open it again with the new password wherever else it is open, since an app that still has the old key cannot read the new file.
+- **Change the password and rekey** gives the vault a new key too and encrypts it again. Every other way in stops working until you add it back: other passwords, key files, duress passwords and an emergency kit. Lock the vault and open it again with the new password wherever else it is open, since an app that still has the old key cannot read the new file. If the file cannot be written, or another program writes it at that moment, nothing changes and the old password stays.
 - **Unlock methods** lists every password and key file by its name. Add a password, or a password with a key file, where both are needed; the passwords there already go on working without the file. Choose one from the list to remove it. The password you just typed cannot be removed, so there is always a way in that you know.
-- **Duress** adds a password that locks the vault for an hour, or one that erases it from this computer. Both look like a wrong password. They act only on the WM Pass app's vault: for a vault in a file of its own, the password looks wrong and does nothing else.
+- **Duress** adds a password that locks the vault for an hour, or one that erases it from this computer. Both look like a wrong password here, though the app shows afterwards that its vault is gone. They act only on the WM Pass app's vault: for a vault in a file of its own, the password looks wrong and does nothing else.
 - **Duress** can also make a decoy vault beside the app's own, opened by a password of its own. The unlock screen looks the same either way, and nothing in the files says it exists. This resists a quick look under pressure. It does not stand up to forensics, or to someone who has an older copy of your files.
 - **Emergency kit** splits a key to the vault into shares for two to seven people, and any number of them you choose can open the vault together. They can do it at once: any waiting period is a promise between you, not something software can enforce. The shares go into a text file. Print it, and delete the file once each person has their share.
 
-To use the shares, put the vault's file or the app's folder in the first box at the unlock screen and press `Ctrl+S`. Type or paste one share at a time. When there are enough, choose a new master password, and the vault opens. The shares go on working until you remove **Emergency access** under **Unlock methods**. While the app's vault refuses passwords for an hour, it refuses shares too.
+To use the shares, put the vault's file or the app's folder in the first box at the unlock screen and press `Ctrl+S`. Type or paste one share at a time. When there are enough, choose a new master password, and the vault opens. It replaces the lost master password; every other way in stays. The shares go on working until you remove **Emergency access** under **Unlock methods**. While the app's vault refuses passwords for an hour, it refuses shares too.
 
 ## Restoring from a backup location
 
-If the desktop or phone app backs your vault up to WebDAV, S3, SFTP or a folder, a computer with no vault can start from one of those copies. In the full-screen app, press `Ctrl+B` at the unlock screen. Choose the kind with the arrow keys, fill in where the copies are, and press Enter on the last line or `Ctrl+S`. The copies there are listed newest first. Pick one and press Enter, and the unlock screen asks for the vault's master password.
+If the desktop or phone app backs your vault up somewhere, a computer with no vault can start from one of those copies. The terminal reads them from WebDAV, S3, SFTP, FTP, SMB and NFS servers, a Synology or QNAP NAS, a Git repository, a mailbox, pCloud, MEGA, iCloud Drive, Proton Drive or a folder. In the full-screen app, press `Ctrl+B` at the unlock screen. Choose the kind with the arrow keys, fill in where the copies are, and press Enter on the last line or `Ctrl+S`. The copies there are listed newest first. Pick one and press Enter, and the unlock screen asks for the vault's master password.
+
+A NAS or a cloud account may want a one-time code, and Proton a mailbox password, before it shows its copies. The screen asks for it when it does. Nothing of the sign-in is kept: the copies are read once, and the terminal does no backups of its own.
 
 From a shell or a script, `wmpass restore` does the same:
 
@@ -103,14 +124,31 @@ wmpass restore sftp nas.local --user me --path backups/wmpass
 ```
 
 ```bash
+wmpass restore smb nas.local home --user me --path backups/wmpass
+```
+
+```bash
+wmpass restore synology nas.local --user me --path "/home/Drive/WM Pass"
+```
+
+```bash
 wmpass restore folder ~/Dropbox/WM\ Pass
 ```
 
-It lists the copies and asks which one, Enter taking the newest. `--latest` takes the newest without asking, and `--list` only lists them. Passwords, S3 secret keys and key passphrases are asked for, never taken on the command line; `WMPASS_PLACE_PASSWORD` can answer for scripts and tests, with the same warning as `WMPASS_PASSWORD`. For SFTP, `--identity` signs in with a private key file instead of a password.
+`wmpass restore --help` lists every kind, and `--help` after one lists what it takes. Each one lists the copies and asks which to restore, Enter taking the newest. `--latest` takes the newest without asking, and `--list` only lists them. Passwords, S3 secret keys, access tokens, codes and key passphrases are asked for, never taken on the command line; `WMPASS_PLACE_PASSWORD` can answer for scripts and tests, with the same warning as `WMPASS_PASSWORD`. For SFTP, `--identity` signs in with a private key file instead of a password.
 
 The vault goes into the desktop app's folder, so the app opens it too once it is installed. `--into`, or **Restore into** on the full-screen form, names another folder. Either way the folder must not hold a vault yet. Open it afterwards with `wmpass tui` and that folder, or `wmpass tui` alone for the app's own.
 
-A copy is encrypted throughout, so it opens with the master password and nothing else. The first SFTP connection takes the server's key and prints its fingerprint; check it against the server's own, or give the key from its `known_hosts` line with `--host-key`. Google Drive, Dropbox, OneDrive and Box sign in through a browser, which a terminal does not have, so restore from those in the desktop or phone app.
+A copy is encrypted throughout, so it opens with the master password and nothing else.
+
+Two kinds of server have nobody to vouch for them, and the terminal asks you about those:
+
+- **A NAS with a certificate it made itself.** Choose **The NAS's own** under **Certificate**, or add `--own-certificate`. You are shown the certificate's SHA-256 before your password is sent, to compare with the one in the NAS's settings. `--certificate` gives the one to expect, for scripts.
+- **An SFTP server.** The key it shows can be checked only once it has signed you in, so the terminal asks about it before it takes a copy, and by then the server has had your password. To have the wrong server refused before that, give the key from its `known_hosts` line under **Server's key** or with `--host-key`. In a script without `--host-key`, the key's fingerprint is printed and the restore goes on.
+
+FTP and email are encrypted unless you turn that off, and SMB is refused without encryption unless you allow it. NFS never is, so use it only on a network you control.
+
+Google Drive, Dropbox, OneDrive and Box sign in through a browser, which a terminal does not have, so restore from those in the desktop or phone app.
 
 ## Merging another copy
 
@@ -135,6 +173,7 @@ Press `?` for every key, or `:` for a list of commands you can search by name. T
 | `d` | Move to the trash; in the trash, `u` brings it back |
 | `w` | Show a Wi-Fi network's QR code, for another phone's camera |
 | `Ctrl+L` | Lock now |
+| `Ctrl+O` | Open a nested vault, or go back out of it |
 
 On a tag in the sidebar, `R` renames it on every item that has it and `D` deletes it from all of them; the items stay. The same keys on a folder rename it or remove it, and what was in it stays in the vault without a folder.
 
@@ -200,7 +239,7 @@ A copied password is kept out of clipboard history where the system allows it, a
 
 Over SSH there is no local clipboard to reach, so copies go through the terminal as an OSC 52 sequence. Most modern terminals pass that to your computer's clipboard; tmux needs `set -g set-clipboard on`.
 
-A shown password hides itself after 45 seconds, or sooner if you go to another item or tab. Set to 0, it stays until you do. The vault locks after 5 minutes without a key press. Both times are under Settings. The app draws on the terminal's alternate screen, so nothing is left in the scrollback when it closes.
+A shown password hides itself after 45 seconds, or sooner if you go to another item or tab. Set to 0, it stays until you do. A computer that ran an older version keeps the 20 seconds it had until you change it or the vault brings a time from another device. The vault locks after 5 minutes without a key press. Both times are under Settings. The app draws on the terminal's alternate screen, so nothing is left in the scrollback when it closes.
 
 A KeePass export has a password of its own, which is asked for twice: a slip in it would lock the copy for good.
 
@@ -218,7 +257,7 @@ If your terminal uses a [Nerd Font](https://www.nerdfonts.com), WM Pass can draw
 
 ## Settings
 
-The Settings tab, `5`, holds every choice in one list: the theme, icons and animations, the lock, clipboard and reveal timers, the hidden shelf, the vault's name, password and other ways in, how long the trash keeps things, how many past values each field keeps, whether new items are tagged, import, export, merging a file and adding a device, how codes are shown, what the generator starts with, and what Health lists. The vault's name is for this device; each device keeps its own. `←` and `→` step through a setting's values, and `Enter` turns one on or off, asks for a value of your own, or opens what it names. To change the vault password you type the current one first; your other devices take the new one with the next sync.
+The Settings tab, `5`, holds every choice in one list: the theme, icons and animations, the lock, clipboard and reveal timers, the hidden shelf, the vault's name, password and other ways in, the vaults nested in it, how long the trash keeps things, how many past values each field keeps, whether new items are tagged, import, export, merging a file, receiving an item and adding a device, how codes are shown, what the generator starts with, and what Health lists. The vault's name is for this device; each device keeps its own. `←` and `→` step through a setting's values, and `Enter` turns one on or off, asks for a value of your own, or opens what it names. To change the vault password you type the current one first; your other devices take the new one with the next sync.
 
 ## Settings that follow the vault
 

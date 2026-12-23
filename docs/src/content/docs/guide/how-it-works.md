@@ -370,7 +370,7 @@ Refusing is not always safe. A duress password lets you appear to give in while 
 
 Each way into the vault fills a slot in the file, and the slot says what happens when its password is typed: open the vault, wipe this device's copy, or lock hard. Slots are sealed and unused ones are random, so nobody can read from the file which kind a password is, or how many there are.
 
-- A [Wipe password](/guide/settings/security/#action-wipe-password) erases the vault on this device and shows "Wrong password." WM Pass also forgets the backup places, accounts and paired devices it knew here.
+- A [Wipe password](/guide/settings/security/#action-wipe-password) erases the vault on this device. The door then shows that there is no vault here. WM Pass also forgets the backup places, accounts and paired devices it knew here.
 - A [Lockout password](/guide/settings/security/#action-lockout-password) refuses every password for an hour, the right one included. Nothing is lost.
 - A [Decoy vault](/guide/settings/security/#action-decoy-vault) is a separate vault with its own password. Fill it with a few believable logins, so it holds up to a look.
 - [Lock and refuse passwords now](/guide/settings/security/#action-panic-now) does what a lockout password does, from inside the open vault.
@@ -395,7 +395,7 @@ Someone with an older copy of your files to compare against may notice a decoy.
 
 Each way into the vault fills a slot in the file, and the slot says what happens when its password is typed: open the vault, wipe this device's copy, or lock hard. Slots are sealed and unused ones are random, so nobody can read from the file which kind a password is, or how many there are.
 
-- A [Wipe password](/guide/settings/security/#action-wipe-password) erases the vault on this phone and shows "Wrong password." WM Pass also forgets the backup places, accounts and paired devices it knew here.
+- A [Wipe password](/guide/settings/security/#action-wipe-password) erases the vault on this phone. The door then shows that there is no vault here. WM Pass also forgets the backup places, accounts and paired devices it knew here.
 - A [Lockout password](/guide/settings/security/#action-lockout-password) refuses every password for an hour, the right one included. Nothing is lost.
 - A [Decoy vault](/guide/settings/security/#action-decoy-vault) is a separate vault with its own password. Fill it with a few believable logins, so it holds up to a look.
 - [Lock and refuse passwords now](/guide/settings/security/#action-panic-now) does what a lockout password does, from inside the open vault.

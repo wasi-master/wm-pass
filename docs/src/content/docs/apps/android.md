@@ -99,6 +99,12 @@ A site adds a passkey itself, when you create one there with WM Pass chosen as t
 
 Settings, Security, **When a panic app signals** starts at None, so no other app can act on WM Pass until you choose. **Lock** locks it when any panic app signals, or only the ones you pick under **Panic apps**. **Wipe** deletes the vault on this phone, and only for an app you picked, so choosing it with none picked opens the list. Apps known to send panic signals, such as Ripple and Panic Button, come first in the list.
 
+## The unlock screen
+
+With a vault on this phone, the unlock screen always starts on it, even if you opened a Bitwarden account or a KeePass file last; tap an account above the password to open that instead. A duress password typed there reaches your own vault, and is not sent to an account's server. With no vault of its own, the phone starts on the account opened last.
+
+Restoring an older `.wmvault` file next to the vault it came from leaves two copies with one password, which opens the one you brought in. When you unlock, WM Pass says so and offers **Merge them**, which keeps what is in both, or **Open the other copy**. **Not now** leaves both, and it asks again the next time you unlock.
+
 ## The vault list
 
 The list opens on types, then folders, the way Bitwarden's vault does: a row for each type of item you have (logins, cards, notes and the rest) with its count, then a row for each folder and **No folder**. Each row opens in place. An item shows under its type and under its folder, and tapping a type chip above the list shows that type as one plain list. Settings, Appearance, Vault list, **Grouping** changes this to **By site**, one list with several logins for one site folded into a row, or to **By folder**. Logins listed under an open site, type or folder are set in a little, so they read as inside it. Opening an item and coming back finds the list where you left it, with the same groups open.

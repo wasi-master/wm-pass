@@ -1141,7 +1141,7 @@
        },
        {
         "t": "text",
-        "s": " erases the vault on this phone and shows \"Wrong password.\" WM Pass also forgets the backup places, accounts and paired devices it knew here."
+        "s": " erases the vault on this phone. The door then shows that there is no vault here. WM Pass also forgets the backup places, accounts and paired devices it knew here."
        }
       ],
       [
@@ -4096,7 +4096,7 @@
      "runs": [
       {
        "t": "text",
-       "s": "If you have accounts or KeePass files, they show as chips above the password: one for your own vault on this phone, and one for each account. The door starts on the one you opened last."
+       "s": "If you have accounts or KeePass files, they show as chips above the password: one for your own vault on this phone, and one for each account. The door starts on your own vault if this phone has one, and otherwise on the account you opened last."
       }
      ]
     },
@@ -6946,7 +6946,7 @@
      "runs": [
       {
        "t": "text",
-       "s": "A second password that erases the vault on this device when someone types it at the door. It looks exactly like a wrong password."
+       "s": "A second password that erases the vault on this device when someone types it at the door. Until it is typed, nothing shows that it is there."
       }
      ]
     }
@@ -6977,6 +6977,15 @@
      "runs": [
       {
        "t": "text",
+       "s": "Afterwards there is no vault here to unlock, and WM Pass shows that. Someone who watches may guess what happened."
+      }
+     ]
+    },
+    {
+     "t": "p",
+     "runs": [
+      {
+       "t": "text",
        "s": "Disks may keep traces after an erase. This resists a quick look, not a forensic examination."
       }
      ]
@@ -6990,7 +6999,7 @@
    ],
    "docs": "/guides/duress/",
    "words": "duress panic erase destroy",
-   "plain": "A second password that erases the vault on this device when someone types it at the door. It looks exactly like a wrong password."
+   "plain": "A second password that erases the vault on this device when someone types it at the door. Until it is typed, nothing shows that it is there."
   },
   {
    "id": "action.lockout_password",

@@ -436,7 +436,7 @@ See also [Hardware key](/guide/settings/hardware/), [Unlock methods](/guide/sett
 
 ## Wipe password
 
-A second password that erases the vault on this device when someone types it at the door. It looks exactly like a wrong password.
+A second password that erases the vault on this device when someone types it at the door. Until it is typed, nothing shows that it is there.
 
 <figure class="guide-figure">
 <div class="guide-frame">
@@ -454,6 +454,8 @@ If you might be made to unlock your device by someone you cannot refuse, and you
 #### Limits
 
 It erases only this device's copy. Backups, synced copies and other devices are not touched, which is how you get the vault back.
+
+Afterwards there is no vault here to unlock, and WM Pass shows that. Someone who watches may guess what happened.
 
 Disks may keep traces after an erase. This resists a quick look, not a forensic examination.
 

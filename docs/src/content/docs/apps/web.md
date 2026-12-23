@@ -15,6 +15,7 @@ The two keep separate vaults. To use one vault in both, set up the same backup p
 
 - Everything on the vault's screens: items, codes, health, the generator, import and export. On a phone or in a narrow window, the button beside the search box opens the sidebar, with favorites, health, the trash, folders and tags.
 - Backups and sync to WebDAV, S3, Google Drive, Dropbox, OneDrive and Box, and in Chrome and Edge, to a folder on this computer.
+- Handing one item to another device, or taking one from it, through two codes. Pictures of the codes or their text both work.
 - Network features, once you allow them, where the service lets a web page ask it. Have I Been Pwned's password check does; some alias services do not.
 - Security keys through the browser, and **Unlock with a passkey** under Settings, Security.
 - Working offline once it has loaded, and installing as an app from the browser's menu.

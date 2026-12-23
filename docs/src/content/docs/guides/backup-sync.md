@@ -16,7 +16,7 @@ Google Drive, Dropbox, OneDrive and Box sign in on their own page in your browse
 
 Each new backup is read back and checked before older ones are removed, so a bad write cannot cost you your last good copy.
 
-Restoring asks whether to replace what you have or merge into it.
+Restoring at the unlock screen asks before a backup takes the place of the vault that is here. To keep both, unlock the vault and bring the copy back under Settings, Backups, which merges it in.
 
 ## File sync
 
@@ -27,6 +27,8 @@ WM Pass warns when a location hands back an older copy than this device has alre
 ## On your local network
 
 Two devices can sync directly, with no server. Pair them once by QR code or a six-digit code. Details are in [the LAN protocol](/security/lan/).
+
+To pass on one item without pairing, choose **Send to a device** on the item and **Receive an item** on the other device, under Settings, Sync and accounts. It goes through two codes, scanned or pasted, and not over a network, so the browser extension and the web vault can do it too.
 
 ## Accounts
 

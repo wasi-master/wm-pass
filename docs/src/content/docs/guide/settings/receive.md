@@ -12,8 +12,6 @@ Found under Settings, Sync and accounts, Receive an item.
 
 ## About this page
 
-*Only in the desktop app and Android.*
-
 Takes one item from another device through two codes, with nothing sent over a network.
 
 #### How it works

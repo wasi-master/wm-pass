@@ -24,6 +24,8 @@ A vault that needs a security key asks you to plug it in and touch it. If you tu
 
 **Add another vault or account**, or **I already have a vault** on a new device, offers these ways in: Get it from another device, over this network; **Restore from a file**, for a .wmvault or .wmbackup file; **Restore from a backup location**, which signs in to a place such as WebDAV or a cloud drive, lists the copies there and brings one back, and keeps it as a place for backups; **Open a KeePass file or sign in**; and **Recover with emergency shares**.
 
+What you bring in goes in beside the vault that is here, and each opens with its own password. A backup made on this device holds the same vault, so it would take its place. WM Pass asks before it does that.
+
 #### When to use it
 
 After five wrong passwords in a row, the door makes you wait before the next try: 30 seconds at first, doubling up to 15 minutes. The wait is shown on screen.
@@ -42,7 +44,7 @@ On the first run it asks you to make your vault: type a master password, then ty
 
 After that it asks for your password. Type it and tap **Unlock**, or tap **Use fingerprint** if you turned fingerprint unlock on.
 
-If you have accounts or KeePass files, they show as chips above the password: one for your own vault on this phone, and one for each account. The door starts on the one you opened last.
+If you have accounts or KeePass files, they show as chips above the password: one for your own vault on this phone, and one for each account. The door starts on your own vault if this phone has one, and otherwise on the account you opened last.
 
 A vault that needs a security key asks you to hold it to the back of the phone, or plug it in and touch it.
 

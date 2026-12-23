@@ -45,7 +45,7 @@ A security key works through the browser, and one you add here works in every WM
 
 ## What it cannot do
 
-It cannot keep the SSH agent, type into other apps, show widgets or block screenshots: those belong to the desktop app. With the desktop app's vault, it does not offer to save logins or use passkeys: those need a vault of its own. Syncing directly with a phone or computer on your network is the desktop and phone apps' too; the extension's vault reaches them through a backup place. TikTok and Instagram answer only a browser that runs their scripts, so the username checker asks the desktop app for those two while it is connected.
+It cannot keep the SSH agent, type into other apps, show widgets or block screenshots: those belong to the desktop app. With the desktop app's vault, it does not offer to save logins or use passkeys: those need a vault of its own. Syncing directly with a phone or computer on your network is the desktop and phone apps' too; the extension's vault reaches them through a backup place, and can hand over or receive a single item through two codes. TikTok and Instagram answer only a browser that runs their scripts, so the username checker asks the desktop app for those two while it is connected.
 
 Self-hosted servers are reached through the browser, which cannot pin a certificate the way the apps do.
 

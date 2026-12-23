@@ -18,7 +18,7 @@ export const security = [
         how: [
           'Locking closes the vault and forgets its key, so getting back in takes the master password or another way in.',
           'The groups further down change the vault file itself: its name, its passwords, key files and security keys, the duress passwords, and the emergency kit. They are only shown for the vault you opened at the door, not inside a nested or shared one.',
-          'While the tab shows the vault open in the desktop app, those are changed in the app. What stays here is **Lock and refuse passwords now**, which locks the app too.',
+          'While the tab shows the vault open in the desktop app, those are changed in the app. What stays here is **Lock and refuse passwords now**, which does the same in the app.',
         ],
       },
       web: {
@@ -348,10 +348,11 @@ export const security = [
     kind: 'action',
     title: 'Wipe password',
     page: 'security',
-    what: 'A second password that erases the vault on this device when someone types it at the door. It looks exactly like a wrong password.',
+    what: 'A second password that erases the vault on this device when someone types it at the door. Until it is typed, nothing shows that it is there.',
     when: 'If you might be made to unlock your device by someone you cannot refuse, and you have backups somewhere they cannot reach.',
     caveats: [
       'It erases only this device\'s copy. Backups, synced copies and other devices are not touched, which is how you get the vault back.',
+      'Afterwards there is no vault here to unlock, and WM Pass shows that. Someone who watches may guess what happened.',
       'Disks may keep traces after an erase. This resists a quick look, not a forensic examination.',
     ],
     figure: 'fig.duress',

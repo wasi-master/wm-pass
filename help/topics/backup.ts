@@ -279,8 +279,8 @@ export const backup = [
         how: [
           '[[group.sync.files|Through a folder or server]] keeps this vault the same on your devices: each one leaves its own encrypted copy at a place and merges the others.',
           'It merges field by field. If two devices changed the same value, the one that loses goes into that item\'s history, so a conflict never destroys a password.',
-          '[[group.sync.accounts|Accounts held elsewhere]] are other vaults, which open at the door in place of this one. Further down are [[page.vaults|nested and shared vaults]].',
-          'Syncing directly with a device on your network, and handing one item to another device, are in the desktop app and on the phone.',
+          '[[group.sync.accounts|Accounts held elsewhere]] are other vaults, which open at the door in place of this one. Further down are [[page.vaults|nested and shared vaults]], and [[page.receive|receiving one item]] from another device.',
+          'Syncing directly with a device on your network is in the desktop app and on the phone.',
         ],
       },
     },
@@ -731,7 +731,6 @@ export const backup = [
     kind: 'page',
     title: 'Receive an item',
     page: 'receive',
-    shells: ['desktop', 'android'],
     what: 'Takes one item from another device through two codes, with nothing sent over a network.',
     how: [
       'This page shows a code. On the other device, open the item, choose **Send to a device**, and scan or paste this code.',

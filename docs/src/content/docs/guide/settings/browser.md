@@ -49,7 +49,7 @@ Lets a connected browser extension ask this app for the logins that match the pa
 
 WM Pass listens on a local socket on this computer. Any program could connect to it, so everything through it runs inside an encrypted session, and a new extension is accepted only after you compare a code on both screens.
 
-An extension can ask whether the vault is open, ask for the items that match a page, fill one of those, and lock the vault. The list it sees has names and sites, never passwords or notes, and a fill for an item that does not match the page is refused.
+An extension can ask whether the vault is open, ask for the items that match a page, fill one of those, lock the vault, and have this app refuse every password for an hour. The list it sees has names and sites, never passwords or notes, and a fill for an item that does not match the page is refused.
 
 #### What each choice does
 
