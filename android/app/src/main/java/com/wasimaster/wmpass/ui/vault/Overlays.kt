@@ -215,7 +215,7 @@ fun UndoBar(modifier: Modifier = Modifier) {
                 shown.message,
                 color = colors.text,
                 style = MaterialTheme.typography.bodyMedium,
-                maxLines = 1,
+                maxLines = 2,
                 modifier = Modifier.weight(1f),
             )
             val action = shown.action

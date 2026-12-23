@@ -54,6 +54,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.wasimaster.wmpass.core.Pass
+import com.wasimaster.wmpass.core.Summary
 import com.wasimaster.wmpass.ui.icons.PassIcons
 import com.wasimaster.wmpass.ui.parts.GlyphChoices
 import com.wasimaster.wmpass.ui.parts.GlyphTile
@@ -237,12 +238,18 @@ fun SheetField(state: androidx.compose.foundation.text.input.TextFieldState, pla
 
 /** Where something goes: a folder, a new one, or none. */
 @Composable
-fun FolderSheet(current: String?, onDismiss: () -> Unit, onPick: (String?) -> Unit) {
+fun FolderSheet(
+    current: String?,
+    onDismiss: () -> Unit,
+    // Several items in different folders: none of them is ticked, "No folder" included.
+    mixed: Boolean = false,
+    onPick: (String?) -> Unit,
+) {
     val folders by Pass.folders.collectAsStateWithLifecycle()
     val shell = LocalShell.current
     val name = rememberTextFieldState()
     PassSheet(onDismiss, "Move to") {
-        SheetRow(PassIcons.Inventory2, "No folder", selected = current == null) {
+        SheetRow(PassIcons.Inventory2, "No folder", selected = current == null && !mixed) {
             onPick(null)
             onDismiss()
         }
@@ -268,12 +275,52 @@ fun FolderSheet(current: String?, onDismiss: () -> Unit, onPick: (String?) -> Un
     }
 }
 
+/** How many items the link sheet draws at once. The search box above them reaches the rest. */
+private const val LinksShown = 60
+
+/** The items the link sheet lists for [query]: those already [linked] first, so they can be taken off. */
+internal fun linkable(entries: List<Summary>, except: String?, linked: List<String>, query: String): List<Summary> {
+    val wanted = query.trim()
+    return entries
+        .filter { it.id != except && (it.title.contains(wanted, ignoreCase = true) || it.subtitle.contains(wanted, ignoreCase = true)) }
+        .sortedBy { it.id !in linked }
+        .take(LinksShown)
+}
+
+/** Which other items this one is linked to. [except] is the item itself, once it exists. */
+@Composable
+fun LinkSheet(except: String?, linked: List<String>, onDismiss: () -> Unit, onToggle: (String, Boolean) -> Unit) {
+    val entries by Pass.entries.collectAsStateWithLifecycle()
+    val typed = rememberTextFieldState()
+    // Ordered by what was linked as the sheet opened, so a row does not move from under the finger.
+    val before = remember { linked.toList() }
+    PassSheet(onDismiss, "Link to") {
+        SheetField(typed, "Search your items")
+        Spacer(Modifier.height(8.dp))
+        val query = typed.text.toString()
+        val shown = remember(entries, query) { linkable(entries, except, before, query) }
+        shown.forEach { other ->
+            val on = other.id in linked
+            SheetRow(com.wasimaster.wmpass.ui.parts.kindIcon(other.kind), other.title, other.subtitle.ifEmpty { null }, selected = on) { onToggle(other.id, !on) }
+        }
+        if (shown.isEmpty()) Text(if (query.isBlank()) "There is nothing else to link to." else "Nothing matches.", color = palette.textMid, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(4.dp))
+        if (shown.size == LinksShown) Text("Search for one that is not listed.", color = palette.textMid, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(4.dp))
+    }
+}
+
 /** Twelve hues of equal brightness, so no colour shouts over another. */
 val LabelHues = listOf(25, 55, 85, 120, 150, 180, 210, 240, 270, 300, 330, 355)
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun ColourSheet(current: String?, onDismiss: () -> Unit, natural: com.wasimaster.wmpass.ui.parts.TileFace? = null, onPick: (String?) -> Unit) {
+fun ColourSheet(
+    current: String?,
+    onDismiss: () -> Unit,
+    natural: com.wasimaster.wmpass.ui.parts.TileFace? = null,
+    // Several items of different colors: none of them is marked, the site's own included.
+    mixed: Boolean = false,
+    onPick: (String?) -> Unit,
+) {
     val colors = palette
     val shell = LocalShell.current
     PassSheet(onDismiss, "Color") {
@@ -308,7 +355,7 @@ fun ColourSheet(current: String?, onDismiss: () -> Unit, natural: com.wasimaster
                 .fillMaxWidth()
                 .clip(CircleShape)
                 .background(colors.surface2)
-                .then(if (current == null) Modifier.border(2.dp, colors.primary, CircleShape) else Modifier)
+                .then(if (current == null && !mixed) Modifier.border(2.dp, colors.primary, CircleShape) else Modifier)
                 .clickable {
                     shell.haptics.tick()
                     onPick(null)
@@ -322,7 +369,7 @@ fun ColourSheet(current: String?, onDismiss: () -> Unit, natural: com.wasimaster
                 Spacer(Modifier.width(12.dp))
             }
             Text("Use the site's own color", color = colors.text, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
-            if (current == null) Icon(PassIcons.Check, "In use", tint = colors.primary, modifier = Modifier.padding(end = 8.dp).size(20.dp))
+            if (current == null && !mixed) Icon(PassIcons.Check, "In use", tint = colors.primary, modifier = Modifier.padding(end = 8.dp).size(20.dp))
         }
     }
 }
@@ -390,7 +437,7 @@ private const val TagsAtFirst = 12
  */
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
-fun TagChip(tag: String, selected: Boolean, onRemove: (() -> Unit)?, onLongClick: () -> Unit, onClick: () -> Unit) {
+fun TagChip(tag: String, selected: Boolean, onRemove: (() -> Unit)?, onLongClick: (() -> Unit)?, clickLabel: String? = null, onClick: () -> Unit) {
     val colors = palette
     val shell = LocalShell.current
     // The standard look follows Material's input chip: 32dp, small corners, outlined until chosen.
@@ -413,9 +460,12 @@ fun TagChip(tag: String, selected: Boolean, onRemove: (() -> Unit)?, onLongClick
                     shell.haptics.tick()
                     onClick()
                 },
-                onLongClick = {
-                    shell.haptics.click()
-                    onLongClick()
+                onClickLabel = clickLabel,
+                onLongClick = onLongClick?.let {
+                    {
+                        shell.haptics.click()
+                        it()
+                    }
                 },
                 onLongClickLabel = "Rename or delete $tag",
             )
@@ -670,11 +720,24 @@ private fun GridHeading(text: String, count: Int) {
 
 // ---- acting on a selection ----
 
+/** What every one of these has in common, or null when they differ or have none. */
+internal fun <T> List<Summary>.shared(of: (Summary) -> T?): T? = map(of).distinct().singleOrNull()
+
+internal fun <T> List<Summary>.differ(of: (Summary) -> T?): Boolean = map(of).distinct().size > 1
+
+/** The tags all of these have, in the first one's order. */
+internal fun sharedTags(chosen: List<Summary>): List<String> =
+    chosen.firstOrNull()?.tags.orEmpty().filter { tag -> chosen.all { tag in it.tags } }
+
 @Composable
 fun BulkActions() {
     val shell = LocalShell.current
     val colors = palette
     var sheet by remember { mutableStateOf<String?>(null) }
+    val entries by Pass.entries.collectAsStateWithLifecycle()
+    val picked = shell.selection.toList()
+    val chosen = remember(entries, picked) { entries.filter { it.id in picked } }
+    // [undoLabel] says what happened, with a way back when [undoOp] is one.
     fun bulk(op: String, undoLabel: String? = null, undoOp: String? = null, args: kotlinx.serialization.json.JsonObjectBuilder.() -> Unit = {}) {
         val ids = shell.selection.toList()
         shell.launch {
@@ -683,6 +746,7 @@ fun BulkActions() {
                 put("op", op)
                 args()
             }
+            if (undoLabel != null && undoOp == null) shell.notice(undoLabel)
             if (undoLabel != null && undoOp != null) {
                 shell.undo = UndoOffer(undoLabel) {
                     Pass.change("entries.bulk") {
@@ -710,25 +774,24 @@ fun BulkActions() {
         shell.selection.clear()
     }
     when (sheet) {
-        "folder" -> FolderSheet(null, { sheet = null }) { folder ->
+        "folder" -> FolderSheet(chosen.shared { it.folder }, { sheet = null }, mixed = chosen.differ { it.folder }) { folder ->
             bulk("folder") {
                 if (folder == null) put("folder", JsonNull) else put("folder", folder)
             }
             shell.selection.clear()
         }
-        "colour" -> ColourSheet(null, { sheet = null }) { hue ->
+        "colour" -> ColourSheet(chosen.shared { it.color }, { sheet = null }, mixed = chosen.differ { it.color }) { hue ->
             bulk("color") {
                 if (hue == null) put("color", JsonNull) else put("color", hue)
             }
             shell.selection.clear()
         }
-        "tag" -> TagSheet(emptyList(), { sheet = null }) { tag, on ->
+        // The tags every one of them has show as on, and a tap takes one off them all.
+        "tag" -> TagSheet(sharedTags(chosen), { sheet = null }) { tag, on ->
             bulk(if (on) "tag_add" else "tag_remove") { put("tag", tag) }
         }
         "merge" -> MergeSheet(shell.selection.toList(), { sheet = null }) { shell.selection.clear() }
         "more" -> {
-            val entries by Pass.entries.collectAsStateWithLifecycle()
-            val chosen = remember(entries, shell.selection.toList()) { entries.filter { it.id in shell.selection } }
             PassSheet({ sheet = null }, "${shell.selection.size} selected") {
                 SheetRow(PassIcons.Folder, "Move to a folder") { sheet = "folder" }
                 Hairline(inset = 60.dp)
@@ -782,8 +845,15 @@ fun BulkActions() {
                     sheet = null
                 }
                 Hairline(inset = 60.dp)
-                SheetRow(PassIcons.DoneAll, "Select everything") {
-                    entries.forEach { if (it.id !in shell.selection) shell.selection.add(it.id) }
+                // Only what the chip above the list lets through: nothing out of sight is picked.
+                val filter = VaultMemory.filter
+                val under = when (filter) {
+                    "all" -> null
+                    "favourite" -> "Favorites"
+                    else -> kindPlural(filter)
+                }
+                SheetRow(PassIcons.DoneAll, if (under == null) "Select everything" else "Select everything under $under") {
+                    filtered(entries, filter).forEach { if (it.id !in shell.selection) shell.selection.add(it.id) }
                     sheet = null
                 }
             }

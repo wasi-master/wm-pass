@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -311,7 +312,7 @@ fun SyncScreen() {
             }
             Eyebrow("Hand over one item")
             GroupCard {
-                NavRow("Receive an item", "From WM Pass on another device, by QR code", icon = PassIcons.QrCodeScanner) { shell.nav.navigate("settings/receive") }
+                NavRow("Receive an item", "From WM Pass on another device, by QR code or pasted text", icon = PassIcons.QrCodeScanner) { shell.nav.navigate("settings/receive") }
             }
             Spacer(Modifier.height(40.dp))
         }
@@ -590,6 +591,7 @@ private fun LanSection() {
     // First the question that decides between the two: whether the other device has this vault.
     var choosing by remember { mutableStateOf(false) }
     var pastingJoin by remember { mutableStateOf(false) }
+    var pastingPair by remember { mutableStateOf(false) }
     /** Set while the digits on show are for sending this vault, not for pairing. */
     var sendingVault by remember { mutableStateOf(false) }
     // A paired device's sheet, by key, so it shows the latest status.
@@ -635,6 +637,28 @@ private fun LanSection() {
                 failed(failure)
             }
             syncing = null
+        }
+    }
+
+    /** Pairs with the device whose code this is, scanned or pasted. */
+    fun pairWith(code: String) {
+        message = null
+        scope.launch {
+            val identity = Lan.identity(context)
+            try {
+                val reply = Engine.net("lan.pair_scan", online = false, secret = identity) {
+                    put("text", code)
+                    put("name", name)
+                }
+                val peer = reply.obj["peer"]!!.jsonObject
+                Lan.addPeer(context, LanPeer(peer["key"]!!.jsonPrimitive.content, peer["name"]!!.jsonPrimitive.content))
+                say("Paired. Tap Sync now to bring them together.")
+                shell.haptics.confirm()
+            } catch (failure: NativeFailure) {
+                failed(failure)
+            } finally {
+                identity.fill(0)
+            }
         }
     }
 
@@ -775,9 +799,15 @@ private fun LanSection() {
                         Spacer(Modifier.height(14.dp))
                         Text("Scan this with your other device", color = colors.text, style = MaterialTheme.typography.titleMedium)
                         Spacer(Modifier.height(4.dp))
-                        Text("It works once and stops in two minutes.", color = colors.textMid, style = MaterialTheme.typography.bodyMedium)
+                        Text("Or copy it, and paste it there. It works once and stops in two minutes.", color = colors.textMid, style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center)
                         Spacer(Modifier.height(14.dp))
-                        QuietButton("Cancel", height = 46.dp) { scopeStop() }
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            // Whoever has it within the two minutes can pair, so it is copied as a secret.
+                            QuietButton("Copy the code", icon = PassIcons.ContentCopy, height = 46.dp) {
+                                qrText?.let { code -> shell.copySecret("Code") { com.wasimaster.wmpass.core.SecretBytes(code.toByteArray()) } }
+                            }
+                            QuietButton("Cancel", height = 46.dp) { scopeStop() }
+                        }
                     }
                     LanMode.CODE_WAIT -> Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
                         Listening(PassIcons.Devices)
@@ -864,7 +894,7 @@ private fun LanSection() {
                 style = MaterialTheme.typography.bodyMedium,
                 modifier = Modifier.padding(start = 4.dp, end = 4.dp, bottom = 10.dp),
             )
-            SheetRow(PassIcons.QrCodeScanner, "Show a code", "The other device scans it") {
+            SheetRow(PassIcons.QrCodeScanner, "Show a code", "The other device scans it, or you paste its text there") {
                 adding = false
                 val address = localAddress(context)
                 if (address == null) {
@@ -891,24 +921,11 @@ private fun LanSection() {
             }
             SheetRow(PassIcons.QrCodeScanner, "Scan a code", "The other device shows it") {
                 adding = false
-                shell.scanTarget = { text ->
-                    scope.launch {
-                        try {
-                            val identity = Lan.identity(context)
-                            val reply = Engine.net("lan.pair_scan", online = false, secret = identity) {
-                                put("text", text)
-                                put("name", name)
-                            }
-                            identity.fill(0)
-                            val peer = reply.obj["peer"]!!.jsonObject
-                            Lan.addPeer(context, LanPeer(peer["key"]!!.jsonPrimitive.content, peer["name"]!!.jsonPrimitive.content))
-                            say("Paired. Tap Sync now to bring them together.")
-                            shell.haptics.confirm()
-                        } catch (failure: NativeFailure) {
-                            failed(failure)
-                        }
-                    }
-                }
+                shell.scanTarget = { text -> pairWith(text) }
+            }
+            SheetRow(PassIcons.ContentPaste, "Paste a code", "The text under the code on the other device") {
+                adding = false
+                pastingPair = true
             }
             SheetRow(PassIcons.Pin, "Compare six digits", "When a camera will not do. This side waits") {
                 adding = false
@@ -949,6 +966,9 @@ private fun LanSection() {
                 }
             }
         }
+    }
+    if (pastingPair) {
+        PasteCodeSheet("Paste a code", "On the other device, choose Show a code and copy its text, then paste it here. It starts with wmpass-pair and works for two minutes.", "Pair", { pastingPair = false }) { pairWith(it) }
     }
     if (joining) {
         PassSheet({ joining = false }, "Send this vault to a new device") {
@@ -995,26 +1015,13 @@ private fun LanSection() {
         }
     }
     if (pastingJoin) {
-        val pasted = rememberTextFieldState()
-        PassSheet({ pastingJoin = false }, "Paste its code") {
-            Text(
-                "Copy the code's text on the new device, then paste it here. It starts with wmpass-pair and works for two minutes.",
-                color = colors.textMid,
-                style = MaterialTheme.typography.bodyMedium,
-                modifier = Modifier.padding(start = 4.dp, end = 4.dp, bottom = 10.dp),
-            )
-            SheetField(pasted, "wmpass-pair:1:…")
-            Spacer(Modifier.height(12.dp))
-            PrimaryButton("Send the vault", Modifier.fillMaxWidth(), enabled = pasted.text.isNotBlank()) {
-                val text = pasted.text.toString().trim()
-                pastingJoin = false
-                message = null
-                scope.launch {
-                    try {
-                        sentTo(Lan.joinScan(context, text, name))
-                    } catch (failure: NativeFailure) {
-                        failed(failure)
-                    }
+        PasteCodeSheet("Paste its code", "Copy the code's text on the new device, then paste it here. It starts with wmpass-pair and works for two minutes.", "Send the vault", { pastingJoin = false }) { text ->
+            message = null
+            scope.launch {
+                try {
+                    sentTo(Lan.joinScan(context, text, name))
+                } catch (failure: NativeFailure) {
+                    failed(failure)
                 }
             }
         }
@@ -1156,6 +1163,26 @@ private fun LanSection() {
     }
 }
 
+/** A field for the text of a pairing code, for when there is no camera to scan it with. */
+@Composable
+private fun PasteCodeSheet(title: String, body: String, action: String, onDismiss: () -> Unit, onCode: (String) -> Unit) {
+    val pasted = rememberTextFieldState()
+    PassSheet(onDismiss, title) {
+        Text(
+            body,
+            color = palette.textMid,
+            style = MaterialTheme.typography.bodyMedium,
+            modifier = Modifier.padding(start = 4.dp, end = 4.dp, bottom = 10.dp),
+        )
+        SheetField(pasted, "wmpass-pair:1:…")
+        Spacer(Modifier.height(12.dp))
+        PrimaryButton(action, Modifier.fillMaxWidth(), enabled = pasted.text.isNotBlank()) {
+            onDismiss()
+            onCode(pasted.text.toString().trim())
+        }
+    }
+}
+
 /** How the last trip to a paired device went, for its row. */
 internal fun lanStatus(peer: LanPeer): String = when {
     peer.lastAt == 0L -> "Paired. Not synced yet"
@@ -1187,6 +1214,28 @@ fun ReceiveScreen() {
     var offer by remember { mutableStateOf<String?>(null) }
     var problem by remember { mutableStateOf<String?>(null) }
     var tries by remember { mutableIntStateOf(0) }
+    val answer = rememberTextFieldState()
+    fun open(text: String) {
+        problem = null
+        scope.launch {
+            try {
+                val id = Pass.net("share.open", online = false) {
+                    put("token", token.orEmpty())
+                    put("text", text)
+                }.obj["id"]!!.jsonPrimitive.content
+                Pass.reload()
+                Pass.flush()
+                shell.haptics.confirm()
+                shell.nav.popBackStack()
+                shell.open(id)
+            } catch (failure: NativeFailure) {
+                problem = failure.message
+                answer.clearText()
+                shell.haptics.reject()
+                tries++
+            }
+        }
+    }
     LaunchedEffect(tries) {
         runCatching {
             val reply = Engine.net("share.offer", online = false)
@@ -1202,37 +1251,27 @@ fun ReceiveScreen() {
             Text("On the other device", color = colors.text, style = MaterialTheme.typography.titleMedium)
             Spacer(Modifier.height(4.dp))
             Text(
-                "Open WM Pass there, open the item, choose Send to a device, and scan this. Then scan the code it shows you. This works once and stops in two minutes, and nothing travels over a network.",
+                "Open WM Pass there, open the item, choose Send to a device, and scan or paste this. Then scan or paste the answer it gives you. This works once and stops in two minutes, and nothing travels over a network.",
                 color = colors.textMid,
                 style = MaterialTheme.typography.bodyLarge,
                 textAlign = TextAlign.Center,
             )
+            Spacer(Modifier.height(14.dp))
+            QuietButton("Copy it instead", Modifier.fillMaxWidth(), PassIcons.ContentCopy, enabled = offer != null, height = 48.dp) {
+                offer?.let { shell.copyPlain("Code", it) }
+            }
             problem?.let {
                 Spacer(Modifier.height(10.dp))
                 Text(it, color = colors.danger, style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center)
             }
             Spacer(Modifier.height(20.dp))
             PrimaryButton("Scan its answer", Modifier.fillMaxWidth(), icon = PassIcons.QrCodeScanner, enabled = offer != null) {
-                shell.scanTarget = { text ->
-                    scope.launch {
-                        try {
-                            val id = Pass.net("share.open", online = false) {
-                                put("token", token.orEmpty())
-                                put("text", text)
-                            }.obj["id"]!!.jsonPrimitive.content
-                            Pass.reload()
-                            Pass.flush()
-                            shell.haptics.confirm()
-                            shell.nav.popBackStack()
-                            shell.open(id)
-                        } catch (failure: NativeFailure) {
-                            problem = failure.message
-                            shell.haptics.reject()
-                            tries++
-                        }
-                    }
-                }
+                shell.scanTarget = { text -> open(text) }
             }
+            Spacer(Modifier.height(14.dp))
+            SheetField(answer, "Or paste its answer")
+            Spacer(Modifier.height(10.dp))
+            QuietButton("Open it", Modifier.fillMaxWidth(), enabled = offer != null && answer.text.isNotBlank(), height = 48.dp) { open(answer.text.toString().trim()) }
             Spacer(Modifier.height(30.dp))
         }
     }

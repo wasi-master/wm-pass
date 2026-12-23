@@ -7,6 +7,7 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -30,6 +31,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -42,6 +44,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
@@ -63,6 +67,7 @@ import com.wasimaster.wmpass.ui.parts.GlyphTile
 import com.wasimaster.wmpass.ui.parts.Pill
 import com.wasimaster.wmpass.ui.parts.PrimaryButton
 import com.wasimaster.wmpass.ui.parts.QuietButton
+import com.wasimaster.wmpass.ui.parts.RowIconButton
 import com.wasimaster.wmpass.ui.parts.SiteTile
 import com.wasimaster.wmpass.ui.theme.Accent
 import com.wasimaster.wmpass.ui.theme.Look
@@ -71,6 +76,7 @@ import com.wasimaster.wmpass.ui.vault.AllTabs
 import com.wasimaster.wmpass.ui.vault.ConfirmSheet
 import com.wasimaster.wmpass.ui.vault.LocalShell
 import com.wasimaster.wmpass.ui.vault.PassSheet
+import com.wasimaster.wmpass.ui.vault.Shell
 import com.wasimaster.wmpass.ui.vault.SheetField
 import com.wasimaster.wmsuite.settings.ActionRow
 import com.wasimaster.wmsuite.settings.ChoiceSetting
@@ -158,6 +164,7 @@ fun SettingsRoot() {
 @Composable
 private fun SettingsHome(onSearch: () -> Unit) {
     val shell = LocalShell.current
+    val inside = insideAnother()
     val nav = shell.nav
     WmScreen(
         "Settings",
@@ -181,6 +188,15 @@ private fun SettingsHome(onSearch: () -> Unit) {
             }
         }
         SettingsGroup("Your vault") {
+            // An account and a nested vault are named where they are listed.
+            if (!inside) item {
+                val state by Pass.state.collectAsStateWithLifecycle()
+                val open = state as? com.wasimaster.wmpass.core.LockState.Unlocked
+                var renaming by remember { mutableStateOf(false) }
+                val fixed = open?.readOnly == true
+                NavRow("Vault name", if (fixed) "This vault is read-only" else null, value = open?.name.orEmpty(), icon = PassIcons.Edit) { renaming = !fixed }
+                if (renaming) VaultNameSheet(open?.name.orEmpty()) { renaming = false }
+            }
             item {
                 NavRow("Folders", route = "settings/folders", accent = routeAccent("settings/folders"), icon = PassIcons.Folder) { nav.navigate("settings/folders") }
             }
@@ -228,6 +244,54 @@ private fun SettingsHome(onSearch: () -> Unit) {
             }
         }
     }
+}
+
+@Composable
+private fun VaultNameSheet(now: String, onDismiss: () -> Unit) {
+    val shell = LocalShell.current
+    val name = androidx.compose.foundation.text.input.rememberTextFieldState(now)
+    var saving by remember { mutableStateOf(false) }
+    var problem by remember { mutableStateOf<String?>(null) }
+    PassSheet(onDismiss, "Vault name") {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text(
+                "The name of the copy on this device. Your other devices keep the name they have.",
+                color = palette.textMid,
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.padding(horizontal = 6.dp),
+            )
+            com.wasimaster.wmpass.ui.vault.SheetField(name, "Its name")
+            problem?.let { Text(it, color = palette.danger, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(horizontal = 6.dp)) }
+            val typed = name.text.toString().trim()
+            PrimaryButton("Save", Modifier.fillMaxWidth(), enabled = !saving && typed.isNotEmpty() && typed != now) {
+                saving = true
+                shell.launch {
+                    try {
+                        Pass.rename(typed)
+                        onDismiss()
+                    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                        throw cancelled
+                    } catch (failure: Exception) {
+                        problem = failure.message ?: "The name could not be saved."
+                        shell.haptics.reject()
+                    } finally {
+                        saving = false
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Whether what is open is a nested vault, a shared one or an account rather than this phone's own
+ * vault. The master password, the ways in, duress and emergency access all belong to that one.
+ */
+@Composable
+internal fun insideAnother(): Boolean {
+    val child by Pass.child.collectAsStateWithLifecycle()
+    val account by Pass.account.collectAsStateWithLifecycle()
+    return child != null || account != null
 }
 
 /** A page of pages, so the root lists what a thing is about rather than every screen. */
@@ -344,6 +408,7 @@ private fun SecurityScreen() {
     val shell = LocalShell.current
     val prefs = shell.prefs
     val context = LocalContext.current
+    val inside = insideAnother()
     val revision by Pass.revision.collectAsStateWithLifecycle()
     var slots by remember { mutableStateOf<List<SlotView>>(emptyList()) }
     var sheet by rememberSaveable { mutableStateOf<String?>(null) }
@@ -375,13 +440,14 @@ private fun SecurityScreen() {
                 ChoiceSetting(
                     "Lock after leaving the app",
                     info = infoFor("lock_after"),
-                    options = listOf(0 to "At once", 60 to "1 min", 300 to "5 min", 1800 to "30 min", -1 to "Never"),
+                    options = listOf(0 to "At once", 60 to "1 min", 300 to "5 min", 900 to "15 min", 1800 to "30 min", 3600 to "1 h", -1 to "Never"),
                     selected = prefs.lockAfter,
                     icon = PassIcons.LockClock,
                     detail = choiceDetail("lock_after"),
                 ) { prefs.updateLockAfter(it) }
             }
-            item {
+            // Enrolling keeps the key of whatever is open, which here is not the vault the door opens.
+            if (!inside) item {
                 ToggleSetting(
                     "Unlock with fingerprint",
                     "Your phone's secure hardware holds the key. A new fingerprint added to the phone turns this off.",
@@ -434,7 +500,7 @@ private fun SecurityScreen() {
                 ChoiceSetting(
                     "Clear the clipboard after",
                     info = infoFor("clipboard_seconds"),
-                    options = listOf(15 to "15 s", 30 to "30 s", 60 to "1 min", 120 to "2 min", 300 to "5 min"),
+                    options = listOf(15 to "15 s", 30 to "30 s", 60 to "1 min", 120 to "2 min", 300 to "5 min", 0 to "Never"),
                     selected = prefs.clipboardSeconds,
                     icon = PassIcons.ContentPaste,
                     detail = choiceDetail("clipboard_seconds"),
@@ -444,39 +510,44 @@ private fun SecurityScreen() {
                 ToggleSetting("Lock when the screen goes off", null, prefs.lockScreenOff.value, info = infoFor("lock_screen_off"), icon = PassIcons.ScreenLockPortrait) { prefs.lockScreenOff.set(it) }
             }
         }
-        SettingsGroup("Master password", modifier = Modifier.helpAnchor("group:security.master")) {
-            item {
-                NavRow("Change it", "Old backups still open with the old password", icon = PassIcons.Password, info = Help.info("action.change_password")) { sheet = "change" }
-            }
-            item {
-                NavRow("Change it and rekey", "A new vault key too, so old copies of the file cannot follow new changes", icon = PassIcons.LockReset, info = Help.info("action.rekey")) { sheet = "rekey" }
-            }
-        }
-        SettingsGroup("Unlock methods", info = Help.info("group.security.methods"), modifier = Modifier.helpAnchor("group:security.methods")) {
-            slots.forEach { slot ->
+        if (!inside) {
+            SettingsGroup("Master password", modifier = Modifier.helpAnchor("group:security.master")) {
                 item {
-                    NavRow(slot.label.ifEmpty { "Password ${slot.index + 1}" }, icon = PassIcons.Key) { sheet = "slot:${slot.index}" }
+                    NavRow("Change it", "Old backups still open with the old password", icon = PassIcons.Password, info = Help.info("action.change_password")) { sheet = "change" }
+                }
+                item {
+                    NavRow("Change it and rekey", "A new vault key too, so old copies of the file cannot follow new changes", icon = PassIcons.LockReset, info = Help.info("action.rekey")) { sheet = "rekey" }
                 }
             }
-            item {
-                NavRow("Add a password", icon = PassIcons.Add, info = Help.info("action.add_password")) { sheet = "add" }
+            SettingsGroup("Unlock methods", info = Help.info("group.security.methods"), modifier = Modifier.helpAnchor("group:security.methods")) {
+                slots.forEach { slot ->
+                    item {
+                        NavRow(slot.label.ifEmpty { "Password ${slot.index + 1}" }, icon = PassIcons.Key) { sheet = "slot:${slot.index}" }
+                    }
+                }
+                item {
+                    NavRow("Add a password", icon = PassIcons.Add, info = Help.info("action.add_password")) { sheet = "add" }
+                }
+                item {
+                    NavRow("Add a key file", "Both the password and the file will be needed", icon = PassIcons.FileOpen, info = Help.info("action.add_key_file")) { keyFile.launch(arrayOf("*/*")) }
+                }
+                item {
+                    NavRow("Add a security key", "YubiKey or another FIDO2 key, by USB or NFC", icon = PassIcons.SecurityKey, info = Help.info("action.add_security_key")) { shell.nav.navigate("settings/hardware") }
+                }
             }
-            item {
-                NavRow("Add a key file", "Both the password and the file will be needed", icon = PassIcons.FileOpen, info = Help.info("action.add_key_file")) { keyFile.launch(arrayOf("*/*")) }
-            }
-            item {
-                NavRow("Add a security key", "YubiKey or another FIDO2 key, by USB or NFC", icon = PassIcons.SecurityKey, info = Help.info("action.add_security_key")) { shell.nav.navigate("settings/hardware") }
-            }
-        }
-        SettingsGroup("Duress", modifier = Modifier.helpAnchor("group:security.duress")) {
-            item {
-                NavRow("Wipe password", "Erases the vault on this device. Looks like a wrong password.", icon = PassIcons.Dangerous, info = Help.info("action.wipe_password")) { sheet = "duress:wipe" }
-            }
-            item {
-                NavRow("Lockout password", "Refuses every attempt for an hour.", icon = PassIcons.Lock, info = Help.info("action.lockout_password")) { sheet = "duress:lock" }
-            }
-            item {
-                NavRow("Decoy vault", "A separate vault with its own password.", icon = PassIcons.Layers, info = Help.info("action.decoy_vault")) { sheet = "decoy" }
+            SettingsGroup("Duress", modifier = Modifier.helpAnchor("group:security.duress")) {
+                item {
+                    NavRow("Wipe password", "Erases the vault on this device. Looks like a wrong password.", icon = PassIcons.Dangerous, info = Help.info("action.wipe_password")) { sheet = "duress:wipe" }
+                }
+                item {
+                    NavRow("Lockout password", "Refuses every attempt for an hour.", icon = PassIcons.Lock, info = Help.info("action.lockout_password")) { sheet = "duress:lock" }
+                }
+                item {
+                    NavRow("Decoy vault", "A separate vault with its own password.", icon = PassIcons.Layers, info = Help.info("action.decoy_vault")) { sheet = "decoy" }
+                }
+                item {
+                    NavRow("Lock and refuse passwords now", "Every password is refused for an hour.", icon = PassIcons.LockClock, info = Help.info("action.panic_now")) { sheet = "panic_now" }
+                }
             }
         }
         SettingsGroup("Autofill and panic", info = Help.info("group.security.autofill")) {
@@ -587,9 +658,11 @@ private fun SecurityScreen() {
                 }
             }
         }
-        SettingsGroup("Emergency access", modifier = Modifier.helpAnchor("group:security.emergency")) {
-            item {
-                NavRow("Emergency kit", "Split your key between trusted people", icon = PassIcons.FamilyRestroom, info = Help.info("action.emergency_kit")) { sheet = "kit" }
+        if (!inside) {
+            SettingsGroup("Emergency access", modifier = Modifier.helpAnchor("group:security.emergency")) {
+                item {
+                    NavRow("Emergency kit", "Split your key between trusted people", icon = PassIcons.FamilyRestroom, info = Help.info("action.emergency_kit")) { sheet = "kit" }
+                }
             }
         }
         if (!com.wasimaster.wmpass.BuildConfig.OFFLINE) {
@@ -620,6 +693,13 @@ private fun SecurityScreen() {
         current == "duress:lock" -> AddPasswordSheet("Lockout password", "Refuses every attempt for an hour.", "lock") { sheet = null; refresh++ }
         current == "decoy" -> DecoySheet { sheet = null }
         current == "kit" -> KitSheet { sheet = null }
+        current == "panic_now" -> ConfirmSheet(
+            "Lock and refuse passwords for an hour?",
+            "Nothing is lost. Every password is refused for an hour, the right one included.",
+            "Lock it",
+            danger = false,
+            onDismiss = { sheet = null },
+        ) { shell.launch { shell.orSay { Pass.panic() } } }
         current == "panic" || current == "panic:wipe" -> PanicAppsSheet(wiping = current == "panic:wipe" || prefs.panicAction == "wipe", onDismiss = { sheet = null }) { apps ->
             prefs.updatePanic(if (current == "panic:wipe") "wipe" else prefs.panicAction, apps)
             sheet = null
@@ -759,6 +839,8 @@ private fun DecoySheet(onDismiss: () -> Unit) {
     val shell = LocalShell.current
     val field = rememberTextFieldState()
     val name = rememberTextFieldState("Personal")
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
     PassSheet(onDismiss, "A decoy vault") {
         Text(
             "A second vault, opened by its own password. The door looks the same either way and nothing in the file says it exists. This resists a quick look under pressure. It does not stand up to forensics, or to someone who has an older copy of your files.",
@@ -769,14 +851,29 @@ private fun DecoySheet(onDismiss: () -> Unit) {
         SheetField(name, "Its name")
         Spacer(Modifier.height(10.dp))
         PasswordPill(field, "Its password")
+        error?.let {
+            Spacer(Modifier.height(8.dp))
+            Text(it, color = colors.danger, style = MaterialTheme.typography.bodyMedium)
+        }
         Spacer(Modifier.height(16.dp))
-        PrimaryButton("Make it", Modifier.fillMaxWidth(), enabled = field.text.isNotEmpty()) {
+        PrimaryButton(if (busy) "Making it…" else "Make it", Modifier.fillMaxWidth(), enabled = !busy && field.text.isNotEmpty()) {
+            busy = true
+            error = null
             shell.launch {
                 val secret = field.text.toString().toByteArray()
-                Pass.createHidden(name.text.toString().ifBlank { "Personal" }, secret)
-                secret.fill(0)
-                shell.haptics.confirm()
-                onDismiss()
+                try {
+                    Pass.createHidden(name.text.toString().ifBlank { "Personal" }, secret)
+                    shell.haptics.confirm()
+                    onDismiss()
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (failure: Exception) {
+                    error = failure.message ?: "The decoy vault could not be made."
+                    shell.haptics.reject()
+                } finally {
+                    secret.fill(0)
+                    busy = false
+                }
             }
         }
     }
@@ -904,11 +1001,17 @@ internal fun LookScreen() {
 
 // ---- lists ----
 
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
-private fun EntryLine(entry: Summary, onClick: () -> Unit) {
+private fun EntryLine(entry: Summary, selected: Boolean, onHold: () -> Unit, onClick: () -> Unit) {
     val colors = palette
     Row(
-        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 10.dp),
+        Modifier
+            .fillMaxWidth()
+            .then(if (selected) Modifier.background(colors.primary.copy(alpha = 0.16f)) else Modifier)
+            .semantics { this.selected = selected }
+            .combinedClickable(onClick = onClick, onLongClick = onHold, onLongClickLabel = "Select")
+            .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         SiteTile(entry.title, entry.site, entry.kind, size = 42.dp, label = entry.color, icon = entry.icon, app = entry.app)
@@ -917,8 +1020,77 @@ private fun EntryLine(entry: Summary, onClick: () -> Unit) {
             Text(entry.title, color = colors.text, style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold), maxLines = 1)
             if (entry.subtitle.isNotEmpty()) Text(entry.subtitle, color = colors.textMid, style = MaterialTheme.typography.bodyMedium, maxLines = 1)
         }
+        if (selected) Icon(PassIcons.Check, null, tint = colors.primary, modifier = Modifier.size(22.dp))
     }
 }
+
+/**
+ * The items picked on a page with a list of its own, by holding one and then tapping others. Only
+ * those still in [items] count, so one restored or deleted meanwhile is not acted on again.
+ */
+@Stable
+private class Picking(private val shell: Shell, private val ids: MutableList<String>, items: List<Summary>) {
+    val chosen: List<String> = items.map { it.id }.filter { it in ids }
+
+    fun toggle(id: String) {
+        shell.haptics.tick()
+        if (!ids.remove(id)) ids.add(id)
+    }
+
+    fun clear() = ids.clear()
+
+    /** A tap: picks too while anything is picked, and opens the item otherwise. */
+    fun tapped(id: String) = if (chosen.isEmpty()) shell.open(id) else toggle(id)
+
+    /** One `entries.bulk` call on everything picked. */
+    fun bulk(op: String, args: kotlinx.serialization.json.JsonObjectBuilder.() -> Unit = {}) {
+        val acted = chosen
+        clear()
+        shell.launch {
+            Pass.change("entries.bulk") {
+                put("ids", kotlinx.serialization.json.buildJsonArray { acted.forEach { add(kotlinx.serialization.json.JsonPrimitive(it)) } })
+                put("op", op)
+                args()
+            }
+        }
+    }
+}
+
+@Composable
+private fun rememberPicking(items: List<Summary>): Picking {
+    val shell = LocalShell.current
+    val ids = remember { androidx.compose.runtime.mutableStateListOf<String>() }
+    val picking = Picking(shell, ids, items)
+    androidx.activity.compose.BackHandler(picking.chosen.isNotEmpty()) { picking.clear() }
+    return picking
+}
+
+/** How many are picked and what can be done to them, held under the title while the list scrolls. */
+@Composable
+private fun PickedBar(picking: Picking, actions: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit) {
+    if (picking.chosen.isEmpty()) return
+    val colors = palette
+    Row(
+        Modifier.fillMaxWidth().background(colors.surface2).padding(horizontal = 8.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        RowIconButton(PassIcons.Close, "Stop selecting") { picking.clear() }
+        Text("${picking.chosen.size} selected", color = colors.text, style = MaterialTheme.typography.titleSmall, maxLines = 1, modifier = Modifier.weight(1f))
+        actions()
+    }
+}
+
+/** How long deleted items are kept, in words. 0 is until the trash is emptied by hand. */
+internal fun trashDaysText(days: Int): String = when (days) {
+    0 -> "Until I empty it"
+    1 -> "1 day"
+    else -> "$days days"
+}
+
+/** The [offered] amounts and the one in use, smallest first, with 0 last since here it means no limit. */
+internal fun withNoLimit(offered: List<Int>, current: Int): List<Int> =
+    (offered + current + 0).distinct().sortedBy { if (it == 0) Int.MAX_VALUE else it }
 
 @Composable
 private fun TrashScreen() {
@@ -932,13 +1104,25 @@ private fun TrashScreen() {
         items = runCatching { Pass.trashed() }.getOrDefault(emptyList())
         days = runCatching { Pass.info().trashDays }.getOrDefault(30)
     }
-    WmScreen("Trash", route = "settings/trash", onBack = back()) {
+    val picking = rememberPicking(items)
+    var purging by remember { mutableStateOf(false) }
+    WmScreen(
+        "Trash",
+        route = "settings/trash",
+        onBack = back(),
+        pinned = {
+            PickedBar(picking) {
+                QuietButton("Restore", height = 40.dp, tint = colors.primary, icon = PassIcons.RestoreFromTrash) { picking.bulk("restore") }
+                QuietButton("Delete", height = 40.dp, tint = colors.danger, icon = PassIcons.Delete) { purging = true }
+            }
+        },
+    ) {
         SettingsGroup {
             item {
                 ChoiceSetting(
                     "Keep deleted items for",
                     info = Help.info("action.trash_keep"),
-                    options = (listOf(7, 30, 90, 365) + days).distinct().sorted().map { it to "$it days" },
+                    options = withNoLimit(listOf(7, 30, 90, 365), days).map { it to trashDaysText(it) },
                     selected = days,
                     icon = PassIcons.Timer,
                 ) { value ->
@@ -953,13 +1137,22 @@ private fun TrashScreen() {
             SettingsGroup {
                 items.forEach { entry ->
                     item {
-                        EntryLine(entry) { shell.open(entry.id) }
+                        EntryLine(entry, entry.id in picking.chosen, onHold = { picking.toggle(entry.id) }) { picking.tapped(entry.id) }
                     }
                 }
             }
             Spacer(Modifier.height(16.dp))
             QuietButton("Empty the trash", Modifier.fillMaxWidth().padding(horizontal = 16.dp), PassIcons.Delete, colors.danger) { confirm = true }
         }
+    }
+    if (purging) {
+        val count = picking.chosen.size
+        ConfirmSheet(
+            if (count == 1) "Delete 1 item for good?" else "Delete $count items for good?",
+            "Their passwords, history and attachments go with them. A backup made before now would still hold them.",
+            "Delete for good",
+            onDismiss = { purging = false },
+        ) { picking.bulk("purge") }
     }
     if (confirm) {
         ConfirmSheet("Empty the trash?", "These ${items.size} items and their attachments will be deleted for good.", "Delete them for good", onDismiss = { confirm = false }) {
@@ -994,7 +1187,18 @@ private fun ShelfScreen() {
         shell.nav.popBackStack()
     }
     androidx.activity.compose.BackHandler { leave() }
-    WmScreen("Hidden shelf", route = "settings/shelf", onBack = { leave() }) {
+    // After the page's own, so going back first lets go of what is picked.
+    val picking = rememberPicking(if (open) items else emptyList())
+    WmScreen(
+        "Hidden shelf",
+        route = "settings/shelf",
+        onBack = { leave() },
+        pinned = {
+            PickedBar(picking) {
+                QuietButton("Take off the shelf", height = 40.dp, tint = colors.primary, icon = PassIcons.Visibility) { picking.bulk("hide") { put("flag", false) } }
+            }
+        },
+    ) {
         com.wasimaster.wmpass.ui.help.Hint(shell.prefs, "shelf", "screen.shelf", Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
         if (!open) {
             Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
@@ -1046,7 +1250,7 @@ private fun ShelfScreen() {
                 SettingsGroup {
                     items.forEach { entry ->
                         item {
-                            EntryLine(entry) { shell.open(entry.id) }
+                            EntryLine(entry, entry.id in picking.chosen, onHold = { picking.toggle(entry.id) }) { picking.tapped(entry.id) }
                         }
                     }
                 }
@@ -1069,6 +1273,7 @@ private fun FoldersScreen() {
     val folders by Pass.folders.collectAsStateWithLifecycle()
     val entries by Pass.entries.collectAsStateWithLifecycle()
     var editing by remember { mutableStateOf<String?>(null) }
+    var removing by remember { mutableStateOf(false) }
     var adding by remember { mutableStateOf(false) }
     WmScreen("Folders", route = "settings/folders", onBack = back()) {
         SettingsGroup {
@@ -1104,14 +1309,15 @@ private fun FoldersScreen() {
                 }
             }
             Spacer(Modifier.height(10.dp))
-            QuietButton("Remove the folder", Modifier.fillMaxWidth(), PassIcons.Delete, colors.danger) {
-                shell.launch {
-                    Pass.change("folder.remove") { put("id", folder.id) }
-                    editing = null
-                }
-            }
+            QuietButton("Remove the folder", Modifier.fillMaxWidth(), PassIcons.Delete, colors.danger) { removing = true }
             Spacer(Modifier.height(6.dp))
             Text("What is in it stays in the vault, in no folder.", color = colors.textMid, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(start = 6.dp))
+        }
+    }
+    if (folder != null && removing) {
+        ConfirmSheet("Remove the folder?", "What is in it stays in the vault, in no folder.", "Remove", onDismiss = { removing = false }) {
+            editing = null
+            shell.launch { Pass.change("folder.remove") { put("id", folder.id) } }
         }
     }
 }
@@ -1491,28 +1697,51 @@ private fun ExportScreen() {
     var format by remember { mutableStateOf<String?>(null) }
     var pendingName by remember { mutableStateOf("wm-pass") }
     val password = rememberTextFieldState()
+    val again = rememberTextFieldState()
+    fun forgetPassword() {
+        password.clearText()
+        again.clearText()
+    }
     var askingPassword by remember { mutableStateOf(false) }
     var warned by remember { mutableStateOf<String?>(null) }
+    // Said on this page: the vault's own notice bar is not on it.
+    var problem by remember { mutableStateOf<String?>(null) }
+    fun writing(work: suspend () -> Unit) {
+        problem = null
+        shell.launch {
+            try {
+                work()
+                shell.haptics.confirm()
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                problem = failure.message ?: "The file could not be written."
+                shell.haptics.reject()
+            }
+        }
+    }
     val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
         val chosen = format
+        val secret = if (uri != null && chosen == "kdbx") password.text.toString().toByteArray() else null
+        forgetPassword()
         if (uri != null && chosen != null) {
-            shell.launch {
-                val secret = if (chosen == "kdbx") password.text.toString().toByteArray() else null
-                val reply = Pass.plainCall("export.file", secret = secret) { put("format", chosen) }
-                context.contentResolver.openOutputStream(uri)?.use { out ->
-                    if (reply.blobs.isNotEmpty()) out.write(reply.blobs[0]) else reply.secret?.consume { out.write(it) }
+            writing {
+                try {
+                    val reply = Pass.plainCall("export.file", secret = secret) { put("format", chosen) }
+                    val out = context.contentResolver.openOutputStream(uri) ?: error("The file could not be written.")
+                    out.use { if (reply.blobs.isNotEmpty()) it.write(reply.blobs[0]) else reply.secret?.consume { bytes -> it.write(bytes) } }
+                } finally {
+                    secret?.fill(0)
                 }
-                secret?.fill(0)
-                shell.haptics.confirm()
             }
         }
     }
     val sealed = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
         if (uri != null) {
-            shell.launch {
+            writing {
                 val file = Pass.sealedFile()
-                context.contentResolver.openOutputStream(uri)?.use { it.write(file) }
-                shell.haptics.confirm()
+                val out = context.contentResolver.openOutputStream(uri) ?: error("The file could not be written.")
+                out.use { it.write(file) }
             }
         }
     }
@@ -1546,6 +1775,7 @@ private fun ExportScreen() {
                 }
             }
         }
+        problem?.let { Text(it, color = palette.danger, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(horizontal = 22.dp, vertical = 10.dp)) }
     }
     warned?.let { label ->
         ConfirmSheet(
@@ -1561,7 +1791,7 @@ private fun ExportScreen() {
                 // Android's print screen saves the PDF, or sends it to a printer, wherever the person picks.
                 val activity = context as? android.app.Activity
                 if (activity != null) {
-                    shell.launch {
+                    writing {
                         val reply = Pass.plainCall("export.file") { put("format", "html") }
                         val page = if (reply.blobs.isNotEmpty()) reply.blobs[0].decodeToString() else reply.secret?.consume { it.decodeToString() }.orEmpty()
                         com.wasimaster.wmpass.system.PrintPage.print(activity, page, "WM Pass")
@@ -1571,13 +1801,34 @@ private fun ExportScreen() {
         }
     }
     if (askingPassword) {
-        PassSheet({ askingPassword = false }, "Password for the new file") {
-            PasswordPill(password, "Password")
-            Spacer(Modifier.height(14.dp))
-            PrimaryButton("Export", Modifier.fillMaxWidth(), enabled = password.text.isNotEmpty()) {
+        // What the master password asks for too. A slip in either leaves a file nobody can open.
+        val short = password.text.length < 8
+        val same = password.text.contentEquals(again.text)
+        val export = {
+            askingPassword = false
+            save.launch("wm-pass.kdbx")
+        }
+        PassSheet(
+            {
                 askingPassword = false
-                save.launch("wm-pass.kdbx")
+                forgetPassword()
+            },
+            "Password for the new file",
+        ) {
+            PasswordPill(password, "Password", imeAction = androidx.compose.ui.text.input.ImeAction.Next)
+            Spacer(Modifier.height(10.dp))
+            PasswordPill(again, "Confirm password", error = again.text.isNotEmpty() && !same, onSubmit = { if (!short && same) export() })
+            val hint = when {
+                password.text.isNotEmpty() && short -> "Use at least 8 characters."
+                again.text.isNotEmpty() && !same -> "Passwords do not match."
+                else -> null
             }
+            hint?.let {
+                Spacer(Modifier.height(8.dp))
+                Text(it, color = if (short) palette.textMid else palette.danger, style = MaterialTheme.typography.bodyMedium)
+            }
+            Spacer(Modifier.height(14.dp))
+            PrimaryButton("Export", Modifier.fillMaxWidth(), enabled = !short && same) { export() }
         }
     }
 }
@@ -1635,10 +1886,16 @@ private fun Side(view: com.wasimaster.wmpass.core.StrengthView, winner: Boolean)
 @Composable
 private fun AboutScreen() {
     val colors = palette
+    val shell = LocalShell.current
     WmScreen("About", route = "settings/about", onBack = back()) {
         Column(Modifier.padding(horizontal = 20.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text("WM Pass ${com.wasimaster.wmpass.BuildConfig.VERSION_NAME}", color = colors.text, style = MaterialTheme.typography.titleLarge)
             Text("Part of the WM Suite. Free and open source under the MIT license. It sends nothing anywhere unless you turn on a feature that has to.", color = colors.textMid, style = MaterialTheme.typography.bodyLarge)
+        }
+        SettingsGroup {
+            item {
+                NavRow("Source code", "github.com/wasi-master/wm-pass", icon = PassIcons.Language) { shell.openUrl("https://github.com/wasi-master/wm-pass") }
+            }
         }
     }
 }

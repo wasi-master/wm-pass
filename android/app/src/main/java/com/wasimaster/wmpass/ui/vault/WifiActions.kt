@@ -25,33 +25,15 @@ import androidx.compose.ui.unit.dp
 import com.wasimaster.wmpass.core.Detail
 import com.wasimaster.wmpass.core.Pass
 import com.wasimaster.wmpass.ui.parts.QrCode
+import com.wasimaster.wmpass.ui.parts.QrModules
+import com.wasimaster.wmpass.ui.parts.qrModules
 import com.wasimaster.wmpass.ui.theme.palette
+import kotlinx.serialization.json.put
 
 /** What a Wi-Fi item's page can do with its network, beside copying the password. */
 internal class WifiActions(val canShow: Boolean, val canAdd: Boolean, val show: () -> Unit, val add: () -> Unit)
 
 private class WifiNetwork(val ssid: String, val security: String, val password: String, val hidden: Boolean)
-
-/**
- * The code Android's own Wi-Fi settings show to share a network, which a camera app reads to join
- * it. Enterprise networks have no such code.
- */
-private fun wifiCode(network: WifiNetwork): String? {
-    val type = when (network.security) {
-        "wpa" -> "WPA"
-        "sae" -> "SAE"
-        "wep" -> "WEP"
-        "open" -> "nopass"
-        else -> return null
-    }
-    fun escaped(value: String) = value.replace(Regex("""([\\;,:"])"""), """\\$1""")
-    return buildString {
-        append("WIFI:T:").append(type).append(";S:").append(escaped(network.ssid)).append(';')
-        if (type != "nopass") append("P:").append(escaped(network.password)).append(';')
-        if (network.hidden) append("H:true;")
-        append(';')
-    }
-}
 
 /**
  * Android's own "Save this network?" page, from Android 11. Android asks the person, saves the
@@ -84,7 +66,7 @@ internal fun rememberWifiActions(entry: Detail): WifiActions? {
     if (ssid.isEmpty()) return null
     val security = securityOf(entry)
     val hidden = entry.fields.firstOrNull { it.key == "hidden_ssid" }?.flag == true
-    var code by remember(entry.id) { mutableStateOf<String?>(null) }
+    var code by remember(entry.id) { mutableStateOf<QrModules?>(null) }
     val saving = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         if (result.resultCode != Activity.RESULT_OK) return@rememberLauncherForActivityResult
         val outcome = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -106,9 +88,10 @@ internal fun rememberWifiActions(entry: Detail): WifiActions? {
     }
     code?.let { shown -> WifiCodeSheet(shown, ssid) { code = null } }
     return WifiActions(
+        // Enterprise networks have no such code.
         canShow = security != "eap",
         canAdd = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && security in setOf("wpa", "sae", "open"),
-        show = { shell.launch { code = wifiCode(network()) } },
+        show = { shell.launch { code = shell.orSay { Pass.plainCall("wifi.qr") { put("id", entry.id) } }?.let { qrModules(it.obj) } } },
         add = {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 shell.launch {
@@ -125,7 +108,7 @@ internal fun rememberWifiActions(entry: Detail): WifiActions? {
 }
 
 @Composable
-private fun WifiCodeSheet(code: String, ssid: String, onDismiss: () -> Unit) {
+private fun WifiCodeSheet(code: QrModules, ssid: String, onDismiss: () -> Unit) {
     val colors = palette
     PassSheet(onDismiss, ssid) {
         QrCode(code, Modifier.padding(horizontal = 30.dp))

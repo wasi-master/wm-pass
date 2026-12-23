@@ -112,6 +112,7 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.add
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
@@ -156,9 +157,20 @@ private class EditCustom(val existing: CustomFieldView?, hidden: Boolean) {
 }
 
 @Stable
-private class EditQuestion(val index: Int?, question: String) {
-    val question = TextFieldState(question)
+private class EditQuestion(val index: Int?, val original: String) {
+    val question = TextFieldState(original)
     val answer = TextFieldState("")
+    var remove by mutableStateOf(false)
+
+    val reworded: Boolean get() = question.text.toString().trim() != original.trim()
+
+    /** Whether the vault would hold something else after a save. */
+    val changed: Boolean
+        get() = when {
+            remove -> index != null
+            index == null -> question.text.isNotBlank() || answer.text.isNotEmpty()
+            else -> answer.text.isNotEmpty() || reworded
+        }
 }
 
 /** A file chosen before saving. It is read and sealed into the vault only when the item is saved. */
@@ -187,38 +199,24 @@ private fun applyCard(read: com.wasimaster.wmpass.core.CardReader.Read, fields: 
  * Reads a `WIFI:` code, the kind Android's own Wi-Fi settings show to share a network, into the
  * form. Returns false when the text is not one.
  */
-private fun applyWifi(text: String, fields: List<EditField>, title: TextFieldState): Boolean {
-    if (!text.startsWith("WIFI:", ignoreCase = true)) return false
-    val parts = HashMap<String, String>()
-    var key = StringBuilder()
-    var value = StringBuilder()
-    var inValue = false
-    var escaped = false
-    for (c in text.substring(5)) {
-        when {
-            escaped -> {
-                (if (inValue) value else key).append(c)
-                escaped = false
-            }
-            c == '\\' -> escaped = true
-            c == ':' && !inValue -> inValue = true
-            c == ';' -> {
-                if (key.isNotEmpty()) parts[key.toString().uppercase()] = value.toString()
-                key = StringBuilder()
-                value = StringBuilder()
-                inValue = false
-            }
-            else -> (if (inValue) value else key).append(c)
-        }
+private suspend fun applyWifi(text: String, fields: List<EditField>, title: TextFieldState): Boolean {
+    val bytes = text.toByteArray()
+    val read = try {
+        Pass.plainCall("wifi.parse", secret = bytes)
+    } catch (_: NativeFailure) {
+        return false
+    } finally {
+        bytes.fill(0)
     }
-    val security = when (parts["T"]?.uppercase()) {
-        "WPA", "WPA2" -> "wpa"
-        "SAE", "WPA3" -> "sae"
-        "WEP" -> "wep"
-        "WPA2-EAP", "EAP" -> "eap"
-        else -> if (parts["P"].isNullOrEmpty()) "open" else "wpa"
-    }
-    fillWifi(fields, title, parts["S"].orEmpty(), security, parts["P"].orEmpty(), parts["H"].equals("true", ignoreCase = true))
+    val network = read.obj
+    fillWifi(
+        fields,
+        title,
+        network["ssid"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+        network["security"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+        read.secret?.consumeText().orEmpty(),
+        network["hidden"]?.jsonPrimitive?.booleanOrNull == true,
+    )
     return true
 }
 
@@ -260,6 +258,8 @@ fun EditorScreen(entryId: String?, newKind: String?, presetTitle: String = "") {
     var notesOriginal by remember { mutableStateOf("") }
     val otpSeed = remember { TextFieldState() }
     var otpOpen by remember { mutableStateOf(newKind == "otp") }
+    /** Why the last QR code scanned for the setup key was not used. */
+    var otpNote by remember { mutableStateOf<String?>(null) }
     var color by remember { mutableStateOf<String?>(null) }
     var icon by remember { mutableStateOf<String?>(null) }
     var folder by remember { mutableStateOf<String?>(null) }
@@ -306,11 +306,8 @@ fun EditorScreen(entryId: String?, newKind: String?, presetTitle: String = "") {
     var createdId by remember { mutableStateOf<String?>(null) }
     /** Custom fields, questions and files a failed save already wrote, so saving again does not add them twice. */
     val written = remember { mutableSetOf<Any>() }
-    /**
-     * Whether a failed save already removed a custom field. Until then a field that was there
-     * before is written by its index, which is safe to write again with what it says now.
-     */
-    var removedAny by remember { mutableStateOf(false) }
+    /** Custom fields and questions a failed save already removed. */
+    val gone = remember { mutableSetOf<Any>() }
     var sheet by remember { mutableStateOf<String?>(null) }
     var generating by remember { mutableStateOf<EditField?>(null) }
     var aliasFor by remember { mutableStateOf<EditField?>(null) }
@@ -324,11 +321,22 @@ fun EditorScreen(entryId: String?, newKind: String?, presetTitle: String = "") {
     }
     fun wifiFromCode() {
         shell.scanTarget = { text ->
-            if (!applyWifi(text, fields, title)) shell.notice("That code is not a Wi-Fi network")
+            scope.launch { if (!applyWifi(text, fields, title)) shell.notice("That code is not a Wi-Fi network") }
         }
     }
     fun wifiFromPhone() {
         sheet = "savedwifi"
+    }
+    /** A scanned setup code goes into the box; anything else leaves what is there alone and says why. */
+    fun otpScanned(text: String) {
+        otpNote = when {
+            text.startsWith("otpauth://", ignoreCase = true) -> {
+                otpSeed.setTextAndPlaceCursorAtEnd(text)
+                null
+            }
+            text.startsWith("otpauth-migration://", ignoreCase = true) -> "That is an export of several codes. Bring them in with Settings, Import."
+            else -> "That QR code holds no one-time code setup."
+        }
     }
     val keyboardToken = rememberKeyboardActions { action ->
         when {
@@ -488,7 +496,7 @@ fun EditorScreen(entryId: String?, newKind: String?, presetTitle: String = "") {
         otpSeed.text.isNotEmpty() ||
         (notesLoaded && notes.text.toString() != notesOriginal) ||
         customs.any { it.existing == null || it.remove || it.valueChanged || it.metaChanged } ||
-        questions.any { it.answer.text.isNotEmpty() } ||
+        questions.any { it.changed } ||
         color != detail?.color || icon != detail?.icon || folder != detail?.folder || favourite != (detail?.favourite ?: false) || tags != detail?.tags.orEmpty() ||
         apps.toList() != detail?.sites.orEmpty().filter(::isApp) || files.isNotEmpty() || links.toList() != detail?.links.orEmpty() ||
         remindDays != detail?.reminders?.changeEveryDays || (detail != null && kind != detail?.kind)
@@ -498,8 +506,31 @@ fun EditorScreen(entryId: String?, newKind: String?, presetTitle: String = "") {
     }
     BackHandler(dirty && !saving) { askDiscard = true }
 
+    /** Where a saved custom field or question is now, once a failed save has removed some before it. */
+    fun place(custom: EditCustom): Int? =
+        custom.existing?.let { at -> at.index - customs.count { it in gone && it.existing!!.index < at.index } }
+    fun place(question: EditQuestion): Int? =
+        question.index?.let { at -> at - questions.count { it in gone && it.index!! < at } }
+
+    /** A question a save would leave out without saying so, and what it still needs. */
+    fun unfinished(): Pair<EditQuestion, String>? = questions.firstNotNullOfOrNull { q ->
+        val asked = q.question.text.isNotBlank()
+        when {
+            q.remove -> null
+            !asked && (if (q.index == null) q.answer.text.isNotEmpty() else q.changed) -> q to "Type the question, or remove it."
+            q.index == null && asked && q.answer.text.isEmpty() -> q to "Type the answer, or remove the question."
+            else -> null
+        }
+    }
+
     fun save() {
         if (saving) return
+        unfinished()?.let { (question, needs) ->
+            shell.haptics.reject()
+            error = needs
+            errorAt = question
+            return
+        }
         saving = true
         error = null
         errorAt = null
@@ -576,16 +607,17 @@ fun EditorScreen(entryId: String?, newKind: String?, presetTitle: String = "") {
                     bytes.fill(0)
                 }
                 // Changed before any is removed, while every index still points where it did.
-                customs.filter { !it.remove && it.name.text.isNotBlank() && !(it in written && (it.existing == null || removedAny)) }.forEach { custom ->
+                customs.filter { !it.remove && it.name.text.isNotBlank() && !(it in written && it.existing == null) }.forEach { custom ->
                     step = custom
                     val existing = custom.existing
+                    val index = place(custom)
                     when {
                         existing == null && custom.value.text.isEmpty() -> Unit
                         existing == null || custom.valueChanged -> {
                             val bytes = custom.value.text.toString().toByteArray()
                             Pass.change("entry.custom_set", secret = bytes) {
                                 put("id", id)
-                                existing?.let { put("index", it.index) }
+                                index?.let { put("index", it) }
                                 put("name", custom.name.text.toString().trim())
                                 put("kind", custom.kind)
                             }
@@ -596,7 +628,7 @@ fun EditorScreen(entryId: String?, newKind: String?, presetTitle: String = "") {
                         custom.metaChanged -> {
                             Pass.change("entry.custom_meta") {
                                 put("id", id)
-                                put("index", existing.index)
+                                put("index", index)
                                 put("name", custom.name.text.toString().trim())
                                 put("kind", custom.kind)
                             }
@@ -605,25 +637,43 @@ fun EditorScreen(entryId: String?, newKind: String?, presetTitle: String = "") {
                     }
                 }
                 // Removed from the end first, so earlier indexes stay right.
-                customs.filter { it.remove && it.existing != null && it !in written }.sortedByDescending { it.existing!!.index }.forEach { custom ->
+                customs.filter { it.remove && it.existing != null && it !in gone }.sortedByDescending { it.existing!!.index }.forEach { custom ->
                     step = null
                     Pass.change("entry.custom_remove") {
                         put("id", id)
-                        put("index", custom.existing!!.index)
+                        put("index", place(custom))
                     }
-                    written.add(custom)
-                    removedAny = true
+                    gone.add(custom)
                 }
-                questions.filter { it.answer.text.isNotEmpty() && it.question.text.isNotBlank() && it !in written }.forEach { q ->
+                questions.filter { !it.remove && it.changed && !(it in written && it.index == null) }.forEach { q ->
                     step = q
-                    val bytes = q.answer.text.toString().toByteArray()
-                    Pass.change("entry.question_set", secret = bytes) {
-                        put("id", id)
-                        q.index?.let { put("index", it) }
-                        put("question", q.question.text.toString().trim())
+                    val index = place(q)
+                    val asked = q.question.text.toString().trim()
+                    if (q.answer.text.isEmpty()) {
+                        // Only the wording: the answer stays in the vault untouched.
+                        Pass.change("entry.question_meta") {
+                            put("id", id)
+                            put("index", index)
+                            put("question", asked)
+                        }
+                    } else {
+                        val bytes = q.answer.text.toString().toByteArray()
+                        Pass.change("entry.question_set", secret = bytes) {
+                            put("id", id)
+                            index?.let { put("index", it) }
+                            put("question", asked)
+                        }
+                        bytes.fill(0)
                     }
-                    bytes.fill(0)
-                    if (q.index == null) written.add(q)
+                    written.add(q)
+                }
+                questions.filter { it.remove && it.index != null && it !in gone }.sortedByDescending { it.index!! }.forEach { q ->
+                    step = null
+                    Pass.change("entry.question_remove") {
+                        put("id", id)
+                        put("index", place(q))
+                    }
+                    gone.add(q)
                 }
                 step = null
                 Pass.change("entry.common") {
@@ -800,7 +850,7 @@ fun EditorScreen(entryId: String?, newKind: String?, presetTitle: String = "") {
                     }
                     if (colors.flat) Spacer(Modifier.height(8.dp))
                     if (detailRows.isNotEmpty()) {
-                        EditorFold("details", "Other details", detailRows.joinToString(", ") { it.spec.label }, false, opensFor = detailRows.any { it === errorAt }) {
+                        EditorFold("details", "More details", detailRows.joinToString(", ") { it.spec.label }, false, opensFor = detailRows.any { it === errorAt }) {
                             detailRows.forEachIndexed { index, field ->
                                 if (index > 0) Hairline()
                                 fieldEditor(field)
@@ -904,6 +954,7 @@ fun EditorScreen(entryId: String?, newKind: String?, presetTitle: String = "") {
                     }
                     val otpShown = kind == "otp" || otpOpen || detail?.otp != null || "otp" in added || "otp" in opened
                     if (kind == "login" || kind == "otp") Appear(otpShown) {
+                        LaunchedEffect(otpSeed.text) { otpNote = null }
                         EditorFold("otp", "One-time code", if (detail?.otp != null) "Saved" else null, kind == "otp" || otpOpen || "otp" in added, opensFor = errorAt == "otp") {
                             Box {
                                 if (colors.flat) {
@@ -917,7 +968,7 @@ fun EditorScreen(entryId: String?, newKind: String?, presetTitle: String = "") {
                                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
                                         trailingIcon = {
                                             RowIconButton(PassIcons.QrCodeScanner, "Scan a QR code", tint = colors.primary) {
-                                                shell.scanTarget = { uri -> otpSeed.setTextAndPlaceCursorAtEnd(uri) }
+                                                shell.scanTarget = ::otpScanned
                                             }
                                         },
                                     )
@@ -944,12 +995,12 @@ fun EditorScreen(entryId: String?, newKind: String?, presetTitle: String = "") {
                                         }
                                         Spacer(Modifier.width(8.dp))
                                         RowIconButton(PassIcons.QrCodeScanner, "Scan a QR code", tint = colors.primary) {
-                                            shell.scanTarget = { uri -> otpSeed.setTextAndPlaceCursorAtEnd(uri) }
+                                            shell.scanTarget = ::otpScanned
                                         }
                                     }
                                 }
                             }
-                            FieldError(error.takeIf { errorAt == "otp" })
+                            FieldError(error.takeIf { errorAt == "otp" } ?: otpNote)
                         }
                     }
                     val notesShown = detail?.hasNotes == true || notes.text.isNotEmpty() || "notes" in added || "notes" in opened
@@ -993,7 +1044,7 @@ fun EditorScreen(entryId: String?, newKind: String?, presetTitle: String = "") {
                     }
                     val customCount = customs.count { !it.remove }
                     Appear(customCount > 0 || "custom" in added || "custom" in opened) {
-                        EditorFold("custom", "Custom fields", if (customCount == 0) null else "$customCount", "custom" in added, opensFor = customs.any { it === errorAt }) {
+                        EditorFold("custom", "More fields", if (customCount == 0) null else "$customCount", "custom" in added, opensFor = customs.any { it === errorAt }) {
                             val first = customs.indexOfFirst { !it.remove }
                             customs.forEachIndexed { index, custom ->
                                 // New ones grow in and removed ones fold away, rather than jumping.
@@ -1017,18 +1068,33 @@ fun EditorScreen(entryId: String?, newKind: String?, presetTitle: String = "") {
                             AddLine("Add a secret field", PassIcons.Password) { customs.add(EditCustom(null, true)) }
                         }
                     }
-                    if (kind == "login") Appear(questions.isNotEmpty() || "questions" in added || "questions" in opened) {
-                        EditorFold("questions", "Security questions", if (questions.isEmpty()) null else "${questions.size}", "questions" in added, opensFor = questions.any { it === errorAt }) {
+                    val questionCount = questions.count { !it.remove }
+                    if (kind == "login") Appear(questionCount > 0 || "questions" in added || "questions" in opened) {
+                        EditorFold("questions", "Security questions", if (questionCount == 0) null else "$questionCount", "questions" in added, opensFor = questions.any { it === errorAt }) {
+                            val first = questions.indexOfFirst { !it.remove }
                             questions.forEachIndexed { index, q ->
-                                if (index > 0) Hairline()
-                                Column(Modifier.padding(horizontal = 18.dp, vertical = 12.dp)) {
-                                    PlainField(q.question, "Question")
-                                    Spacer(Modifier.height(8.dp))
-                                    PlainField(q.answer, if (q.index != null) "Saved. Type to replace the answer" else "Answer", mono = true)
+                                val shown = remember(q) { androidx.compose.animation.core.MutableTransitionState(q.index != null) }
+                                shown.targetState = !q.remove
+                                AnimatedVisibility(
+                                    shown,
+                                    enter = androidx.compose.animation.expandVertically(Springs.glide()) + androidx.compose.animation.fadeIn(),
+                                    exit = androidx.compose.animation.shrinkVertically(Springs.glide()) + androidx.compose.animation.fadeOut(),
+                                ) {
+                                    Column {
+                                        if (index > first) Hairline()
+                                        Row(Modifier.padding(start = 18.dp, end = 10.dp, top = 12.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                                            Column(Modifier.weight(1f)) {
+                                                PlainField(q.question, "Question")
+                                                Spacer(Modifier.height(8.dp))
+                                                PlainField(q.answer, if (q.index != null) "Saved. Type to replace the answer" else "Answer", mono = true)
+                                            }
+                                            RowIconButton(PassIcons.Close, "Remove question") { q.remove = true }
+                                        }
+                                        FieldError(error.takeIf { errorAt === q })
+                                    }
                                 }
-                                FieldError(error.takeIf { errorAt === q })
                             }
-                            if (questions.isNotEmpty()) Hairline()
+                            if (questionCount > 0) Hairline()
                             AddLine("Add a question") { questions.add(EditQuestion(null, "")) }
                         }
                     }
@@ -1196,14 +1262,7 @@ fun EditorScreen(entryId: String?, newKind: String?, presetTitle: String = "") {
             }
         }
         "app" -> AppPickerSheet({ sheet = null }) { pkg, label -> addApp(pkg, label) }
-        "link" -> PassSheet({ sheet = null }, "Link to") {
-            val everything by Pass.entries.collectAsStateWithLifecycle()
-            everything.filter { it.id != entryId }.take(80).forEach { other ->
-                SheetRow(com.wasimaster.wmpass.ui.parts.kindIcon(other.kind), other.title, other.subtitle.ifEmpty { null }, selected = other.id in links) {
-                    if (!links.remove(other.id)) links.add(other.id)
-                }
-            }
-        }
+        "link" -> LinkSheet(entryId, links, { sheet = null }) { id, on -> if (on) links.add(id) else links.remove(id) }
         "savedwifi" -> SavedWifiSheet({ sheet = null }, onPick = { network ->
             fillWifi(fields, title, network.ssid, network.security, network.password, network.hidden)
         })
@@ -1223,6 +1282,7 @@ fun EditorScreen(entryId: String?, newKind: String?, presetTitle: String = "") {
     }
     generating?.let { field ->
         GeneratorSheet(
+            site = sites.map { it.first.text.toString() }.firstOrNull { it.isNotBlank() }.takeIf { kind == "login" },
             onDismiss = { generating = null },
         ) { value ->
             field.loaded = true
@@ -1346,7 +1406,10 @@ private fun Appear(visible: Boolean, content: @Composable () -> Unit) {
 private fun AppRow(pkg: String, onRemove: () -> Unit) {
     val colors = palette
     val context = androidx.compose.ui.platform.LocalContext.current
-    val label = remember(pkg) { com.wasimaster.wmpass.system.Trust.labelOf(context, pkg) }
+    val here = remember(pkg) { com.wasimaster.wmpass.system.Trust.labelOf(context, pkg) }
+    val label by androidx.compose.runtime.produceState(here, pkg) {
+        value = here.takeIf { it != pkg } ?: runCatching { com.wasimaster.wmpass.system.Related.knownName(pkg) }.getOrNull() ?: pkg
+    }
     Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         AppIcon(pkg, 30.dp)
         Spacer(Modifier.width(14.dp))
@@ -1588,7 +1651,7 @@ private fun FieldEditor(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(spec.label, color = colors.text, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
-                Text(field.millis?.let { java.text.DateFormat.getDateInstance().format(java.util.Date(it)) } ?: "Not set", color = colors.textMid, style = MaterialTheme.typography.bodyMedium)
+                Text(field.millis?.let(::dateText) ?: "Not set", color = colors.textMid, style = MaterialTheme.typography.bodyMedium)
             }
             if (picking) {
                 val state = rememberDatePickerState(initialSelectedDateMillis = field.millis)
@@ -1852,11 +1915,11 @@ private fun CustomEditor(entryId: String?, custom: EditCustom) {
     }
 }
 
-/** The generator, opened from the field it is for. */
+/** The generator, opened from the field it is for. [site] is the website the password is for, whose own rules it follows. */
 @Composable
-private fun GeneratorSheet(onDismiss: () -> Unit, onUse: (String) -> Unit) {
+private fun GeneratorSheet(site: String?, onDismiss: () -> Unit, onUse: (String) -> Unit) {
     val shellPrefs = LocalShell.current.prefs
-    val state = remember { GenState.fromPrefs(shellPrefs) }
+    val state = remember { GenState.fromPrefs(shellPrefs).apply { this.site = site } }
     val scope = rememberCoroutineScope()
     LaunchedEffect(Unit) { state.roll() }
     PassSheet(onDismiss, "Generate password") {

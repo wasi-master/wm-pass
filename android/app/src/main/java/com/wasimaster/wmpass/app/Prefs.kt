@@ -336,9 +336,13 @@ class Prefs(context: Context) {
 
     /** Key chords for a physical keyboard, by what they do. */
     private val shortcutsOpt = word("shortcuts", "")
-    val shortcuts: Map<String, String?> get() = DEFAULT_SHORTCUTS + shortcutsOpt.value.split('\n').filter { '=' in it }.associate {
-        val (key, value) = it.split('=', limit = 2)
-        key to value.takeIf { chord -> chord.isNotEmpty() }
+    val shortcuts: Map<String, String?> get() {
+        val mine = shortcutsOpt.value.split('\n').filter { '=' in it }.associate {
+            val (key, value) = it.split('=', limit = 2)
+            key to value.takeIf { chord -> chord.isNotEmpty() }
+        }
+        // An action added since then does not take keys already given to another.
+        return DEFAULT_SHORTCUTS.mapValues { (_, chord) -> chord.takeIf { it !in mine.values } } + mine
     }
 
     private fun defaultTheme() =
@@ -548,6 +552,12 @@ class Prefs(context: Context) {
             "codes" to "Ctrl+O",
             "health" to "Ctrl+H",
             "settings" to "Ctrl+Comma",
+            "edit" to "Ctrl+E",
+            "copy_password" to "Ctrl+Shift+P",
+            "copy_username" to "Ctrl+Shift+U",
+            "copy_code" to "Ctrl+Shift+O",
+            "open_site" to "Ctrl+Shift+L",
+            "help" to "F1",
         )
 
         @Volatile

@@ -5,6 +5,7 @@ import com.google.android.gms.tasks.Task
 import com.google.android.gms.wearable.WearableListenerService
 import com.wasimaster.wmpass.core.LockState
 import com.wasimaster.wmpass.core.Pass
+import com.wasimaster.wmpass.core.WatchCodes
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -47,9 +48,9 @@ class WatchRequests : WearableListenerService() {
         val entries = Pass.entries.value
         val favourite = entries.filter { it.favourite || it.pinned }
         val codes = JSONArray()
-        val withCodes = (favourite + entries).filter { it.hasOtp }.distinctBy { it.id }.take(MOST_CODES)
-        val rows = if (withCodes.isEmpty()) emptyList() else Pass.codes(withCodes.map { it.id })
-        rows.forEach { row ->
+        val ids = WatchCodes.chosen(entries)
+        val rows = if (ids.isEmpty()) emptyList() else Pass.codes(ids)
+        WatchCodes.inOrder(ids, rows).forEach { row ->
             codes.put(
                 JSONObject()
                     .put("id", row.id)
@@ -59,6 +60,8 @@ class WatchRequests : WearableListenerService() {
             )
         }
         out.put("codes", codes)
+        // Hide codes until tapped holds on the watch too, which then covers them until a tap.
+        if (getSharedPreferences("prefs", Context.MODE_PRIVATE).getBoolean("code_hidden", false)) out.put("hidden", true)
         val logins = JSONArray()
         favourite.filter { it.kind == "login" }.take(MOST_LOGINS).forEach {
             logins.put(JSONObject().put("id", it.id).put("title", it.title).put("username", it.subtitle).put("has_password", it.hasPassword))
@@ -67,7 +70,6 @@ class WatchRequests : WearableListenerService() {
     }
 
     private companion object {
-        const val MOST_CODES = 20
         const val MOST_LOGINS = 20
     }
 }

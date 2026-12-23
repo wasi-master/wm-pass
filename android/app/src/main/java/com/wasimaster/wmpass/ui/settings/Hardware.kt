@@ -65,6 +65,18 @@ fun HardwareScreen() {
     val label = rememberTextFieldState()
     val password = rememberTextFieldState()
     var problem by remember { mutableStateOf<String?>(null) }
+    if (insideAnother()) {
+        // It would be added to the nested vault or the account, which no door ever asks for it.
+        WmScreen("Hardware key", route = "settings/hardware", onBack = { shell.nav.popBackStack() }) {
+            Text(
+                "A hardware key protects your own vault. Go back to that one to add it.",
+                color = colors.textMid,
+                style = MaterialTheme.typography.bodyLarge,
+                modifier = Modifier.padding(horizontal = 22.dp, vertical = 16.dp),
+            )
+        }
+        return
+    }
     WmScreen("Hardware key", route = "settings/hardware", onBack = { shell.nav.popBackStack() }) {
         AnimatedContent(step, label = "step", transitionSpec = { fadeIn(tween(220)) togetherWith fadeOut(tween(140)) }) { current ->
             Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {

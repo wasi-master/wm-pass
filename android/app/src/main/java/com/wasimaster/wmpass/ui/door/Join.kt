@@ -54,10 +54,11 @@ private enum class JoinPhase { STARTING, SHOWING, COMPARE, RECEIVING, DONE }
 /**
  * A phone with no vault waits here for a device that has it. That device connects, the person
  * vouches for the connection with the QR code or six digits, and the sealed vault comes over.
- * It still opens only with its master password.
+ * It still opens only with its master password. [onArrived] runs once it is here, while the sheet
+ * still says what came.
  */
 @Composable
-internal fun JoinSheet(onDismiss: () -> Unit) {
+internal fun JoinSheet(onArrived: () -> Unit, onDismiss: () -> Unit) {
     val colors = palette
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -82,6 +83,7 @@ internal fun JoinSheet(onDismiss: () -> Unit) {
         phase = JoinPhase.RECEIVING
         Pass.adoptFile(reply.blobs[0], name)
         Lan.addPeer(context, peer)
+        onArrived()
         from = peer.name
         phase = JoinPhase.DONE
     }
@@ -118,7 +120,7 @@ internal fun JoinSheet(onDismiss: () -> Unit) {
                 phase == JoinPhase.STARTING -> Listening(PassIcons.Devices)
                 phase == JoinPhase.SHOWING -> {
                     Text(
-                        "On the device that has your vault, open Settings, then Sync and accounts, then Add a new device.",
+                        "On the device that has your vault, open Settings, then Sync and accounts. On a phone, tap Add a device, then No, it has no vault yet. On a computer, choose Add a new device.",
                         color = colors.text,
                         style = MaterialTheme.typography.bodyLarge,
                         textAlign = TextAlign.Center,
@@ -127,7 +129,7 @@ internal fun JoinSheet(onDismiss: () -> Unit) {
                     shown?.let { QrCode(it, Modifier.padding(horizontal = 30.dp)) }
                     Text(
                         if (shown != null) {
-                            "There, scan this code, or choose Find it on this network and compare six digits. A computer can also paste this code's text."
+                            "There, choose Scan its code and scan this, or choose Find it on this network and compare six digits. You can also copy the code and use Paste its code there."
                         } else {
                             "There, choose Find it on this network, then compare six digits on both screens."
                         },

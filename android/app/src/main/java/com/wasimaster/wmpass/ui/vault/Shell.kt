@@ -56,6 +56,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
@@ -91,8 +92,6 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 
-/** A change that can still be taken back. */
-/** A line at the bottom of the screen, with a way to take back what it reports when there is one. */
 /**
  * A tab coming in from the side its button sits on, as pages are pushed: the new one slides the
  * whole way across, the old one drifts a third of the way back and fades under it.
@@ -109,6 +108,10 @@ fun tabSlide(forward: Boolean): androidx.compose.animation.ContentTransform {
     )
 }
 
+/** A search for one tag. A name with a space in it needs the quotes to stay one word. */
+internal fun tagQuery(tag: String): String = if (tag.any { it.isWhitespace() }) "tag:\"$tag\"" else "tag:$tag"
+
+/** A line at the bottom of the screen, with a way to take back what it reports when there is one. */
 class UndoOffer(val message: String, val action: (suspend () -> Unit)? = null)
 
 /** What every screen in the vault can ask of the shell around it. */
@@ -198,13 +201,37 @@ class Shell(
         if (paneEntry != null && nav.currentDestination?.route == "home") paneEntry = null else nav.popBackStack()
     }
 
+    /** Everything with [tag], in search. A page over the list goes first, since search is part of the list's. */
+    fun browseTag(tag: String) {
+        searchField.setTextAndPlaceCursorAtEnd(tagQuery(tag))
+        if (nav.currentDestination?.route != "home") nav.popBackStack("home", false)
+        searching = true
+    }
+
     fun launch(block: suspend CoroutineScope.() -> Unit) {
         scope.launch(block = block)
     }
 
     fun copySecret(label: String, fetch: suspend () -> SecretBytes) {
         haptics.confirm()
-        scope.launch { SecureClipboard.copy(context, label, fetch()) }
+        scope.launch { orSay(fetch)?.let { SecureClipboard.copy(context, label, it) } }
+    }
+
+    /** A counter-based code already on screen, copied as it is, since asking again would use up another. */
+    fun copyShownCode(code: String) = copySecret("Code") { SecretBytes(code.toByteArray()) }
+
+    /** The next counter-based code, or null after saying why there is none, as in a read-only vault. */
+    suspend fun nextCode(id: String): String? = orSay { Pass.takeCode(id) }?.consumeText()
+
+    /** What [fetch] brings, or null after the reason it failed has been shown. */
+    suspend fun <T> orSay(fetch: suspend () -> T): T? = try {
+        fetch()
+    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+        throw cancelled
+    } catch (failure: Exception) {
+        haptics.reject()
+        notice(failure.message?.replaceFirstChar { it.uppercase() } ?: "That did not work")
+        null
     }
 
     fun copyPassword(id: String) = copySecret("Password") { Pass.reveal(id, "password") }
@@ -237,7 +264,7 @@ class Shell(
         when (action) {
             "password" -> copyPassword(entry.id)
             "username" -> copyUsername(entry.id)
-            "code" -> copySecret("Code") { Pass.code(entry.id) }
+            "code" -> copySecret("Code") { Pass.takeCode(entry.id) }
             "trash" -> trash(entry.id, entry.title)
             "favourite" -> {
                 haptics.click()
@@ -296,6 +323,62 @@ class Shell(
         runCatching {
             context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(target)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         }
+    }
+
+    /** The item on show: the one with the page to itself, or the one beside the list. */
+    val shownEntry: String?
+        get() {
+            val here = nav.currentBackStackEntry ?: return null
+            return when (here.destination.route) {
+                "entry/{id}" -> here.arguments?.getString("id")
+                "home" -> paneEntry.takeIf { panes }
+                else -> null
+            }
+        }
+
+    /** A counter-based code the item's page is showing, with that item, so that a shortcut copies it. */
+    var shownCode: Pair<String, String>? = null
+
+    /** Does one of the shortcuts for the item on show. False, with nothing done, when there is none. */
+    fun itemShortcut(action: String): Boolean {
+        val id = shownEntry ?: return false
+        scope.launch {
+            val item = orSay { Pass.detail(id) } ?: return@launch
+            // In the trash an item offers none of these.
+            if (item.trashed) return@launch
+            when (action) {
+                "edit" -> nav.navigate("edit/$id")
+                "copy_password" -> if (item.hasPassword) copyPassword(id) else notice("This item has no password to copy")
+                "copy_username" -> copyUsername(id)
+                "copy_code" -> {
+                    val shown = shownCode?.takeIf { it.first == id }?.second
+                    when {
+                        item.otp == null -> notice("This item has no code to copy")
+                        shown != null -> copyShownCode(shown)
+                        else -> copySecret("Code") { Pass.takeCode(id) }
+                    }
+                }
+                "open_site" -> {
+                    val url = item.sites.firstNotNullOfOrNull { siteLine(it)?.openable }
+                    if (url != null) openUrl(url) else notice("This item has no site to open")
+                }
+            }
+        }
+        return true
+    }
+
+    /** The guide, at what is on screen, or its contents where nothing there is about this page. */
+    fun explain() {
+        val route = nav.currentDestination?.route.orEmpty()
+        val topic = when {
+            route == "home" && paneEntry != null && panes -> "screen.item"
+            route == "home" -> "screen.$tab".takeIf { com.wasimaster.wmpass.ui.help.Help.topic(it) != null } ?: "screen.window"
+            route == "entry/{id}" -> "screen.item"
+            route.startsWith("edit/") || route.startsWith("new/") -> "screen.editor"
+            // A page within a page, such as one message in the inbox, is explained by the outer one.
+            else -> com.wasimaster.wmpass.ui.help.Help.forRoute(route.split('/').take(2).joinToString("/"))?.id
+        }
+        if (topic == null || !com.wasimaster.wmpass.ui.help.Guide.open(topic)) nav.navigate("settings/guide")
     }
 
     fun lockNow() {
@@ -463,9 +546,19 @@ fun VaultShell(prefs: Prefs) {
                         "add" -> shell.adding = true
                         "lock" -> shell.lockNow()
                         "settings" -> nav.navigate("settings")
+                        "help" -> shell.explain()
+                        // These wait for the event to come back up, below.
+                        in com.wasimaster.wmpass.ui.settings.ItemShortcuts -> return@onPreviewKeyEvent false
                         else -> shell.tab = action
                     }
                     true
+                }
+                // Only what nothing else wanted, so a key typed into a field stays there.
+                .onKeyEvent { event ->
+                    if (event.type != KeyEventType.KeyDown) return@onKeyEvent false
+                    val chord = com.wasimaster.wmpass.ui.settings.chordOf(event) ?: return@onKeyEvent false
+                    val action = prefs.shortcuts.entries.firstOrNull { it.value == chord }?.key
+                    action in com.wasimaster.wmpass.ui.settings.ItemShortcuts && shell.itemShortcut(action.orEmpty())
                 },
         ) {
             ReceiveIncoming()

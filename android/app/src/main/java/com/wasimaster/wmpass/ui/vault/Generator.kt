@@ -98,7 +98,13 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 
-private const val BUFFER = 64
+private const val BUFFER = 128
+
+// The terminal's generator offers the same.
+internal val PasswordLengths = 8..BUFFER
+internal val WordCounts = 3..20
+private val SyllableCounts = 2..16
+private val PinLengths = 4..20
 
 /**
  * The generator's settings and its current value.
@@ -114,8 +120,8 @@ class GenState {
         /** A generator set up the way the owner chose in settings. */
         fun fromPrefs(prefs: com.wasimaster.wmpass.app.Prefs) = GenState().apply {
             mode = prefs.genMode.value
-            length = prefs.genLength.value.coerceIn(8, BUFFER)
-            words = prefs.genWords.value
+            length = prefs.genLength.value.coerceIn(PasswordLengths)
+            words = prefs.genWords.value.coerceIn(WordCounts)
             symbols = prefs.genSymbols.value
             noAmbiguous = prefs.genNoAmbiguous.value
         }
@@ -137,16 +143,30 @@ class GenState {
     var dots by mutableIntStateOf(6)
     var pattern by mutableStateOf("Cvcv-9999")
 
+    /** The website the password is for, when it is made for one. */
+    var site: String? = null
+
+    /** Whether that site has rules of its own for passwords. Known once one has been made. */
+    var siteHasRules by mutableStateOf(false)
+        private set
+
+    /** Off once the owner would rather choose the characters. */
+    var followSite by mutableStateOf(true)
+
+    /** Whether the password shown was made to the site's rules, so the choice of characters had no say in it. */
+    var fitted by mutableStateOf(false)
+        private set
+
     private var buffer by mutableStateOf("")
     private var drawnBits by mutableStateOf(0.0)
     var whole by mutableStateOf("")
         private set
 
     val value: String
-        get() = if (mode == "password") buffer.take(length) else whole
+        get() = if (mode == "password" && !fitted) buffer.take(length) else whole
 
     val bits: Double
-        get() = if (mode == "password") drawnBits * length / BUFFER else drawnBits
+        get() = if (mode == "password" && !fitted) drawnBits * length / BUFFER else drawnBits
 
     private fun recipe(): JsonObjectBuilder.() -> Unit = {
         when (mode) {
@@ -192,12 +212,32 @@ class GenState {
         return true
     }
 
+    /** A password to the rules of [site], at the length chosen or the nearest the site takes. False when it has none. */
+    private suspend fun rollForSite(site: String): Boolean {
+        val reply = Engine.call("gen.for_site", args = {
+            put("domain", site)
+            put("length", length)
+        })
+        siteHasRules = reply.obj["site_rules"]?.jsonPrimitive?.booleanOrNull == true
+        if (!siteHasRules) {
+            reply.secret?.wipe()
+            return false
+        }
+        drawnBits = reply.obj["bits"]?.jsonPrimitive?.content?.toDoubleOrNull() ?: 0.0
+        whole = reply.secret?.consumeText().orEmpty()
+        fitted = true
+        return true
+    }
+
     suspend fun roll() {
+        val address = site
+        if (mode == "password" && followSite && !address.isNullOrBlank() && rollForSite(address)) return
         if (mode == "password" && !lower && !upper && !digits && !symbols) lower = true
         repeat(40) {
             val reply = Engine.call("gen.generate", args = recipe())
             val text = reply.secret?.consumeText().orEmpty()
             drawnBits = reply.obj["bits"]?.jsonPrimitive?.content?.toDoubleOrNull() ?: 0.0
+            fitted = false
             if (mode == "password") {
                 buffer = text
                 if (prefixIsWhole(text)) return
@@ -208,9 +248,9 @@ class GenState {
         }
     }
 
-    /** After a drag: keep the prefix if it still holds every class asked for. */
+    /** After a drag: keep the prefix if it still holds every class asked for. One made to a site's rules is made again. */
     suspend fun settle() {
-        if (mode == "password" && !prefixIsWhole(buffer)) roll()
+        if (mode == "password" && (fitted || !prefixIsWhole(buffer))) roll()
     }
 
     fun apply(preset: PresetView) {
@@ -222,7 +262,7 @@ class GenState {
             obj?.containsKey("Password") == true -> {
                 val p = obj["Password"]!!.jsonObject
                 mode = "password"
-                length = p.int("length", 20).coerceIn(8, BUFFER)
+                length = p.int("length", 20).coerceIn(PasswordLengths)
                 lower = p.flag("lower", true)
                 upper = p.flag("upper", true)
                 digits = p.flag("digits", true)
@@ -339,7 +379,8 @@ fun GeneratedValue(state: GenState, modifier: Modifier = Modifier, large: Boolea
             state.value.length <= 16 -> if (large) 34.sp else 26.sp
             state.value.length <= 28 -> if (large) 27.sp else 22.sp
             state.value.length <= 44 -> if (large) 22.sp else 18.sp
-            else -> if (large) 18.sp else 15.sp
+            state.value.length <= 80 -> if (large) 18.sp else 15.sp
+            else -> if (large) 15.sp else 13.sp
         }
         SecretText(
             state.value.ifEmpty { " " },
@@ -570,27 +611,30 @@ fun GeneratorControls(state: GenState, modesModifier: Modifier = Modifier) {
         }
         when (state.mode) {
             "password" -> {
-                StepDial("Length", state.length, 8..BUFFER, onChange = { state.length = it }, onSettle = { scope.launch { state.settle() } })
+                StepDial("Length", state.length, PasswordLengths, onChange = { state.length = it }, onSettle = { scope.launch { state.settle() } })
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (state.siteHasRules) Pill("This site's rules", state.followSite) { state.followSite = !state.followSite; reroll() }
+                    if (state.fitted) return@FlowRow
                     Pill("a-z", state.lower) { state.lower = !state.lower; reroll() }
                     Pill("A-Z", state.upper) { state.upper = !state.upper; reroll() }
                     Pill("0-9", state.digits) { state.digits = !state.digits; reroll() }
                     Pill("!@#", state.symbols) { state.symbols = !state.symbols; reroll() }
                     Pill("Avoid look-alikes", state.noAmbiguous) { state.noAmbiguous = !state.noAmbiguous; reroll() }
                 }
+                if (state.fitted) SiteRulesNote(state)
             }
             "passphrase" -> {
-                StepDial("Words", state.words, 3..12, onChange = { state.words = it }, onSettle = { reroll() })
+                StepDial("Words", state.words, WordCounts, onChange = { state.words = it }, onSettle = { reroll() })
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf("-" to "Dash", " " to "Space", "." to "Dot", "_" to "Underscore").forEach { (sep, name) ->
+                    listOf("-" to "Dash", " " to "Space", "." to "Dot", "_" to "Underscore", "," to "Comma", "" to "None").forEach { (sep, name) ->
                         Pill(name, state.separator == sep) { state.separator = sep; reroll() }
                     }
                     Pill("Capitals", state.capitalize) { state.capitalize = !state.capitalize; reroll() }
                     Pill("Number", state.includeDigit) { state.includeDigit = !state.includeDigit; reroll() }
                 }
             }
-            "pronounceable" -> StepDial("Syllables", state.syllables, 3..14, onChange = { state.syllables = it }, onSettle = { reroll() })
-            "pin" -> StepDial("Digits", state.pin, 4..12, onChange = { state.pin = it }, onSettle = { reroll() })
+            "pronounceable" -> StepDial("Syllables", state.syllables, SyllableCounts, onChange = { state.syllables = it }, onSettle = { reroll() })
+            "pin" -> StepDial("Digits", state.pin, PinLengths, onChange = { state.pin = it }, onSettle = { reroll() })
             "lock" -> {
                 StepDial("Dots", state.dots, 4..9, onChange = { state.dots = it }, onSettle = { reroll() })
                 LockPatternGuide(state.value)
@@ -612,6 +656,18 @@ fun GeneratorControls(state: GenState, modesModifier: Modifier = Modifier) {
             }
         }
     }
+}
+
+/** Says why the password is not made of the characters chosen, and its length when that is the site's too. */
+@Composable
+internal fun SiteRulesNote(state: GenState, modifier: Modifier = Modifier) {
+    val made = state.value.length
+    Text(
+        if (made == state.length) "Made to fit this site's rules" else "Made to fit this site's rules, with $made characters",
+        color = palette.textMid,
+        style = MaterialTheme.typography.bodySmall,
+        modifier = modifier,
+    )
 }
 
 /** Rolls with a spin of the dice. */

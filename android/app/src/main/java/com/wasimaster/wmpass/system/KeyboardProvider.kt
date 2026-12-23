@@ -63,7 +63,11 @@ class KeyboardProvider : ContentProvider() {
             when (method) {
                 VaultWire.STATUS -> status("open").also(KeyboardUnlock::describeOpen)
                 "logins" -> status("open").apply { putString("rows", logins(arg.orEmpty())) }
-                VaultWire.ITEMS -> status("open").also(KeyboardUnlock::describeOpen).apply { putString(VaultWire.ROWS, items(arg.orEmpty(), extras?.getString(VaultWire.QUERY).orEmpty())) }
+                VaultWire.ITEMS -> status("open").also(KeyboardUnlock::describeOpen).apply {
+                    val (rows, more) = items(arg.orEmpty(), extras?.getString(VaultWire.QUERY).orEmpty(), extras?.getInt(VaultWire.OFFSET) ?: 0)
+                    putString(VaultWire.ROWS, rows)
+                    putBoolean(VaultWire.MORE, more)
+                }
                 VaultWire.ITEM -> status("open").apply { page(arg.orEmpty())?.let { putString(VaultWire.PAGE, it) } }
                 VaultWire.VALUE -> status("open").apply {
                     value(arg.orEmpty(), extras?.getString(VaultWire.FIELD).orEmpty())?.let { putString(VaultWire.VALUE, it.text()) }
@@ -136,7 +140,7 @@ class KeyboardProvider : ContentProvider() {
         val rows = JSONArray()
         val logins = Pass.entries.value.filter { it.kind == "login" && !it.trashed && !it.hidden }.sortedBy { it.title.lowercase() }
         val (first, rest) = logins.partition { it.id in matched }
-        (first.sortedBy { matched.indexOf(it.id) } + rest).take(MOST_ROWS).forEach { rows.put(row(it, it.id in matched)) }
+        (first.sortedBy { matched.indexOf(it.id) } + rest).take(VaultWire.MOST_ROWS).forEach { rows.put(row(it, it.id in matched)) }
         return rows.toString()
     }
 
@@ -148,8 +152,11 @@ class KeyboardProvider : ContentProvider() {
         .put("has_code", entry.hasOtp)
         .put("matches", matches)
 
-    /** Every kind of item, what matches the app in front first, narrowed by [query] when there is one. */
-    private suspend fun items(focused: String, query: String): String {
+    /**
+     * Every kind of item, what matches the app in front first, narrowed by [query] when there is
+     * one: the rows past the first [offset] that fit in a reply, and whether more follow.
+     */
+    private suspend fun items(focused: String, query: String, offset: Int): Pair<String, Boolean> {
         val matched = matched(focused)
         val shown = if (query.isBlank()) {
             Pass.entries.value.sortedBy { it.title.lowercase() }
@@ -157,7 +164,8 @@ class KeyboardProvider : ContentProvider() {
             runCatching { Pass.search(query.trim()) }.getOrDefault(emptyList())
         }.filter { !it.trashed && !it.hidden }
         val (first, rest) = shown.partition { it.id in matched }
-        return VaultWire.rows((first.sortedBy { matched.indexOf(it.id) } + rest).take(MOST_ROWS), matched.toSet())
+        val (part, more) = VaultWire.part(first.sortedBy { matched.indexOf(it.id) } + rest, offset)
+        return VaultWire.rows(part, matched.toSet()) to more
     }
 
     private suspend fun page(id: String): String? {
@@ -182,7 +190,7 @@ class KeyboardProvider : ContentProvider() {
         val summary = visible(id) ?: return null
         return runCatching {
             when {
-                field == VaultWire.CODE -> if (summary.hasOtp) Found.Secret("Code", Pass.code(id)) else null
+                field == VaultWire.CODE -> if (summary.hasOtp) Found.Secret("Code", Pass.takeCode(id)) else null
                 field == VaultWire.NOTES -> if (Pass.detail(id).hasNotes) Found.Secret("Notes", Pass.reveal(id, VaultWire.NOTES)) else null
                 field.startsWith(VaultWire.SITE) -> {
                     val index = field.removePrefix(VaultWire.SITE).toIntOrNull() ?: return null
@@ -313,7 +321,7 @@ class KeyboardProvider : ContentProvider() {
         val keys = Pass.entries.value.filter { it.kind == "api" && !it.trashed && !it.hidden }.sortedBy { it.title.lowercase() }
         val (named, rest) = keys.partition(::names)
         val rows = JSONArray()
-        (named + rest).take(MOST_ROWS).forEachIndexed { index, entry ->
+        (named + rest).take(VaultWire.MOST_ROWS).forEachIndexed { index, entry ->
             rows.put(
                 JSONObject()
                     .put("id", entry.id)
@@ -356,11 +364,14 @@ class KeyboardProvider : ContentProvider() {
         out.putString("saved", if (existing == null) "created" else "updated")
     }
 
-    /** The code for the app in front, for the chip on the keyboard's strip. Never for a guess. */
+    /**
+     * The code for the app in front, for the chip on the keyboard's strip. Never for a guess, and
+     * never a counter-based one, which being shown would use up.
+     */
     private suspend fun code(focused: String, out: Bundle) {
         val context = context ?: return
         val cert = Trust.certOf(context, focused) ?: return
-        val entry = Pass.matchApp(focused, cert).map { it.entry }.firstOrNull { it.hasOtp } ?: return
+        val entry = Pass.matchApp(focused, cert).map { it.entry }.firstOrNull { it.hasOtp && !it.hotp } ?: return
         val row = Pass.codes(listOf(entry.id)).firstOrNull() ?: return
         out.putString("code", Pass.code(entry.id).consume { String(it) })
         out.putInt("seconds_left", row.secondsLeft ?: 30)
@@ -373,7 +384,6 @@ class KeyboardProvider : ContentProvider() {
     override fun update(uri: Uri, values: ContentValues?, selection: String?, selectionArgs: Array<out String>?) = 0
 
     internal companion object {
-        private const val MOST_ROWS = 200
         private const val API_KEY = "key"
         private const val API_SECRET = "secret"
         /** WM Translate is signed with WM Keyboard's keys, so the same certificates vouch for it. */

@@ -9,6 +9,7 @@ import android.service.autofill.Dataset
 import android.view.autofill.AutofillManager
 import android.view.autofill.AutofillValue
 import android.widget.RemoteViews
+import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -117,6 +118,14 @@ class AutofillActivity : SecureActivity() {
         val view = RemoteViews(packageName, R.layout.autofill_row)
         @Suppress("DEPRECATION")
         val dataset = Dataset.Builder(view)
+        // Filling never uses up a counter-based code. That takes asking for it in WM Pass.
+        val timed = detail.otp != null && !detail.hotp
+        if (!timed && parsed.username == null && parsed.password == null) {
+            // Nothing to put in, and the system refuses an empty answer.
+            val why = if (detail.hotp) "Its code is counter-based. Copy it from WM Pass." else "It has no one-time code."
+            Toast.makeText(this, why, Toast.LENGTH_LONG).show()
+            return finish()
+        }
         parsed.username?.let { field ->
             val name = detail.fields.firstOrNull { it.key == "username" }?.text.orEmpty()
             @Suppress("DEPRECATION")
@@ -129,14 +138,14 @@ class AutofillActivity : SecureActivity() {
         }
         var codeFilled = false
         parsed.otp?.let { field ->
-            if (detail.otp != null) {
+            if (timed) {
                 @Suppress("DEPRECATION")
                 dataset.setValue(field, AutofillValue.forText(Pass.code(id).consumeText()))
                 codeFilled = true
             }
         }
         // A site that asks for the code on the next screen will find it on the clipboard.
-        if (detail.otp != null && !codeFilled && detail.otp?.period != null) {
+        if (timed && !codeFilled) {
             SecureClipboard.copy(this, "Code", Pass.code(id))
         }
         setResult(RESULT_OK, Intent().putExtra(AutofillManager.EXTRA_AUTHENTICATION_RESULT, dataset.build()))

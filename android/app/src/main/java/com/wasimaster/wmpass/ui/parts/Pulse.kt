@@ -39,6 +39,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Size
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonPrimitive
 import kotlin.math.hypot
 
 /**
@@ -82,7 +86,15 @@ fun Listening(icon: ImageVector, modifier: Modifier = Modifier, size: Dp = 200.d
     }
 }
 
-private class QrModules(val size: Int, val on: BooleanArray)
+/** A QR code's squares, row by row, true for dark. */
+class QrModules(val size: Int, val on: BooleanArray)
+
+/** The squares the engine answers with when a code holds a secret it need not hand out as text. */
+fun qrModules(reply: JsonObject): QrModules? {
+    val size = reply["size"]?.jsonPrimitive?.intOrNull ?: return null
+    val rows = reply["rows"]?.jsonPrimitive?.contentOrNull ?: return null
+    return if (size > 0 && rows.length == size * size) QrModules(size, BooleanArray(rows.length) { rows[it] == '1' }) else null
+}
 
 private fun qrOf(text: String): QrModules? = runCatching {
     val hints = mapOf(EncodeHintType.ERROR_CORRECTION to ErrorCorrectionLevel.L, EncodeHintType.MARGIN to 0)
@@ -100,8 +112,13 @@ fun qrFits(text: String): Boolean = qrOf(text) != null
 @Composable
 fun QrCode(text: String, modifier: Modifier = Modifier) {
     val modules = remember(text) { qrOf(text) } ?: return
-    val printed = remember(text) { Animatable(0f) }
-    LaunchedEffect(text) { printed.animateTo(1f, tween(760, easing = FastOutSlowInEasing)) }
+    QrCode(modules, modifier)
+}
+
+@Composable
+fun QrCode(modules: QrModules, modifier: Modifier = Modifier) {
+    val printed = remember(modules) { Animatable(0f) }
+    LaunchedEffect(modules) { printed.animateTo(1f, tween(760, easing = FastOutSlowInEasing)) }
     val dark = Color(0xFF0B3B33)
     val light = Color(0xFF0B6B5C)
     Box(

@@ -70,6 +70,22 @@ object Accounts {
 
     fun takeSignInNext(): String? = signInNext.also { signInNext = null }
 
+    /** The account opened last, or null when that was this phone's own vault. The door starts on it. */
+    fun lastOpened(context: Context): String? = store(context).getString("last", null)
+
+    /** Notes which vault or account opens, whichever way it does. */
+    fun follow(context: Context) {
+        CoroutineScope(Dispatchers.Main.immediate).launch {
+            Pass.state.collect { state ->
+                if (state !is LockState.Unlocked) return@collect
+                val account = mutableList.value.firstOrNull { it.id == state.file }?.id
+                // Going into a nested vault or back out of one is not another way in.
+                if (account == null && (Pass.child.value != null || Pass.account.value != null)) return@collect
+                if (account != lastOpened(context)) store(context).edit().putString("last", account).apply()
+            }
+        }
+    }
+
     private val serializer = ListSerializer(AccountRef.serializer())
 
     private fun store(context: Context) = context.getSharedPreferences("accounts", Context.MODE_PRIVATE)
@@ -119,6 +135,7 @@ object Accounts {
 
     fun remove(context: Context, id: String) {
         save(context, mutableList.value.filter { it.id != id })
+        if (lastOpened(context) == id) store(context).edit().remove("last").apply()
         cacheFile(context, id).delete()
         bakFile(context, id).delete()
     }

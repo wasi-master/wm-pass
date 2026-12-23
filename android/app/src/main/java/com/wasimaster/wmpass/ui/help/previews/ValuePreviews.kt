@@ -31,6 +31,7 @@ import com.wasimaster.wmpass.ui.parts.colouredSecret
 import com.wasimaster.wmpass.ui.theme.PassType
 import com.wasimaster.wmpass.ui.theme.palette
 import com.wasimaster.wmpass.ui.vault.GenState
+import com.wasimaster.wmpass.ui.vault.PasswordLengths
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.intOrNull
@@ -94,7 +95,7 @@ internal fun GeneratorPreview(prefs: Prefs, pref: String?, value: JsonPrimitive?
     LaunchedEffect(pref, value) {
         state.mode = if (pref == "gen_mode" && value?.isString == true) value.content else prefs.genMode.value
         val length = if (pref == "gen_length") value?.intOrNull else null
-        state.length = (length ?: prefs.genLength.value).coerceIn(8, 64)
+        state.length = (length ?: prefs.genLength.value).coerceIn(PasswordLengths)
         state.words = if (pref == "gen_words") value?.intOrNull ?: prefs.genWords.value else prefs.genWords.value
         state.symbols = if (pref == "gen_symbols") value?.booleanOrNull ?: prefs.genSymbols.value else prefs.genSymbols.value
         state.noAmbiguous = if (pref == "gen_no_ambiguous") value?.booleanOrNull ?: prefs.genNoAmbiguous.value else prefs.genNoAmbiguous.value

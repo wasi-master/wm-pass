@@ -79,8 +79,8 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonPrimitive
 
 /**
- * What the last breach check found. Kept in memory only: a list on disk of which passwords
- * have leaked would be a gift to anyone who took the phone.
+ * What the last breach check found. Kept in memory only, and only until the vault locks: a list
+ * on disk of which passwords have leaked would be a gift to anyone who took the phone.
  */
 object BreachCounts {
     val counts = kotlinx.coroutines.flow.MutableStateFlow<Map<String, Long>>(emptyMap())
@@ -91,9 +91,18 @@ private object HealthMemory {
     var last: HealthView? = null
 }
 
+/** The vault locked: what was found in it goes from memory. */
+internal fun forgetHealth() {
+    BreachCounts.counts.value = emptyMap()
+    HealthMemory.last = null
+}
+
 /** The report with the owner's choices: items ignored per check, and local addresses left out. */
 internal suspend fun healthNow(prefs: com.wasimaster.wmpass.app.Prefs, breached: Map<String, Long> = BreachCounts.counts.value): HealthView =
-    Pass.health(breached, prefs.healthIgnored, prefs.healthSkipLocal.value).also { HealthMemory.last = it }
+    Pass.health(breached, prefs.healthIgnored, prefs.healthSkipLocal.value).also {
+        // A report that was still being worked out as the vault locked is not kept.
+        if (Pass.state.value is com.wasimaster.wmpass.core.LockState.Unlocked) HealthMemory.last = it
+    }
 
 private data class Issue(
     val key: String,

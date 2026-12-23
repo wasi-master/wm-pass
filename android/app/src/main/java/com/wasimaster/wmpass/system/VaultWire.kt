@@ -28,7 +28,9 @@ import kotlinx.serialization.json.putJsonArray
  * - [ITEMS], arg the package of the app in front, extra [QUERY]: [ROWS], a JSON array of the
  *   vault's items, every kind. Those saved for the app in front come first, then the rest by name,
  *   or in search order when [QUERY] is not empty. Each row is `id`, `kind`, `title`, `subtitle`,
- *   `matches`, `has_password`, `has_code` and `favourite`. No secret.
+ *   `matches`, `has_password`, `has_code` and `favourite`. No secret. One reply holds [MOST_ROWS]
+ *   at most, since Android limits its size: [MORE] says whether others follow, and extra [OFFSET]
+ *   is how many rows to pass over. A search looks through every item.
  * - [ITEM], arg an item's id: [PAGE], one JSON object, `id`, `kind`, `title`, `subtitle`,
  *   `fields`, and `changes` when the item has a password [SET_PASSWORD] can change. Each field is
  *   `key`, `label`, `secret`, and `value` only when it is not secret. Besides the kind's own
@@ -78,6 +80,7 @@ object VaultWire {
     const val LOCK = "lock"
 
     const val QUERY = "query"
+    const val OFFSET = "offset"
     const val FIELD = "field"
     const val TITLE = "title"
     const val USERNAME = "username"
@@ -86,6 +89,7 @@ object VaultWire {
     const val APP = "app"
 
     const val ROWS = "rows"
+    const val MORE = "more"
     const val PAGE = "item"
     const val COPIED = "copied"
     const val ID = "id"
@@ -104,7 +108,16 @@ object VaultWire {
 
     const val ROUTE_EXTRA = "route"
 
+    /** The most rows one reply carries. */
+    const val MOST_ROWS = 200
+
     fun openRoute(id: String): String = "item:$id"
+
+    /** The part of [entries] one reply to [ITEMS] carries, past the first [offset], and whether more follow it. */
+    fun part(entries: List<Summary>, offset: Int): Pair<List<Summary>, Boolean> {
+        val left = entries.drop(offset.coerceAtLeast(0))
+        return left.take(MOST_ROWS) to (left.size > MOST_ROWS)
+    }
 
     /** [entries] as the rows of [ITEMS], each marked when its id is in [matched]. */
     fun rows(entries: List<Summary>, matched: Set<String>): String = buildJsonArray {

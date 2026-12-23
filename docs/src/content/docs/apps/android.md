@@ -95,6 +95,8 @@ A site adds a passkey itself, when you create one there with WM Pass chosen as t
 
 ## Panic apps
 
+**Lock and refuse passwords now**, under Settings, Security, locks the vault and refuses every password and fingerprint for an hour. Nothing is lost.
+
 Settings, Security, **When a panic app signals** starts at None, so no other app can act on WM Pass until you choose. **Lock** locks it when any panic app signals, or only the ones you pick under **Panic apps**. **Wipe** deletes the vault on this phone, and only for an app you picked, so choosing it with none picked opens the list. Apps known to send panic signals, such as Ripple and Panic Button, come first in the list.
 
 ## The vault list
@@ -124,6 +126,12 @@ The search button on the Settings page turns its bar into a search field. Each r
 ## QR codes
 
 Wherever WM Pass asks you to scan a code, you can pick a picture of it instead, such as a screenshot. The picture is read on the phone through Android's photo picker, which shares only the one you choose, and WM Pass keeps nothing of it.
+
+Pairing a device, sending this vault to a new one and handing over a single item also work without a camera: copy the code's text on one device and paste it on the other.
+
+## Keyboard shortcuts
+
+With a keyboard plugged in or paired, Settings, Keyboard shortcuts lists the keys for searching, adding, locking and the main pages. With an item open, or picked beside the list on a wide screen, more keys edit it, copy its password, username or code, and open its site. Each can be changed or turned off.
 
 ## Screenshots
 

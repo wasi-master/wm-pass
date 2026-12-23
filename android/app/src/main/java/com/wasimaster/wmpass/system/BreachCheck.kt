@@ -17,6 +17,7 @@ import com.wasimaster.wmpass.app.Prefs
 import com.wasimaster.wmpass.core.Engine
 import com.wasimaster.wmpass.core.Pass
 import com.wasimaster.wmpass.ui.vault.BreachCounts
+import com.wasimaster.wmpass.ui.vault.forgetHealth
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -34,7 +35,7 @@ import kotlinx.serialization.json.put
 /**
  * The password breach check, run for the whole app rather than for one screen, so going back
  * does not stop it. While it runs a notification shows how far it has got and can stop it. What
- * it finds stays in memory, as before; only when it ran, with which service and how much it
+ * it finds stays in memory, and only until the vault locks; only when it ran, with which service and how much it
  * found are kept, so the page can say so.
  */
 object BreachCheck {
@@ -54,6 +55,10 @@ object BreachCheck {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private var job: Job? = null
 
+    /** Counts the times the vault has closed, so a check ending later knows its findings are not wanted. */
+    private var closed = 0
+    private var wiped = 0
+
     private const val CHANNEL = "breach_check"
     private const val NOTE = 4107
     private const val STOP = "com.wasimaster.wmpass.STOP_BREACH_CHECK"
@@ -70,6 +75,7 @@ object BreachCheck {
     fun start(context: Context, ids: List<String>, source: String) {
         if (job?.isActive == true || ids.isEmpty()) return
         val app = context.applicationContext
+        val opened = synchronized(this) { closed }
         state.value = Progress(running = true, total = ids.size, source = source)
         notifyProgress(app)
         job = scope.launch {
@@ -90,25 +96,45 @@ object BreachCheck {
             } catch (stopped: CancellationException) {
                 problem = "Stopped after ${state.value.done} of ${ids.size}."
             } catch (failure: Exception) {
-                problem = if (Pass.state.value !is com.wasimaster.wmpass.core.LockState.Unlocked) {
-                    "The vault locked before the check finished. Checked ${state.value.done} of ${ids.size}."
-                } else {
-                    failure.message ?: "The check stopped."
+                problem = failure.message ?: "The check stopped."
+            }
+            synchronized(BreachCheck) {
+                val checked = state.value.done
+                // Its keys go a moment before [vaultClosed] hears of a lock.
+                if (closed != opened || Pass.state.value !is com.wasimaster.wmpass.core.LockState.Unlocked) {
+                    problem = "The vault locked before the check finished. Checked $checked of ${ids.size}. What it found is gone."
+                } else if (checked > 0) {
+                    // What a part-finished check found still counts; the rest keep their earlier answer.
+                    BreachCounts.counts.value = if (checked == ids.size) counts else BreachCounts.counts.value + counts
+                    Prefs.of(app).breachLast.set("${System.currentTimeMillis()}|$source|${counts.size}|$checked")
                 }
+                state.value = if (wiped > opened) Progress() else state.value.copy(running = false, problem = problem)
             }
-            val checked = state.value.done
-            if (checked > 0) {
-                // What a part-finished check found still counts; the rest keep their earlier answer.
-                BreachCounts.counts.value = if (checked == ids.size) counts else BreachCounts.counts.value + counts
-                Prefs.of(app).breachLast.set("${System.currentTimeMillis()}|$source|${counts.size}|$checked")
-            }
-            state.value = state.value.copy(running = false, problem = problem)
             NotificationManagerCompat.from(app).cancel(NOTE)
         }
     }
 
     fun stop() {
         job?.cancel()
+    }
+
+    /** The vault locked: a check still running stops, and what checks found is forgotten. */
+    fun vaultClosed() {
+        synchronized(this) {
+            closed++
+            forgetHealth()
+        }
+        stop()
+    }
+
+    /** A wipe: as for a lock, and the record of the last check goes too. */
+    fun forget(context: Context) {
+        vaultClosed()
+        synchronized(this) {
+            wiped = closed
+            state.value = Progress()
+        }
+        Prefs.of(context).breachLast.set("")
     }
 
     private fun notifyProgress(context: Context) {

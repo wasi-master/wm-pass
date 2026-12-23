@@ -117,7 +117,7 @@ data class SiteLine(val label: String, val openable: String?, val app: String? =
  * domain strong, the rest of the host plain, the path and query quieter. Breaks are allowed after
  * each slash, question mark and ampersand, so a long path wraps where it reads naturally.
  */
-fun addressText(address: String, colors: com.wasimaster.wmpass.ui.theme.Palette): androidx.compose.ui.text.AnnotatedString =
+fun addressText(address: String, domain: String?, colors: com.wasimaster.wmpass.ui.theme.Palette): androidx.compose.ui.text.AnnotatedString =
     androidx.compose.ui.text.buildAnnotatedString {
         fun part(text: String, color: Color, weight: FontWeight? = null) {
             if (text.isEmpty()) return
@@ -132,12 +132,12 @@ fun addressText(address: String, colors: com.wasimaster.wmpass.ui.theme.Palette)
         val tail = rest.substring(cut)
         val host = hostPort.substringBefore(':')
         val port = hostPort.removePrefix(host)
-        val domain = com.wasimaster.wmpass.system.Related.registrable(host)?.takeIf { host.endsWith(it) } ?: host
+        val main = domain?.takeIf { host.endsWith(it, ignoreCase = true) }?.let { host.takeLast(it.length) } ?: host
         // An app address names a package, not a place on the web, so it is set apart in the accent.
         val appScheme = scheme != null && scheme.lowercase().startsWith("android")
         if (scheme != null) part("$scheme://", if (appScheme) colors.primary else colors.textLow)
-        part(host.removeSuffix(domain), colors.textMid)
-        part(domain, if (appScheme) colors.primary else colors.text, FontWeight.SemiBold)
+        part(host.removeSuffix(main), colors.textMid)
+        part(main, if (appScheme) colors.primary else colors.text, FontWeight.SemiBold)
         part(port, colors.textLow)
         val query = tail.indexOfFirst { it == '?' || it == '#' }.let { if (it < 0) tail.length else it }
         part(tail.substring(0, query), colors.textMid)
@@ -174,6 +174,13 @@ fun whenText(ms: Long): String {
         else -> DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date(ms))
     }
 }
+
+/**
+ * A date field's day, such as a warranty's end, written out. The day is kept as midnight UTC, so it
+ * is read back as UTC: in the phone's own time zone it could come out as the day before.
+ */
+fun dateText(ms: Long): String =
+    DateFormat.getDateInstance(DateFormat.MEDIUM).apply { timeZone = java.util.TimeZone.getTimeZone("UTC") }.format(Date(ms))
 
 /**
  * An entry's page: lit in the colour of its site. [inPane] when it sits beside the list on a wide
@@ -263,7 +270,7 @@ fun EntryScreen(id: String, inPane: Boolean = false) {
                     enter = fadeIn(tween(260, 120)) + slideInVertically(Springs.glide()) { it / 12 },
                 ) {
                     Column {
-                        entry.destroyAtMs?.let { at -> DestructBanner(at) }
+                        entry.destroyAtMs?.let { at -> DestructBanner(entry.id, at) }
                         Sections(entry, revealed)
                         Spacer(Modifier.height(120.dp))
                     }
@@ -302,7 +309,7 @@ private fun StandardEntry(id: String, entry: Detail?, revealed: MutableMap<Strin
                 },
                 actions = {
                     HelpAction("screen.item", "the item page")
-                    if (entry != null) {
+                    if (entry != null && !entry.trashed) {
                         androidx.compose.material3.IconButton(onClick = {
                             shell.launch {
                                 Pass.change("entry.common") {
@@ -317,9 +324,7 @@ private fun StandardEntry(id: String, entry: Detail?, revealed: MutableMap<Strin
                                 tint = if (entry.favourite) colors.warn else colors.textMid,
                             )
                         }
-                        if (!entry.trashed) {
-                            androidx.compose.material3.IconButton(onClick = { shell.nav.navigate("edit/${entry.id}") }) { Icon(PassIcons.Edit, "Edit") }
-                        }
+                        androidx.compose.material3.IconButton(onClick = { shell.nav.navigate("edit/${entry.id}") }) { Icon(PassIcons.Edit, "Edit") }
                     }
                 },
                 colors = androidx.compose.material3.TopAppBarDefaults.topAppBarColors(containerColor = colors.ground),
@@ -345,7 +350,7 @@ private fun StandardEntry(id: String, entry: Detail?, revealed: MutableMap<Strin
                     }
                 }
                 if (entry.trashed) TrashedActions(entry) else Box(Modifier.helpAnchor("detail.actions")) { QuickActions(entry) }
-                entry.destroyAtMs?.let { at -> DestructBanner(at) }
+                entry.destroyAtMs?.let { at -> DestructBanner(entry.id, at) }
                 Sections(entry, revealed)
                 Spacer(Modifier.height(32.dp))
             }
@@ -381,19 +386,19 @@ private fun TopBar(entry: Detail?, scrolled: Int, inPane: Boolean) {
             )
             Row(Modifier.align(Alignment.CenterEnd), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 HelpAction("screen.item", "the item page", tint = colors.text)
-                GlassCircle(
-                    if (entry.favourite) PassIcons.StarFilled else PassIcons.Star,
-                    if (entry.favourite) "Remove from favorites" else "Add to favorites",
-                    tint = if (entry.favourite) colors.warn else colors.text,
-                ) {
-                    shell.launch {
-                        Pass.change("entry.common") {
-                            put("id", entry.id)
-                            put("favourite", !entry.favourite)
+                if (!entry.trashed) {
+                    GlassCircle(
+                        if (entry.favourite) PassIcons.StarFilled else PassIcons.Star,
+                        if (entry.favourite) "Remove from favorites" else "Add to favorites",
+                        tint = if (entry.favourite) colors.warn else colors.text,
+                    ) {
+                        shell.launch {
+                            Pass.change("entry.common") {
+                                put("id", entry.id)
+                                put("favourite", !entry.favourite)
+                            }
                         }
                     }
-                }
-                if (!entry.trashed) {
                     GlassCircle(PassIcons.Edit, "Edit") { shell.nav.navigate("edit/${entry.id}") }
                 }
             }
@@ -550,8 +555,9 @@ private fun TrashedActions(entry: Detail) {
 }
 
 @Composable
-private fun DestructBanner(at: Long) {
+private fun DestructBanner(id: String, at: Long) {
     val colors = palette
+    val shell = LocalShell.current
     Row(
         Modifier
             .padding(top = 16.dp)
@@ -567,7 +573,17 @@ private fun DestructBanner(at: Long) {
             "Deletes itself on ${DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(at))}",
             color = colors.text,
             style = MaterialTheme.typography.bodyMedium,
+            modifier = Modifier.weight(1f),
         )
+        Spacer(Modifier.width(10.dp))
+        QuietButton("Keep it", height = 40.dp) {
+            shell.launch {
+                Pass.change("entry.common") {
+                    put("id", id)
+                    put("destroy_at_ms", JsonNull)
+                }
+            }
+        }
     }
 }
 
@@ -603,6 +619,10 @@ private fun Sections(entry: Detail, revealed: MutableMap<String, String>) {
     val sites = entry.sites.mapNotNull(::siteLine)
     val webs = sites.filter { it.app == null }
     val apps = sites.mapNotNull { it.app }
+    val addresses = webs.map { it.label }
+    val domains by androidx.compose.runtime.produceState(emptyMap<String, String>(), addresses) {
+        value = runCatching { com.wasimaster.wmpass.system.Related.domains(addresses) }.getOrDefault(emptyMap())
+    }
     val context = androidx.compose.ui.platform.LocalContext.current
     // Only a site that has such a page gets the line: the core's list says at once, and any
     // other site is asked once whether its standard address leads anywhere.
@@ -633,7 +653,7 @@ private fun Sections(entry: Detail, revealed: MutableMap<String, String>) {
                     Column(Modifier.weight(1f)) {
                         Text("Website", color = colors.textMid, style = MaterialTheme.typography.bodySmall)
                         Spacer(Modifier.height(2.dp))
-                        Text(remember(site.label, colors) { addressText(site.label, colors) }, style = MaterialTheme.typography.bodyLarge)
+                        Text(remember(site.label, domains, colors) { addressText(site.label, domains[site.label], colors) }, style = MaterialTheme.typography.bodyLarge)
                     }
                     if (open != null) RowIconButton(PassIcons.OpenInNew, "Open ${site.label}", onClick = open)
                 }
@@ -646,7 +666,7 @@ private fun Sections(entry: Detail, revealed: MutableMap<String, String>) {
         GroupCard(plain = true) {
             webs.forEachIndexed { index, site ->
                 if (index > 0) Hairline()
-                PlainRow(site.label, PassIcons.Language, site.openable?.let { url -> { shell.openUrl(url) } }, styled = remember(site.label, colors) { addressText(site.label, colors) })
+                PlainRow(site.label, PassIcons.Language, site.openable?.let { url -> { shell.openUrl(url) } }, styled = remember(site.label, domains, colors) { addressText(site.label, domains[site.label], colors) })
             }
             apps.forEachIndexed { index, pkg ->
                 if (index > 0 || webs.isNotEmpty()) Hairline()
@@ -670,7 +690,7 @@ private fun Sections(entry: Detail, revealed: MutableMap<String, String>) {
     }
 
     if (entry.customFields.isNotEmpty()) {
-        Eyebrow("Custom fields")
+        Eyebrow("More fields")
         GroupCard(plain = true) {
             entry.customFields.forEachIndexed { index, field ->
                 if (index > 0) Hairline()
@@ -724,8 +744,8 @@ private fun Sections(entry: Detail, revealed: MutableMap<String, String>) {
 
     var managing by remember { mutableStateOf<String?>(null) }
     var suggested by remember(entry.id) { mutableStateOf<List<String>>(emptyList()) }
-    LaunchedEffect(entry.id, entry.title, entry.sites) {
-        suggested = runCatching {
+    LaunchedEffect(entry.id, entry.title, entry.sites, entry.trashed) {
+        suggested = if (entry.trashed) emptyList() else runCatching {
             Pass.plainCall("categorise.suggest") { put("id", entry.id) }.obj["categories"]?.jsonArray?.mapNotNull { it.jsonPrimitive.contentOrNull }
         }.getOrNull().orEmpty()
     }
@@ -745,7 +765,14 @@ private fun Sections(entry: Detail, revealed: MutableMap<String, String>) {
             modifier = Modifier.padding(horizontal = 2.dp).animateContentSize(Springs.glide()),
         ) {
             com.wasimaster.wmpass.ui.parts.AppearingEach(entry.tags) { tag ->
-                TagChip(tag, true, onRemove = { setTags(entry.tags - tag) }, onLongClick = { managing = tag }) { managing = tag }
+                // Nothing in the trash changes until it is restored, so there a tag only leads to the others.
+                TagChip(
+                    tag,
+                    true,
+                    onRemove = if (entry.trashed) null else ({ setTags(entry.tags - tag) }),
+                    onLongClick = if (entry.trashed) null else ({ managing = tag }),
+                    clickLabel = "Show everything tagged $tag",
+                ) { shell.browseTag(tag) }
             }
             if (!entry.trashed) Pill(if (entry.tags.isEmpty()) "Add a tag" else "Add", false, icon = PassIcons.Add) { sheet = "tags" }
         }
@@ -771,73 +798,74 @@ private fun Sections(entry: Detail, revealed: MutableMap<String, String>) {
     Linked(entry, linking) { linking = it }
     History(entry, revealed)
 
-    Eyebrow("More")
-    GroupCard(plain = true) {
-        val remind = entry.reminders
-        val reminderText = when {
-            remind.changeEveryDays != null -> "Every ${remind.changeEveryDays} days"
-            remind.expiresMs != null -> "Expires ${whenText(remind.expiresMs!!)}"
-            else -> "Off"
-        }
-        ActionLine(PassIcons.AttachFile, "Attach a file") { pickAttachment.launch(arrayOf("*/*")) }
-        Hairline(inset = 58.dp)
-        ActionLine(PassIcons.Link, "Link another item") { linking = true }
-        Hairline(inset = 58.dp)
-        // A reminder to change a password means nothing on an item that has none.
-        if (entry.hasPassword || remind.changeEveryDays != null || remind.expiresMs != null) {
-            ActionLine(PassIcons.Snooze, "Change reminder", reminderText) { sheet = "reminders" }
+    // In the trash, an item is only to restore or delete, at the top of the page.
+    if (!entry.trashed) {
+        Eyebrow("More")
+        GroupCard(plain = true) {
+            val remind = entry.reminders
+            val reminderText = when {
+                remind.changeEveryDays != null -> "Every ${remind.changeEveryDays} days"
+                remind.expiresMs != null -> "Expires ${whenText(remind.expiresMs!!)}"
+                else -> "Off"
+            }
+            ActionLine(PassIcons.AttachFile, "Attach a file") { pickAttachment.launch(arrayOf("*/*")) }
             Hairline(inset = 58.dp)
-        }
-        val folderName = Pass.folders.collectAsStateWithLifecycle().value.firstOrNull { it.id == entry.folder }?.name
-        ActionLine(PassIcons.Folder, "Folder", folderName ?: "None") { sheet = "folder" }
-        Hairline(inset = 58.dp)
-        val shown = com.wasimaster.wmpass.ui.parts.rememberFace(entry.title, entry.site, entry.kind, entry.color, entry.icon)
-        ActionLine(PassIcons.Palette, "Color", if (entry.color != null) "Your choice" else "From the site", trailing = { Swatch(shown) }) {
-            sheet = "colour"
-        }
-        Hairline(inset = 58.dp)
-        ActionLine(if (entry.pinned) PassIcons.KeepFilled else PassIcons.Keep, if (entry.pinned) "Unpin" else "Pin to the top") {
-            shell.launch {
-                Pass.change("entry.common") {
-                    put("id", entry.id)
-                    put("pinned", !entry.pinned)
-                }
-            }
-        }
-        Hairline(inset = 58.dp)
-        ActionLine(PassIcons.QrCodeScanner, "Send to a device") { sheet = "send" }
-        // The rarely used ones wait behind one line, unless one of them is already in use.
-        var rare by remember(entry.id) { mutableStateOf(entry.hidden || entry.destroyAtMs != null) }
-        Hairline(inset = 58.dp)
-        AnimatedVisibility(rare) {
-            Column {
-                ActionLine(PassIcons.VisibilityLock, if (entry.hidden) "Remove from hidden shelf" else "Move to hidden shelf") {
-                    shell.launch {
-                        Pass.change("entry.common") {
-                            put("id", entry.id)
-                            put("hidden", !entry.hidden)
-                        }
-                    }
-                }
-                Hairline(inset = 58.dp)
-                ActionLine(PassIcons.Timer, "Self-destruct", entry.destroyAtMs?.let { "Set" } ?: "Never") { sheet = "destruct" }
-                Hairline(inset = 58.dp)
-                ActionLine(PassIcons.Layers, "Duplicate") {
-                    shell.launch {
-                        val made = Pass.change("entry.duplicate") { put("id", entry.id) }
-                        made.obj["id"]?.jsonPrimitive?.content?.let { copy ->
-                            shell.leaveEntry()
-                            shell.open(copy)
-                        }
-                    }
-                }
+            ActionLine(PassIcons.Link, "Link another item") { linking = true }
+            Hairline(inset = 58.dp)
+            // A reminder to change a password means nothing on an item that has none.
+            if (entry.hasPassword || remind.changeEveryDays != null || remind.expiresMs != null) {
+                ActionLine(PassIcons.Snooze, "Change reminder", reminderText) { sheet = "reminders" }
                 Hairline(inset = 58.dp)
             }
-        }
-        if (!rare) {
-            ActionLine(PassIcons.MoreHoriz, "More options", "Hidden shelf, self-destruct, duplicate") { rare = true }
-        }
-        if (!entry.trashed) {
+            val folderName = Pass.folders.collectAsStateWithLifecycle().value.firstOrNull { it.id == entry.folder }?.name
+            ActionLine(PassIcons.Folder, "Folder", folderName ?: "None") { sheet = "folder" }
+            Hairline(inset = 58.dp)
+            val shown = com.wasimaster.wmpass.ui.parts.rememberFace(entry.title, entry.site, entry.kind, entry.color, entry.icon)
+            ActionLine(PassIcons.Palette, "Color", if (entry.color != null) "Your choice" else "From the site", trailing = { Swatch(shown) }) {
+                sheet = "colour"
+            }
+            Hairline(inset = 58.dp)
+            ActionLine(if (entry.pinned) PassIcons.KeepFilled else PassIcons.Keep, if (entry.pinned) "Unpin" else "Pin to the top") {
+                shell.launch {
+                    Pass.change("entry.common") {
+                        put("id", entry.id)
+                        put("pinned", !entry.pinned)
+                    }
+                }
+            }
+            Hairline(inset = 58.dp)
+            ActionLine(PassIcons.QrCodeScanner, "Send to a device") { sheet = "send" }
+            // The rarely used ones wait behind one line, unless one of them is already in use.
+            var rare by remember(entry.id) { mutableStateOf(entry.hidden || entry.destroyAtMs != null) }
+            Hairline(inset = 58.dp)
+            AnimatedVisibility(rare) {
+                Column {
+                    ActionLine(PassIcons.VisibilityLock, if (entry.hidden) "Remove from hidden shelf" else "Move to hidden shelf") {
+                        shell.launch {
+                            Pass.change("entry.common") {
+                                put("id", entry.id)
+                                put("hidden", !entry.hidden)
+                            }
+                        }
+                    }
+                    Hairline(inset = 58.dp)
+                    ActionLine(PassIcons.Timer, "Self-destruct", entry.destroyAtMs?.let { "Set" } ?: "Never") { sheet = "destruct" }
+                    Hairline(inset = 58.dp)
+                    ActionLine(PassIcons.Layers, "Duplicate") {
+                        shell.launch {
+                            val made = Pass.change("entry.duplicate") { put("id", entry.id) }
+                            made.obj["id"]?.jsonPrimitive?.content?.let { copy ->
+                                shell.leaveEntry()
+                                shell.open(copy)
+                            }
+                        }
+                    }
+                    Hairline(inset = 58.dp)
+                }
+            }
+            if (!rare) {
+                ActionLine(PassIcons.MoreHoriz, "More options", "Hidden shelf, self-destruct, duplicate") { rare = true }
+            }
             if (!rare) Hairline(inset = 58.dp)
             ActionLine(PassIcons.Delete, "Move to trash", tint = colors.danger) {
                 shell.leaveEntry()
@@ -893,7 +921,13 @@ private fun OtpCard(entry: Detail) {
     val scope = rememberCoroutineScope()
     val ink = remember { InkState(scope) }
     var row by remember { mutableStateOf<OtpRow?>(null) }
-    var hotp by remember { mutableStateOf<String?>(null) }
+    // Asked for here, so gone with the page. A counter-based code has no lifetime of its own.
+    var hotp by remember(entry.id) { mutableStateOf<String?>(null) }
+    DisposableEffect(entry.id, hotp) {
+        val mine = hotp?.let { entry.id to it }
+        shell.shownCode = mine
+        onDispose { if (shell.shownCode === mine) shell.shownCode = null }
+    }
     LaunchedEffect(entry.id, entry.otp) {
         while (true) {
             row = runCatching { Pass.codes(listOf(entry.id)).firstOrNull() }.getOrNull()
@@ -911,7 +945,8 @@ private fun OtpCard(entry: Detail) {
                 .tapAt { at ->
                     if (current != null) {
                         ink.splash(at)
-                        shell.copySecret("Code") { Pass.code(entry.id) }
+                        val asked = hotp
+                        if (asked != null) shell.copyShownCode(asked) else shell.copySecret("Code") { Pass.code(entry.id) }
                     }
                 }
                 .padding(horizontal = if (colors.flat) 16.dp else 18.dp, vertical = if (colors.flat) 12.dp else 16.dp),
@@ -936,10 +971,7 @@ private fun OtpCard(entry: Detail) {
                 if (shell.prefs.codeRing.value) LifeRing(otp.period!!, size = 34.dp, stroke = 3.5.dp)
             } else {
                 QuietButton("New code", height = 42.dp, tint = colors.primary) {
-                    shell.launch {
-                        val reply = Pass.change("otp.hotp_next") { put("id", entry.id) }
-                        hotp = reply.secret?.consumeText()
-                    }
+                    shell.launch { shell.nextCode(entry.id)?.let { hotp = it } }
                 }
             }
         }
@@ -965,7 +997,7 @@ private fun FieldRow(entry: Detail, field: FieldView, revealed: MutableMap<Strin
                 },
             )
         }
-        field.input == "date" -> field.number?.let { TextRow(field.label, whenText(it), field.label) }
+        field.input == "date" -> field.number?.let { TextRow(field.label, dateText(it), field.label) }
         field.number != null -> TextRow(field.label, field.number.toString(), field.label)
         else -> TextRow(field.label, field.text, field.label)
     }
@@ -1083,8 +1115,11 @@ private fun SecretRow(
 private fun AppLine(pkg: String) {
     val colors = palette
     val context = androidx.compose.ui.platform.LocalContext.current
-    val label = remember(pkg) {
+    val here = remember(pkg) {
         runCatching { context.packageManager.run { getApplicationLabel(getApplicationInfo(pkg, 0)).toString() } }.getOrNull()
+    }
+    val label by androidx.compose.runtime.produceState(here, pkg) {
+        value = here ?: runCatching { com.wasimaster.wmpass.system.Related.knownName(pkg) }.getOrNull()
     }
     val launch = remember(pkg) { context.packageManager.getLaunchIntentForPackage(pkg) }
     var icon by remember(pkg) { mutableStateOf(com.wasimaster.wmpass.system.ItemIcons.remembered(com.wasimaster.wmpass.system.ItemIcons.appKey(pkg))) }
@@ -1108,9 +1143,9 @@ private fun AppLine(pkg: String) {
         Column(Modifier.weight(1f)) {
             Text(if (palette.flat) "App" else label ?: pkg, color = if (palette.flat) colors.textMid else colors.text, style = if (palette.flat) MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyLarge, maxLines = 1)
             if (palette.flat) Text(label ?: pkg, color = colors.text, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(if (label == null) "Not installed on this phone. Tap to get it" else pkg, color = colors.textLow, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(if (here == null) "Not installed on this phone. Tap to get it" else pkg, color = colors.textLow, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        Icon(if (launch != null) PassIcons.OpenInNew else PassIcons.Download, if (launch != null) "Open ${label ?: pkg}" else "Get $pkg", tint = colors.textLow, modifier = Modifier.size(18.dp))
+        Icon(if (launch != null) PassIcons.OpenInNew else PassIcons.Download, if (launch != null) "Open ${label ?: pkg}" else "Get ${label ?: pkg}", tint = colors.textLow, modifier = Modifier.size(18.dp))
     }
 }
 
@@ -1383,17 +1418,12 @@ private fun Linked(entry: Detail, picking: Boolean, onPicking: (Boolean) -> Unit
         }
     }
     if (picking) {
-        PassSheet({ onPicking(false) }, "Link to") {
-            all.filter { it.id != entry.id }.take(60).forEach { other ->
-                val on = other.id in entry.links
-                SheetRow(com.wasimaster.wmpass.ui.parts.kindIcon(other.kind), other.title, other.subtitle.ifEmpty { null }, selected = on) {
-                    val next = if (on) entry.links - other.id else entry.links + other.id
-                    shell.launch {
-                        Pass.change("entry.common") {
-                            put("id", entry.id)
-                            putJsonArray("links") { next.forEach { add(it) } }
-                        }
-                    }
+        LinkSheet(entry.id, entry.links, { onPicking(false) }) { id, on ->
+            val next = if (on) entry.links + id else entry.links - id
+            shell.launch {
+                Pass.change("entry.common") {
+                    put("id", entry.id)
+                    putJsonArray("links") { next.forEach { add(it) } }
                 }
             }
         }
@@ -1498,15 +1528,36 @@ private fun SendSheet(entry: Detail, onDismiss: () -> Unit) {
     val shell = LocalShell.current
     var sealed by remember { mutableStateOf<String?>(null) }
     var problem by remember { mutableStateOf<String?>(null) }
+    val pasted = androidx.compose.foundation.text.input.rememberTextFieldState()
+    fun seal(code: String) {
+        problem = null
+        shell.launch {
+            try {
+                sealed = Pass.net("share.seal", online = false) {
+                    put("id", entry.id)
+                    put("text", code)
+                }.obj["text"]!!.jsonPrimitive.content
+                shell.haptics.confirm()
+            } catch (failure: com.wasimaster.wmpass.core.NativeFailure) {
+                problem = failure.message
+                shell.haptics.reject()
+            }
+        }
+    }
     PassSheet(onDismiss, "Send to a device") {
         val shown = sealed
         if (shown != null) {
-            com.wasimaster.wmpass.ui.parts.QrCode(shown, Modifier.padding(horizontal = 30.dp))
-            Spacer(Modifier.height(14.dp))
-            Text("Scan this with the other device. It can be opened only there, once.", color = colors.textMid, style = MaterialTheme.typography.bodyMedium, textAlign = androidx.compose.ui.text.style.TextAlign.Center, modifier = Modifier.fillMaxWidth())
+            com.wasimaster.wmpass.ui.settings.CodeCard(
+                shown,
+                if (com.wasimaster.wmpass.ui.parts.qrFits(shown)) {
+                    "Scan or paste this on the other device. It can be opened only there, once."
+                } else {
+                    "This item is too long for a QR code. Copy it and paste it on the other device. It can be opened only there, once."
+                },
+            )
         } else {
             Text(
-                "Open WM Pass on the other device and go to Settings, then Sync and accounts, then Receive an item. It shows a code for you to scan. Nothing travels over a network.",
+                "Open WM Pass on the other device and go to Settings, then Sync and accounts, then Receive an item. It shows a code. Scan it, or paste its text here. Nothing travels over a network.",
                 color = colors.textMid,
                 style = MaterialTheme.typography.bodyLarge,
             )
@@ -1516,25 +1567,12 @@ private fun SendSheet(entry: Detail, onDismiss: () -> Unit) {
             }
             Spacer(Modifier.height(16.dp))
             PrimaryButton("Scan its code", Modifier.fillMaxWidth(), icon = PassIcons.QrCodeScanner) {
-                shell.scanTarget = { text ->
-                    shell.launch {
-                        try {
-                            val made = Pass.net("share.seal", online = false) {
-                                put("id", entry.id)
-                                put("text", text)
-                            }.obj["text"]!!.jsonPrimitive.content
-                            if (com.wasimaster.wmpass.ui.parts.qrFits(made)) {
-                                sealed = made
-                                shell.haptics.confirm()
-                            } else {
-                                problem = "This item is too large for a code. Remove its long notes or use sync."
-                            }
-                        } catch (failure: com.wasimaster.wmpass.core.NativeFailure) {
-                            problem = failure.message
-                        }
-                    }
-                }
+                shell.scanTarget = { text -> seal(text) }
             }
+            Spacer(Modifier.height(14.dp))
+            SheetField(pasted, "Or paste its code")
+            Spacer(Modifier.height(10.dp))
+            com.wasimaster.wmpass.ui.parts.QuietButton("Seal it", Modifier.fillMaxWidth(), enabled = pasted.text.isNotBlank(), height = 48.dp) { seal(pasted.text.toString().trim()) }
         }
     }
 }

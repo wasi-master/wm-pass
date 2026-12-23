@@ -24,6 +24,7 @@ import com.wasimaster.wmpass.app.Prefs
 import com.wasimaster.wmpass.core.LockState
 import com.wasimaster.wmpass.core.Pass
 import com.wasimaster.wmpass.core.QuickUnlock
+import com.wasimaster.wmpass.core.UnlockResult
 import com.wasimaster.wmpass.ui.door.DoorScreen
 import com.wasimaster.wmpass.ui.theme.LocalReduceMotion
 import com.wasimaster.wmpass.ui.theme.PassTheme
@@ -66,8 +67,9 @@ abstract class SecureActivity : FragmentActivity() {
     /** The door until the vault is open, then [content]. */
     protected fun gated(content: @Composable () -> Unit) {
         val prefs = Prefs.of(this)
-        // Only on a first start: after a rotation the prompt, or the door, is already up.
-        if (overlayUnlock && Pass.state.value == LockState.Locked && !restoring) {
+        // Only on a first start: after a rotation the prompt, or the door, is already up. During a
+        // wait the fingerprint is refused too, and the door is what says how long.
+        if (overlayUnlock && Pass.state.value == LockState.Locked && !restoring && Pass.retryAt() == 0L) {
             val quick = runCatching { QuickUnlock(this) }.getOrNull()
             val cipher = quick?.takeIf { fingerprintReady(it) }?.let { runCatching { it.cipherForUnlocking() }.getOrNull() }
             if (quick != null && cipher != null) {
@@ -108,7 +110,7 @@ abstract class SecureActivity : FragmentActivity() {
                     lifecycleScope.launch {
                         val key = runCatching { quick.unwrap(authorised) }.getOrNull() ?: return@launch toDoor()
                         val file = quick.enrolledFile()
-                        val done = file != null && runCatching { Pass.unlockWithKey(key, file) }.isSuccess
+                        val done = file != null && runCatching { Pass.unlockWithKey(key, file) }.getOrNull() == UnlockResult.Opened
                         key.fill(0)
                         if (done) fingerprintAt = SystemClock.elapsedRealtime() else toDoor()
                     }

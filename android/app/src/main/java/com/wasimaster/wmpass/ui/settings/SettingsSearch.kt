@@ -73,12 +73,14 @@ private fun routeIcon(route: String): ImageVector = when (route) {
     "settings/folders" -> PassIcons.Folder
     "settings/generator" -> PassIcons.Casino
     "settings/guide" -> PassIcons.Help
+    "settings/hardware" -> PassIcons.SecurityKey
     "settings/health" -> PassIcons.EcgHeart
     "settings/icons" -> PassIcons.Image
     "settings/import" -> PassIcons.Download
     "settings/inbox" -> PassIcons.Inbox
     "settings/list" -> PassIcons.ViewAgenda
     "settings/navigation" -> PassIcons.Dashboard
+    "settings/receive" -> PassIcons.QrCodeScanner
     "settings/security" -> PassIcons.Shield
     "settings/shelf" -> PassIcons.VisibilityLock
     "settings/shortcuts" -> PassIcons.Keyboard
@@ -86,6 +88,8 @@ private fun routeIcon(route: String): ImageVector = when (route) {
     "settings/tools" -> PassIcons.Widgets
     "settings/trash" -> PassIcons.Delete
     "settings/usernames" -> PassIcons.PersonSearch
+    "settings/vaults" -> PassIcons.Layers
+    "settings/widgets" -> PassIcons.Widgets
     else -> PassIcons.Search
 }
 
@@ -116,15 +120,16 @@ internal fun SettingsSearchPane(onClose: () -> Unit) {
     BackHandler(onBack = onClose)
     val text = query.trim().lowercase()
     val words = text.split(' ').filter { it.isNotEmpty() }
-    val hits = remember(text) {
+    val inside = insideAnother()
+    val hits = remember(text, inside) {
         if (text.isEmpty()) return@remember emptyList<Hit>()
-        val found = SearchIndex.filter { item ->
+        val found = searchRows(inside).filter { item ->
             val haystack = "${item.title} ${item.where} ${item.words}".lowercase()
             words.all { it in haystack }
         }.sortedBy { if (it.title.lowercase().startsWith(text)) 0 else if (text in it.title.lowercase()) 1 else 2 }
-        // What the guide has on the same words: screens, buttons and ideas the rows do not name.
-        // A plain setting is left out, since its row is already listed.
-        val guide = Help.search(text).filter { topic -> topic.kind != "setting" && found.none { it.title == topic.title } }
+        // What the guide has on the same words: screens, buttons and ideas the rows do not name,
+        // and a setting only its explanation matches.
+        val guide = Help.search(text).filter { topic -> found.none { it.title == topic.title } }
         found.map { item ->
             Hit("s:${item.route}:${item.title}", item.title, item.where, item.route) {
                 SettingsHighlight.requestTitle(item.title)

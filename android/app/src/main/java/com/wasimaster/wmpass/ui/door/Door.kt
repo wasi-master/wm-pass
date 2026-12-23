@@ -25,10 +25,12 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -85,6 +87,7 @@ import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.wasimaster.wmpass.app.LaunchGuard
 import com.wasimaster.wmpass.app.Prefs
+import com.wasimaster.wmpass.core.AlreadyHere
 import com.wasimaster.wmpass.core.Engine
 import com.wasimaster.wmpass.core.LockState
 import com.wasimaster.wmpass.core.NativeFailure
@@ -133,12 +136,14 @@ import kotlinx.serialization.json.putJsonObject
 fun DoorScreen(state: LockState, prefs: Prefs, askFingerprint: Boolean = true) {
     val accounts by Accounts.list.collectAsStateWithLifecycle()
     var starting by remember { mutableStateOf(false) }
+    // An account added while making a vault is what the door is for now.
+    LaunchedEffect(accounts.size) { starting = false }
     com.wasimaster.wmpass.ui.NoLearningInput {
         Box(Modifier.fillMaxSize()) {
             Aurora(Modifier.fillMaxSize())
             when {
                 state == LockState.NoVault && (accounts.isEmpty() || starting) -> Welcome(if (accounts.isEmpty()) null else ({ starting = false }))
-                else -> Unlock(state != LockState.NoVault, accounts, askFingerprint) { starting = true }
+                else -> Unlock(state != LockState.NoVault, accounts, prefs, askFingerprint) { starting = true }
             }
         }
     }
@@ -154,6 +159,20 @@ private fun MasterPasswordLink(modifier: Modifier = Modifier) {
     if (com.wasimaster.wmpass.ui.help.Help.topic("concept.master_password") == null) return
     androidx.compose.material3.TextButton(onClick = { com.wasimaster.wmpass.ui.help.Guide.open("concept.master_password") }, modifier = modifier) {
         Text("What is a master password?")
+    }
+}
+
+/** Under the way in: the other ways to a vault, for someone this one does not help, and the guide. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun UnlockLinks(prefs: Prefs, enabled: Boolean, modifier: Modifier = Modifier, onAdd: () -> Unit) {
+    com.wasimaster.wmpass.ui.help.Help.attach(LocalContext.current)
+    val explained = prefs.helpButtons.value != "off" && com.wasimaster.wmpass.ui.help.Help.topic("screen.door") != null
+    FlowRow(modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
+        androidx.compose.material3.TextButton(onClick = onAdd, enabled = enabled) { Text("Add another vault or account") }
+        if (explained) {
+            androidx.compose.material3.TextButton(onClick = { com.wasimaster.wmpass.ui.help.Guide.open("screen.door") }) { Text("Help with unlocking") }
+        }
     }
 }
 
@@ -309,7 +328,7 @@ private fun formatWait(ms: Long): String {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun Unlock(hasLocal: Boolean, accounts: List<AccountRef>, askFingerprint: Boolean, onStartLocal: () -> Unit) {
+private fun Unlock(hasLocal: Boolean, accounts: List<AccountRef>, prefs: Prefs, askFingerprint: Boolean, onStartLocal: () -> Unit) {
     val colors = palette
     val context = LocalContext.current
     val haptics = rememberHaptics()
@@ -322,16 +341,16 @@ private fun Unlock(hasLocal: Boolean, accounts: List<AccountRef>, askFingerprint
     // What the two-factor code needs or got wrong, said under the code field rather than the password.
     var codeMessage by remember { mutableStateOf<String?>(null) }
     var typed by remember { mutableIntStateOf(0) }
-    var retryAt by remember { mutableStateOf(Pass.retryAt()) }
-    var remaining by remember { mutableStateOf(0L) }
+    // Followed rather than read once: a panic can start a wait while the door is already showing.
+    val retryAt by Pass.waitUntil.collectAsStateWithLifecycle()
+    var remaining by remember { mutableStateOf((retryAt - System.currentTimeMillis()).coerceAtLeast(0)) }
     var needed by remember { mutableStateOf<List<NeededFactor>?>(null) }
-    // An account just added comes chosen, with its password asked for straight away.
+    // An account just added comes chosen, with its password asked for straight away. Otherwise the
+    // door starts on what was opened last.
     var source by remember {
-        val next = Accounts.takeSignInNext()?.let { id -> accounts.firstOrNull { it.id == id } }
-        mutableStateOf(next ?: if (hasLocal) null else accounts.firstOrNull())
+        fun account(id: String?) = accounts.firstOrNull { it.id == id }
+        mutableStateOf(account(Accounts.takeSignInNext()) ?: account(Accounts.lastOpened(context)) ?: if (hasLocal) null else accounts.firstOrNull())
     }
-    // An account changed or removed in a sheet here is the one to use, or gone.
-    LaunchedEffect(accounts) { source = source?.let { chosen -> accounts.firstOrNull { it.id == chosen.id } } }
     var editingAccount by remember { mutableStateOf<AccountRef?>(null) }
     editingAccount?.let { ref -> com.wasimaster.wmpass.ui.settings.AddAccountSheet(existing = ref) { editingAccount = null } }
 
@@ -358,6 +377,24 @@ private fun Unlock(hasLocal: Boolean, accounts: List<AccountRef>, askFingerprint
     var keyFile by remember { mutableStateOf<ByteArray?>(null) }
     // A YubiKey's challenge-response slot, for a KeePass database locked with one. Zero is none.
     var keySlot by remember { mutableStateOf(0) }
+
+    /** The door as it stands for one account, or for this phone's own vault. */
+    fun choose(ref: AccountRef?) {
+        source = ref
+        message = null
+        codeMessage = null
+        needed = null
+        asksCode = false
+        keyFile = null
+        keySlot = 0
+    }
+    // An account added in a sheet here is the one to open; one changed there is used as it is now, or gone.
+    LaunchedEffect(accounts) {
+        val added = Accounts.takeSignInNext()?.let { id -> accounts.firstOrNull { it.id == id } }
+        if (added != null) choose(added) else source = source?.let { chosen -> accounts.firstOrNull { it.id == chosen.id } }
+    }
+    var returning by remember { mutableStateOf(false) }
+    if (returning) ComingBack(hasLocal, onVault = { choose(null) }) { returning = false }
     val pickAccountKey = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) keyFile = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
     }
@@ -436,7 +473,7 @@ private fun Unlock(hasLocal: Boolean, accounts: List<AccountRef>, askFingerprint
                         } else {
                             failure.message?.let { it.replaceFirstChar(Char::uppercase) + "." } ?: "Wrong password."
                         }
-                        retryAt = Pass.noteWrongAccountPassword()
+                        Pass.noteWrongAccountPassword()
                         delay(900)
                         shield = ShieldState.IDLE
                     }
@@ -472,14 +509,12 @@ private fun Unlock(hasLocal: Boolean, accounts: List<AccountRef>, askFingerprint
                     haptics.reject()
                     shield = ShieldState.REFUSED
                     message = "Wrong password."
-                    retryAt = outcome.retryAtMs
                     delay(900)
                     shield = ShieldState.IDLE
                 }
                 is UnlockResult.Waiting -> {
                     haptics.reject()
                     shield = ShieldState.IDLE
-                    retryAt = outcome.retryAtMs
                 }
                 is UnlockResult.NeedsFactor -> {
                     shield = ShieldState.IDLE
@@ -489,7 +524,6 @@ private fun Unlock(hasLocal: Boolean, accounts: List<AccountRef>, askFingerprint
                     field.clearText()
                     shield = ShieldState.REFUSED
                     message = "Wrong password."
-                    retryAt = Pass.retryAt()
                 }
                 null -> {
                     shield = ShieldState.IDLE
@@ -500,6 +534,7 @@ private fun Unlock(hasLocal: Boolean, accounts: List<AccountRef>, askFingerprint
     }
 
     fun promptBiometric() {
+        if (Pass.retryAt() != 0L) return
         val host = activity ?: return
         val unlocker = quick ?: return
         val cipher = runCatching { unlocker.cipherForUnlocking() }.getOrNull() ?: return
@@ -513,14 +548,19 @@ private fun Unlock(hasLocal: Boolean, accounts: List<AccountRef>, askFingerprint
                     scope.launch {
                         val key = unlocker.unwrap(authorised)
                         val file = unlocker.enrolledFile()
-                        val done = runCatching { Pass.unlockWithKey(key, file!!) }
+                        val done = runCatching { Pass.unlockWithKey(key, file!!) }.getOrNull()
                         key.fill(0)
-                        if (done.isSuccess) {
-                            haptics.confirm()
-                            shield = ShieldState.OPENED
-                        } else {
-                            shield = ShieldState.IDLE
-                            message = "Fingerprint unlock failed. Enter your password."
+                        when (done) {
+                            UnlockResult.Opened -> {
+                                haptics.confirm()
+                                shield = ShieldState.OPENED
+                            }
+                            // A wait that began while the prompt was up. The door says how long.
+                            is UnlockResult.Waiting -> shield = ShieldState.IDLE
+                            else -> {
+                                shield = ShieldState.IDLE
+                                message = "Fingerprint unlock failed. Enter your password."
+                            }
                         }
                     }
                 }
@@ -537,7 +577,7 @@ private fun Unlock(hasLocal: Boolean, accounts: List<AccountRef>, askFingerprint
     }
 
     LaunchedEffect(Unit) {
-        if (biometricsReady && source == null && askFingerprint) {
+        if (biometricsReady && source == null && askFingerprint && remaining == 0L) {
             delay(240)
             promptBiometric()
         } else if (remaining == 0L) {
@@ -582,25 +622,12 @@ private fun Unlock(hasLocal: Boolean, accounts: List<AccountRef>, askFingerprint
             if (accounts.isNotEmpty()) {
                 FlowRow(Modifier.fillMaxWidth().padding(bottom = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (hasLocal) {
-                        Pill("This device", source == null) {
-                            source = null
-                            message = null
-                            codeMessage = null
-                            needed = null
-                        }
+                        Pill("This device", source == null) { choose(null) }
                     } else {
                         Pill("New vault", false, icon = PassIcons.Add, onClick = onStartLocal)
                     }
                     accounts.forEach { account ->
-                        Pill(account.label, source?.id == account.id) {
-                            source = account
-                            message = null
-                            codeMessage = null
-                            needed = null
-                            asksCode = false
-                            keyFile = null
-                            keySlot = 0
-                        }
+                        Pill(account.label, source?.id == account.id) { choose(account) }
                     }
                 }
             }
@@ -656,12 +683,18 @@ private fun Unlock(hasLocal: Boolean, accounts: List<AccountRef>, askFingerprint
             }
             if (biometricsReady && source == null) {
                 Spacer(Modifier.height(8.dp))
-                androidx.compose.material3.OutlinedButton(onClick = { promptBiometric() }, modifier = Modifier.fillMaxWidth().height(48.dp)) {
+                androidx.compose.material3.OutlinedButton(
+                    onClick = { promptBiometric() },
+                    modifier = Modifier.fillMaxWidth().height(48.dp),
+                    enabled = remaining == 0L && !busy,
+                ) {
                     Icon(PassIcons.Fingerprint, null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
                     Text("Use fingerprint")
                 }
             }
+            Spacer(Modifier.height(8.dp))
+            UnlockLinks(prefs, enabled = !busy) { returning = true }
             Spacer(Modifier.weight(1.4f))
         }
         return
@@ -696,25 +729,12 @@ private fun Unlock(hasLocal: Boolean, accounts: List<AccountRef>, askFingerprint
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     if (hasLocal) {
-                        Pill("This phone", source == null) {
-                            source = null
-                            message = null
-                            codeMessage = null
-                            needed = null
-                        }
+                        Pill("This phone", source == null) { choose(null) }
                     } else {
                         Pill("Make a vault here", false, icon = PassIcons.Add, onClick = onStartLocal)
                     }
                     accounts.forEach { account ->
-                        Pill(account.label, source?.id == account.id) {
-                            source = account
-                            message = null
-                            codeMessage = null
-                            needed = null
-                            asksCode = false
-                            keyFile = null
-                            keySlot = 0
-                        }
+                        Pill(account.label, source?.id == account.id) { choose(account) }
                     }
                 }
             }
@@ -763,7 +783,12 @@ private fun Unlock(hasLocal: Boolean, accounts: List<AccountRef>, askFingerprint
                     PassIcons.Fingerprint,
                     colors.primary,
                     height = 52.dp,
+                    enabled = remaining == 0L && shield != ShieldState.WORKING,
                 ) { promptBiometric() }
+            }
+            // This look does not scroll, and the keyboard needs the room.
+            if (!WindowInsets.isImeVisible) {
+                UnlockLinks(prefs, enabled = shield != ShieldState.WORKING, Modifier.padding(top = 6.dp)) { returning = true }
             }
         }
     }
@@ -943,7 +968,7 @@ private fun StandardWelcome(onBack: (() -> Unit)?) {
         Spacer(Modifier.height(8.dp))
         androidx.compose.material3.TextButton(onClick = { returning = true }, modifier = Modifier.fillMaxWidth()) { Text("I already have a vault") }
     }
-    if (returning) ComingBack { returning = false }
+    if (returning) ComingBack(onDismiss = { returning = false })
 }
 
 @Composable
@@ -1037,7 +1062,7 @@ private fun Hello(onCreate: () -> Unit) {
     Spacer(Modifier.height(10.dp))
     QuietButton("I already have one", Modifier.fillMaxWidth()) { returning = true }
     MasterPasswordLink(Modifier.fillMaxWidth().padding(top = 4.dp))
-    if (returning) ComingBack { returning = false }
+    if (returning) ComingBack(onDismiss = { returning = false })
 }
 
 @Composable
@@ -1070,9 +1095,12 @@ private fun DoorRowProblem(text: String) {
     Text(text, color = palette.danger, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(start = 62.dp, bottom = 8.dp))
 }
 
-/** Every way back to a vault that already exists somewhere. */
+/**
+ * Every way back to a vault that already exists somewhere. [besideVault] says there is one on this
+ * phone already, and [onVault] runs once another has arrived next to it.
+ */
 @Composable
-private fun ComingBack(onDismiss: () -> Unit) {
+private fun ComingBack(besideVault: Boolean = false, onVault: () -> Unit = {}, onDismiss: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var sheet by remember { mutableStateOf("menu") }
@@ -1080,21 +1108,63 @@ private fun ComingBack(onDismiss: () -> Unit) {
     var fileProblem by remember { mutableStateOf<String?>(null) }
     var placeProblem by remember { mutableStateOf<String?>(null) }
     var place by remember { mutableStateOf<Destination?>(null) }
+    // A backup of the vault already here, waiting for a yes before it takes that one's place.
+    var replacing by remember { mutableStateOf<ByteArray?>(null) }
+
+    suspend fun bringBack(bytes: ByteArray, replace: Boolean = false) {
+        try {
+            Pass.restore(bytes, replace)
+            onVault()
+            onDismiss()
+        } catch (_: AlreadyHere) {
+            replacing = bytes
+        }
+    }
     val openFile = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             scope.launch {
                 try {
-                    val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return@launch
-                    Pass.restore(bytes)
-                    onDismiss()
+                    bringBack(context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return@launch)
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
                 } catch (failure: Exception) {
                     fileProblem = failure.message ?: "That file could not be used."
                 }
             }
         }
     }
+    replacing?.let { bytes ->
+        com.wasimaster.wmpass.ui.vault.ConfirmSheet(
+            "Replace the vault on this phone?",
+            "This backup holds another copy of the vault that is here now. Restoring it puts that copy in its place, and anything changed since the backup is lost. To keep both, unlock the vault and use Merge a file, under Settings, Backups.",
+            "Replace it",
+            onDismiss = {
+                replacing = null
+                sheet = "menu"
+            },
+        ) {
+            scope.launch {
+                try {
+                    bringBack(bytes, replace = true)
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (failure: Exception) {
+                    fileProblem = failure.message ?: "That backup could not be used."
+                }
+            }
+        }
+        return
+    }
     when (sheet) {
         "menu" -> PassSheet(onDismiss, "Existing vault") {
+            if (besideVault) {
+                Text(
+                    "The vault already on this phone stays. The password you type decides which one opens. If both have the same one, the vault you bring in now opens.",
+                    color = palette.textMid,
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.padding(start = 4.dp, end = 4.dp, bottom = 6.dp),
+                )
+            }
             if (!com.wasimaster.wmpass.BuildConfig.OFFLINE) {
                 DoorRow(PassIcons.Devices, "Get it from another device", "Your other phone or computer sends it over Wi-Fi") { sheet = "join" }
             }
@@ -1103,7 +1173,7 @@ private fun ComingBack(onDismiss: () -> Unit) {
                 openFile.launch(arrayOf("*/*"))
             }
             fileProblem?.let { DoorRowProblem(it) }
-            DoorRow(PassIcons.Backup, "Restore from a backup location", "Folder, WebDAV, S3 or SFTP") {
+            DoorRow(PassIcons.Backup, "Restore from a backup location", "A folder, a cloud account or a server") {
                 placeProblem = null
                 sheet = "place"
             }
@@ -1117,17 +1187,19 @@ private fun ComingBack(onDismiss: () -> Unit) {
         }
         "copies" -> place?.let { saved ->
             com.wasimaster.wmpass.ui.settings.CopiesSheet(saved, onDismiss) { bytes ->
-                runCatching { Pass.restore(bytes) }
-                    .onSuccess { onDismiss() }
-                    .onFailure {
-                        placeProblem = it.message ?: "That backup could not be used."
-                        sheet = "menu"
-                    }
+                try {
+                    bringBack(bytes)
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (failure: Exception) {
+                    placeProblem = failure.message ?: "That backup could not be used."
+                    sheet = "menu"
+                }
             }
         }
         "account" -> com.wasimaster.wmpass.ui.settings.AddAccountSheet(onDismiss = onDismiss)
         "shares" -> SharesSheet(onDismiss)
-        "join" -> JoinSheet(onDismiss)
+        "join" -> JoinSheet(onVault, onDismiss)
     }
 }
 

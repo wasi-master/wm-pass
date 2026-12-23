@@ -67,7 +67,16 @@ val ShortcutNames = listOf(
     "codes" to "Codes",
     "health" to "Health",
     "settings" to "Settings",
+    "edit" to "Edit item",
+    "copy_password" to "Copy password",
+    "copy_username" to "Copy username",
+    "copy_code" to "Copy code",
+    "open_site" to "Open site",
+    "help" to "What is this page?",
 )
+
+/** The ones that act on the item on show, and do nothing where there is none. */
+internal val ItemShortcuts = setOf("edit", "copy_password", "copy_username", "copy_code", "open_site")
 
 /** For a keyboard plugged in or paired. Tap a row, then press what you want. */
 @Composable
@@ -80,7 +89,7 @@ fun ShortcutsScreen() {
     WmScreen("Keyboard shortcuts", route = "settings/shortcuts", onBack = { shell.nav.popBackStack() }) {
         Column(Modifier.padding(horizontal = 16.dp)) {
             Text(
-                "These work with a keyboard plugged in or paired. Tap one to change it.",
+                "These work with a keyboard plugged in or paired. Tap one to change it. Edit, Copy and Open site act on the item you are looking at.",
                 color = colors.textMid,
                 style = MaterialTheme.typography.bodyLarge,
                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 8.dp),

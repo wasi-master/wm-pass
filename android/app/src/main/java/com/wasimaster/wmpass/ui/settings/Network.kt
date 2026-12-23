@@ -63,6 +63,7 @@ import com.wasimaster.wmsuite.settings.WmScreen
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonObjectBuilder
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -141,7 +142,7 @@ fun BreachScreen() {
                 )
                 if (last != null && !running) {
                     Text(
-                        "Last checked ${com.wasimaster.wmpass.ui.vault.whenText(last.atMs)} at ${java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT).format(java.util.Date(last.atMs))} with ${com.wasimaster.wmpass.system.BreachCheck.sourceName(last.source)}: ${last.found} of ${last.checked} found. What it found is kept only until WM Pass closes.",
+                        "Last checked ${com.wasimaster.wmpass.ui.vault.whenText(last.atMs)} at ${java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT).format(java.util.Date(last.atMs))} with ${com.wasimaster.wmpass.system.BreachCheck.sourceName(last.source)}: ${last.found} of ${last.checked} found. What it found is kept only until the vault locks.",
                         color = colors.textLow,
                         style = MaterialTheme.typography.bodySmall,
                         modifier = Modifier.padding(horizontal = 6.dp),
@@ -431,6 +432,20 @@ private fun AliasRow(alias: JsonObject, provider: String, onChange: () -> Unit) 
     val address = alias["address"]!!.jsonPrimitive.content
     val id = alias["id"]!!.jsonPrimitive.content
     val enabled = alias["enabled"]!!.jsonPrimitive.content == "true"
+    var asking by remember(id) { mutableStateOf(false) }
+    /** Asks the service, says why if it refused, and lists the aliases again either way. */
+    fun ask(method: String, args: JsonObjectBuilder.() -> Unit = {}) {
+        scope.launch {
+            shell.orSay {
+                Engine.net(method, online = NetAccess.allowed(context), secret = serviceKey(title).orEmpty().toByteArray()) {
+                    put("provider", provider)
+                    put("id", id)
+                    args()
+                }
+            }
+            onChange()
+        }
+    }
     Row(Modifier.fillMaxWidth().padding(start = 18.dp, end = 10.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             Text(address, color = if (enabled) colors.text else colors.textLow, style = MaterialTheme.typography.bodyMedium, maxLines = 1)
@@ -438,18 +453,18 @@ private fun AliasRow(alias: JsonObject, provider: String, onChange: () -> Unit) 
             if (note.isNotEmpty()) Text(note, color = colors.textMid, style = MaterialTheme.typography.bodySmall, maxLines = 1)
         }
         RowIconButton(PassIcons.ContentCopy, "Copy") { shell.copyPlain("Alias", address) }
+        RowIconButton(PassIcons.Delete, "Delete $address") { asking = true }
         Spacer(Modifier.width(6.dp))
-        com.wasimaster.wmpass.ui.vault.PassSwitch(enabled) { on ->
-            scope.launch {
-                runCatching {
-                    Engine.net("alias.set_enabled", online = NetAccess.allowed(context), secret = serviceKey(title).orEmpty().toByteArray()) {
-                        put("provider", provider)
-                        put("id", id)
-                        put("enabled", on)
-                    }
-                }
-                onChange()
-            }
+        com.wasimaster.wmpass.ui.vault.PassSwitch(enabled) { on -> ask("alias.set_enabled") { put("enabled", on) } }
+    }
+    if (asking) {
+        com.wasimaster.wmpass.ui.vault.ConfirmSheet(
+            "Delete $address?",
+            "Mail to it stops, and this cannot be undone.",
+            "Delete",
+            onDismiss = { asking = false },
+        ) {
+            ask("alias.delete")
         }
     }
 }

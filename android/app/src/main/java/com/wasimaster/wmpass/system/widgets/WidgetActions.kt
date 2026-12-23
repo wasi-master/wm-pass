@@ -78,7 +78,7 @@ class CopyCodeAction : ActionCallback {
             WidgetFeed.redraw(context)
             return
         }
-        val code = runCatching { Pass.code(id) }.getOrNull() ?: return
+        val code = runCatching { Pass.takeCode(id) }.getOrNull() ?: return
         withContext(Dispatchers.Main) { SecureClipboard.copy(context.applicationContext, "Code", code) }
         WidgetFeed.flash(context, id)
     }

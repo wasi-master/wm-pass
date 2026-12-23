@@ -140,7 +140,8 @@ internal fun kindPlural(kind: String): String = when (kind) {
     else -> com.wasimaster.wmpass.ui.parts.kindName(kind) + "s"
 }
 
-private fun filtered(entries: List<Summary>, filter: String): List<Summary> = when (filter) {
+/** What the list shows under a chip, before it is sorted and grouped. */
+internal fun filtered(entries: List<Summary>, filter: String): List<Summary> = when (filter) {
     "all" -> entries
     "favourite" -> entries.filter { it.favourite }
     else -> entries.filter { it.kind == filter }
@@ -266,11 +267,11 @@ private fun arrange(
  * life of the process, so opening an item, another tab or a sheet and coming back finds the list
  * as it was rather than at the top with every group shut.
  */
-private object VaultMemory {
+internal object VaultMemory {
     val open = mutableStateListOf<String>()
     var index = 0
     var offset = 0
-    var filter = "all"
+    var filter by mutableStateOf("all")
     var arrived = false
 }
 
@@ -282,7 +283,7 @@ fun VaultTab() {
     val prefs = shell.prefs
     val entries by Pass.entries.collectAsStateWithLifecycle()
     val state by Pass.state.collectAsStateWithLifecycle()
-    var filter by remember { mutableStateOf(VaultMemory.filter) }
+    val filter = VaultMemory.filter
     val openSites = VaultMemory.open
     val shown = remember(entries, filter) { filtered(entries, filter) }
     // A type chip already narrows the list to one type, so the types view lists it plainly.
@@ -329,7 +330,6 @@ fun VaultTab() {
             listState.layoutInfo.visibleItemsInfo.filter { it.key in old && it.key !in kept }.sumOf { it.size }
         }
         hold += gone
-        filter = next
         VaultMemory.filter = next
     }
     val top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
@@ -708,7 +708,8 @@ private fun CodesWidget(modifier: Modifier, entries: List<Summary>) {
     val count = entries.count { it.hasOtp }
     LaunchedEffect(entries.size, count) {
         while (true) {
-            row = runCatching { Pass.codes().firstOrNull() }.getOrNull()
+            // A counter-based code shows nothing until it is asked for.
+            row = runCatching { Pass.codes().firstOrNull { it.code != null } }.getOrNull()
             val period = (row?.otp?.period ?: 30) * 1000L
             delay(period - System.currentTimeMillis() % period + 30)
         }

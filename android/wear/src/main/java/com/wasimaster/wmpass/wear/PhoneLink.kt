@@ -12,7 +12,8 @@ data class CodeRow(val id: String, val title: String, val code: String, val seco
 data class FavouriteRow(val id: String, val title: String, val username: String, val hasPassword: Boolean)
 
 sealed interface PhoneAnswer {
-    data class Open(val codes: List<CodeRow>, val favourites: List<FavouriteRow>) : PhoneAnswer
+    /** [hidden] is the phone's Hide codes until tapped. */
+    data class Open(val codes: List<CodeRow>, val favourites: List<FavouriteRow>, val hidden: Boolean) : PhoneAnswer
 
     /** The vault on the phone is locked. */
     data object Locked : PhoneAnswer
@@ -47,11 +48,13 @@ object PhoneLink {
                     codes = List(codes?.length() ?: 0) { i ->
                         val row = codes!!.getJSONObject(i)
                         CodeRow(row.getString("id"), row.optString("title"), row.optString("code"), row.optInt("seconds"))
-                    },
+                        // An older app on the phone sends a counter-based code as a blank one.
+                    }.filter { it.code.isNotEmpty() },
                     favourites = List(favourites?.length() ?: 0) { i ->
                         val row = favourites!!.getJSONObject(i)
                         FavouriteRow(row.getString("id"), row.optString("title"), row.optString("username"), row.optBoolean("has_password"))
                     },
+                    hidden = reply.optBoolean("hidden"),
                 )
             }
             "locked" -> PhoneAnswer.Locked

@@ -4,6 +4,7 @@ import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -37,6 +38,9 @@ import kotlinx.coroutines.launch
 
 private const val PASSWORD_SHOWN_MS = 20_000L
 
+/** As long as the phone shows a hidden code after a tap. */
+private const val CODE_SHOWN_MS = 15_000L
+
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -58,15 +62,16 @@ private fun Screen() {
     var round by remember { mutableIntStateOf(0) }
     var clock by remember { mutableIntStateOf(0) }
     var shown by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var shownCode by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(round) {
         val found = PhoneLink.items(context)
         answer = found
         clock = 0
         // Ask again when the soonest code runs out.
-        val soonest = (found as? PhoneAnswer.Open)?.codes?.minOfOrNull { it.secondsLeft }
+        val soonest = (found as? PhoneAnswer.Open)?.codes?.map { it.secondsLeft }?.filter { it > 0 }?.minOrNull()
         if (soonest != null) {
-            repeat(soonest.coerceAtLeast(1)) {
+            repeat(soonest) {
                 delay(1000)
                 clock++
             }
@@ -78,6 +83,13 @@ private fun Screen() {
         if (shown != null) {
             delay(PASSWORD_SHOWN_MS)
             shown = null
+        }
+    }
+
+    LaunchedEffect(shownCode) {
+        if (shownCode != null) {
+            delay(CODE_SHOWN_MS)
+            shownCode = null
         }
     }
 
@@ -93,9 +105,16 @@ private fun Screen() {
                 }
                 if (now.codes.isNotEmpty()) item { ListHeader { Text("Codes") } }
                 items(now.codes, key = { it.id }) { row ->
-                    Column(Modifier.fillMaxWidth().padding(vertical = 6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    val covered = now.hidden && shownCode != row.id
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .then(if (now.hidden) Modifier.clickable(onClickLabel = if (covered) "Show the code" else "Hide the code") { shownCode = if (covered) row.id else null } else Modifier)
+                            .padding(vertical = 6.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
                         Text(row.title, style = MaterialTheme.typography.labelMedium, maxLines = 1)
-                        Text(row.code, style = MaterialTheme.typography.titleLarge, fontFamily = FontFamily.Monospace)
+                        Text(if (covered) "••• •••" else row.code, style = MaterialTheme.typography.titleLarge, fontFamily = FontFamily.Monospace)
                         Text("${(row.secondsLeft - clock).coerceAtLeast(0)} s", style = MaterialTheme.typography.labelSmall)
                     }
                 }

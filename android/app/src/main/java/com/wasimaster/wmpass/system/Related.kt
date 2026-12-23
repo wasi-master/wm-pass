@@ -2,47 +2,37 @@ package com.wasimaster.wmpass.system
 
 import android.content.Context
 import android.content.Intent
+import com.wasimaster.wmpass.core.Engine
 import com.wasimaster.wmpass.ui.parts.Brands
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.builtins.nullable
+import kotlinx.serialization.json.add
+import kotlinx.serialization.json.addJsonObject
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
+import kotlinx.serialization.json.putJsonObject
 
 /**
  * What goes with a login's name, websites and apps, so each can suggest the others: Facebook
  * brings facebook.com, messenger.com and the Facebook, Lite and Messenger apps that are
- * installed. Families of sites come from `data/related`; apps are matched to them by the company
- * in their package name and by their own name. Everything is worked out on the phone.
+ * installed. The engine knows the families; this tells it which brand a name or website is and
+ * what is installed here. Everything is worked out on the phone.
  */
 object Related {
-    class App(val pkg: String, val label: String)
+    @Serializable
+    class App(@SerialName("package") val pkg: String, @SerialName("name") val label: String)
 
-    class Found(val sites: List<String>, val apps: List<App>, val name: String?)
+    @Serializable
+    class Found(val sites: List<String> = emptyList(), val apps: List<App> = emptyList(), val name: String? = null)
 
-    @Volatile private var families: List<Set<String>>? = null
+    @Serializable
+    private class Read(val domain: String? = null)
 
     @Volatile private var launchable: List<App>? = null
-
-    private fun families(context: Context): List<Set<String>> = families ?: synchronized(this) {
-        families ?: buildList {
-            runCatching {
-                context.assets.open("accounts.txt").bufferedReader().useLines { lines ->
-                    lines.map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("#") }.forEach { add(it.split(' ').filter { d -> d.isNotEmpty() }.toSet()) }
-                }
-            }
-            runCatching {
-                val groups = Json.parseToJsonElement(context.assets.open("shared-credentials.json").bufferedReader().use { it.readText() }).jsonArray
-                groups.forEach { group ->
-                    val fields = group.jsonObject
-                    val domains = listOf("shared", "from", "to").flatMap { key -> fields[key]?.jsonArray?.mapNotNull { it.jsonPrimitive.contentOrNull }.orEmpty() }
-                    if (domains.size > 1) add(domains.toSet())
-                }
-            }
-        }.also { families = it }
-    }
 
     /** The apps a launcher shows, read once. */
     suspend fun installed(context: Context): List<App> = launchable ?: withContext(Dispatchers.IO) {
@@ -57,93 +47,48 @@ object Related {
             .also { launchable = it }
     }
 
-    /** The part of an address a sign-in belongs to: `m.facebook.com/login` is facebook.com. */
-    /** First labels of package names as people write them: a top-level domain, reversed. */
-    private val PackageRoots = setOf(
-        "com", "org", "net", "io", "app", "dev", "me", "co", "de", "uk", "bd", "in", "us", "tv", "info", "ru", "fr",
-        "jp", "cn", "br", "edu", "gov", "nl", "it", "es", "ca", "au", "kr", "tw", "pl", "ch", "se", "at", "be",
-    )
-
-    /** Last labels that say website, for the guess below. */
-    private val CommonTlds = setOf("com", "org", "net", "io", "app", "dev", "me", "co", "info", "xyz", "tv", "gg", "ai", "uk", "bd", "in", "us", "de")
-
-    /**
-     * The Android app an address names, in the forms exports write one: `androidapp://package`,
-     * `android://<digest>@package/`, or a bare package name such as `com.bkash.customerapp` that
-     * is installed here or starts the way package names do. The engine reads the same forms.
-     */
-    fun app(address: String, context: android.content.Context? = null): String? {
-        val text = address.trim()
-        val lower = text.lowercase()
-        if (lower.startsWith("androidapp://")) return text.substring(13).trimEnd('/').ifEmpty { null }
-        if (lower.startsWith("android://")) return text.substring(10).trimEnd('/').substringAfterLast('@').ifEmpty { null }
-        if (text.isEmpty() || text.any { it in "/:@?#" || it.isWhitespace() }) return null
-        val labels = text.split('.')
-        if (labels.size < 2 || labels.any { label -> label.isEmpty() || !label.all { it.isLetterOrDigit() || it == '_' } }) return null
-        if (context != null && runCatching { context.packageManager.getPackageInfo(text, 0) }.isSuccess) return text
-        return text.takeIf { labels.first().lowercase() in PackageRoots && labels.last().lowercase() !in CommonTlds }
+    /** The part of each web address a sign-in belongs to: `m.facebook.com/login` is facebook.com. IP addresses and names on your own network have none. */
+    suspend fun domains(addresses: List<String>): Map<String, String> {
+        if (addresses.isEmpty()) return emptyMap()
+        val read = Engine.view("site.read", ListSerializer(Read.serializer().nullable), args = { putJsonArray("sites") { addresses.forEach { add(it) } } })
+        return addresses.zip(read).mapNotNull { (address, site) -> site?.domain?.let { address to it } }.toMap()
     }
 
-    fun registrable(address: String): String? {
-        val host = address.trim().lowercase().substringAfter("://").substringBefore('/').substringBefore(':').removePrefix("www.")
-        val labels = host.split('.').filter { it.isNotEmpty() }
-        if (labels.size < 2) return null
-        // co.uk, com.au and the like keep a third label.
-        val keep = if (labels.size >= 3 && labels[labels.size - 2] in setOf("co", "com", "org", "net", "ac", "gov", "ne", "or")) 3 else 2
-        return labels.takeLast(keep).joinToString(".")
-    }
+    /** The name of a well-known app that is not installed here, such as Messenger for `com.facebook.orca`. */
+    suspend fun knownName(pkg: String): String? =
+        Engine.view("related.apps", ListSerializer(App.serializer()), args = { putJsonArray("packages") { add(pkg) } }).firstOrNull()?.label
 
-    private fun squeeze(text: String) = text.lowercase().filter { it.isLetterOrDigit() }
+    private fun hostOf(address: String) = address.trim().substringAfter("://").substringBefore('/').substringBefore(':')
 
     /**
      * Suggestions for what is not there yet. [sites] and [apps] are what the login already has;
-     * nothing already added comes back, and an app or site is suggested only when it is installed
-     * or in a known family.
+     * nothing already added comes back, and an app is suggested only when it is installed.
      */
-    suspend fun find(context: Context, title: String, sites: List<String>, apps: List<String>): Found = withContext(Dispatchers.Default) {
-        val have = sites.mapNotNull(::registrable).toSet()
-        val seeds = LinkedHashSet<String>(have)
-        val brandNames = LinkedHashSet<String>()
-        Brands.find(context, null, title)?.let { brand ->
-            seeds += brand.domains.mapNotNull(::registrable)
-            brandNames += brand.name
-        }
-        apps.forEach { pkg ->
-            // com.facebook.katana belongs to facebook.com.
-            val parts = pkg.split('.')
-            if (parts.size >= 2 && parts[0] in setOf("com", "org", "net", "io")) seeds += "${parts[1]}.${parts[0]}"
-        }
-        have.forEach { domain -> Brands.find(context, domain, "")?.let { brandNames += it.name } }
-        val family = LinkedHashSet<String>(seeds)
-        families(context).filter { group -> group.any { it in seeds } }.forEach { family += it }
-        // Other names before the same name under other endings: youtube.com before google.de.
-        val seedWords = seeds.map { it.substringBefore('.') }.toSet()
-        val siteOffers = family
-            .sortedBy { it !in seeds && it.substringBefore('.') in seedWords }
-            .filter { it !in have && registrable(it) == it }
-            .take(6)
-        // Each site's own word, and each brand's name, to know its apps by.
-        val words = (family.map { it.substringBefore('.') } + brandNames.map(::squeeze)).filter { it.length >= 3 }.toSet()
+    suspend fun find(context: Context, title: String, sites: List<String>, apps: List<String>): Found {
         val installed = installed(context)
-        // A short word must be the name's whole first word: "one" is not OneDrive's.
-        val named = { app: App ->
-            val label = squeeze(app.label)
-            val first = squeeze(app.label.trim().substringBefore(' '))
-            words.any { label.startsWith(it) && (it.length >= 5 || first == it) }
+        val (brand, siteBrands) = withContext(Dispatchers.Default) {
+            val named = title.takeIf { it.isNotBlank() }?.let { Brands.find(context, null, it) }
+            named to sites.filter { it.isNotBlank() }.mapNotNull { Brands.find(context, hostOf(it), "")?.name }.distinct()
         }
-        val appOffers = installed.filter { app ->
-            if (app.pkg in apps) return@filter false
-            val parts = app.pkg.split('.')
-            val company = parts.getOrNull(1).orEmpty()
-            company in words || named(app)
-        }.sortedByDescending(named).take(6)
-        val name = if (title.isNotBlank()) {
-            null
-        } else {
-            brandNames.firstOrNull()
-                ?: apps.firstNotNullOfOrNull { pkg -> installed.firstOrNull { it.pkg == pkg }?.label }
-                ?: have.firstOrNull()?.substringBefore('.')?.replaceFirstChar { it.uppercase() }
-        }
-        Found(siteOffers, appOffers.map { App(it.pkg, it.label) }, name)
+        return Engine.view("related.find", Found.serializer(), args = {
+            put("title", title)
+            putJsonArray("sites") { sites.filter { it.isNotBlank() }.forEach { add(it.trim()) } }
+            putJsonArray("apps") { apps.forEach { add(it) } }
+            brand?.let {
+                putJsonObject("brand") {
+                    put("name", it.name)
+                    putJsonArray("domains") { it.domains.forEach { domain -> add(domain) } }
+                }
+            }
+            putJsonArray("site_brands") { siteBrands.forEach { add(it) } }
+            putJsonArray("installed") {
+                installed.forEach { app ->
+                    addJsonObject {
+                        put("package", app.pkg)
+                        put("name", app.label)
+                    }
+                }
+            }
+        })
     }
 }

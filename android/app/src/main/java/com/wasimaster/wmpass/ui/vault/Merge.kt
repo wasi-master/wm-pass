@@ -260,7 +260,7 @@ fun SetPasswordSheet(entry: Summary, changeUrl: String?, onDismiss: () -> Unit) 
     val shell = LocalShell.current
     val scope = rememberCoroutineScope()
     val field = rememberTextFieldState()
-    val generator = remember { GenState.fromPrefs(shell.prefs) }
+    val generator = remember { GenState.fromPrefs(shell.prefs).apply { site = entry.site } }
     var strength by remember { mutableStateOf<com.wasimaster.wmpass.core.StrengthView?>(null) }
     var saving by remember { mutableStateOf(false) }
     var copied by remember { mutableStateOf(false) }
@@ -294,6 +294,7 @@ fun SetPasswordSheet(entry: Summary, changeUrl: String?, onDismiss: () -> Unit) 
                     }
                 }
             })
+            if (generator.fitted && field.text.toString() == generator.value) SiteRulesNote(generator, Modifier.padding(horizontal = 4.dp))
             strength?.let { s ->
                 StrengthBar(s.score, Modifier.fillMaxWidth().padding(horizontal = 4.dp))
                 Text("Time to crack: ${s.crackSlowHash}", color = colors.textMid, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 4.dp))

@@ -525,10 +525,10 @@ internal fun EditorSettingsScreen() {
                 Triple("sites", "Websites and apps", PassIcons.Language),
                 Triple("otp", "One-time code", PassIcons.Pin),
                 Triple("notes", "Notes", PassIcons.StickyNote2),
-                Triple("custom", "Custom fields", PassIcons.Tag),
+                Triple("custom", "More fields", PassIcons.Tag),
                 Triple("questions", "Security questions", PassIcons.Help),
                 Triple("organise", "Organize", PassIcons.Folder),
-                Triple("details", "Other details", PassIcons.Tune),
+                Triple("details", "More details", PassIcons.Tune),
             ).forEach { (key, name, icon) ->
                 item { ToggleSetting(name, null, key in prefs.editorOpen, icon = icon) { prefs.setEditorOpen(key, it) } }
             }
@@ -574,6 +574,16 @@ internal fun EditorSettingsScreen() {
 
 // ---- entry page ----
 
+/** How long a shown secret stays, with a time set on another device added when it is not one of these. */
+internal fun revealOptions(current: Int): List<Pair<Int, String>> =
+    withNoLimit(listOf(15, 45, 120), current).map { seconds ->
+        seconds to when {
+            seconds == 0 -> "Leaving"
+            seconds % 60 == 0 -> "${seconds / 60} min"
+            else -> "$seconds s"
+        }
+    }
+
 @Composable
 internal fun EntrySettingsScreen() {
     val shell = LocalShell.current
@@ -594,7 +604,7 @@ internal fun EntrySettingsScreen() {
                 ChoiceSetting(
                     "Hide shown secrets after",
                     info = infoFor("reveal_seconds"),
-                    options = listOf(15 to "15 s", 45 to "45 s", 120 to "2 min", 0 to "Leaving"),
+                    options = revealOptions(prefs.revealSeconds.value),
                     selected = prefs.revealSeconds.value,
                     icon = PassIcons.Timer,
                     detail = choiceDetail("reveal_seconds"),
@@ -608,7 +618,7 @@ internal fun EntrySettingsScreen() {
                     ChoiceSetting(
                         "Old passwords to keep",
                         info = Help.info("action.history_keep"),
-                        options = (listOf(5, 10, 20, 50) + current).distinct().sorted().map { it to it.toString() },
+                        options = withNoLimit(listOf(5, 10, 20, 50), current).map { it to if (it == 0) "All of them" else it.toString() },
                         selected = current,
                         icon = PassIcons.History,
                     ) { value ->
@@ -780,13 +790,29 @@ internal fun SettingsFileScreen() {
 
 // ---- search ----
 
-internal class Found(val title: String, val where: String, val route: String, val words: String = "")
+/** One row settings search can open. [title] is the row's own, so that the page can point it out. */
+internal class Found(val title: String, val where: String, val route: String, val words: String = "", val only: Only = Only.ALWAYS)
+
+/** When a row is there to be found: some are only in some builds, and some only for this phone's own vault. */
+internal enum class Only { ALWAYS, NETWORK, WATCH, GOOGLE, OWN_VAULT }
+
+/** The rows that are on their pages now. [inside] a nested vault or an account, the vault file's own are not. */
+internal fun searchRows(inside: Boolean): List<Found> = SearchIndex.filter {
+    when (it.only) {
+        Only.ALWAYS -> true
+        Only.NETWORK -> !com.wasimaster.wmpass.BuildConfig.OFFLINE
+        Only.WATCH -> com.wasimaster.wmpass.BuildConfig.WATCH
+        Only.GOOGLE -> com.wasimaster.wmpass.BuildConfig.GOOGLE_SDKS
+        Only.OWN_VAULT -> !inside
+    }
+}
 
 internal val SearchIndex = listOf(
     Found("Style", "Appearance › Style and theme", "settings/look", "standard glass interface"),
     Found("Theme", "Appearance › Style and theme", "settings/look", "dracula catppuccin nord solarized gruvbox colours colors dark colors colors"),
     Found("Dark mode", "Appearance › Style and theme", "settings/look", "light black amoled system"),
     Found("Animations", "Appearance › Style and theme", "settings/look", "motion reduce"),
+    Found("Accent", "Appearance › Style and theme", "settings/look", "glass color emerald ocean iris rose amber graphite"),
     Found("Vibration", "Appearance › Style and theme", "settings/look", "haptics feedback"),
     Found("App icons", "Appearance › Icons", "settings/icons", "material symbols rounded sharp light phosphor lucide glyphs"),
     Found("Pictures, in order", "Appearance › Icons", "settings/icons", "favicon app icon website logo fallback"),
@@ -794,7 +820,7 @@ internal val SearchIndex = listOf(
     Found("Leave out local addresses", "Health checks", "settings/health", "lan router nas intranet private ip firewall"),
     Found("Site icons", "Appearance › Icons", "settings/icons", "brand logo simple icons favicon letters"),
     Found("Shape", "Appearance › Icons", "settings/icons", "circle square rounded"),
-    Found("Settings icons", "Appearance › Icons", "settings/icons", "tile coloured background colored colored"),
+    Found("Style", "Appearance › Icons › Settings icons", "settings/icons", "tile coloured background colored colored"),
     Found("Cards", "Appearance › Icons", "settings/icons", "settings groups"),
     Found("Layout", "Appearance › Vault list", "settings/list", "grid compact list density"),
     Found("Grouping", "Appearance › Vault list", "settings/list", "folder site type types bitwarden"),
@@ -805,6 +831,7 @@ internal val SearchIndex = listOf(
     Found("Filter chips", "Appearance › Vault list", "settings/list"),
     Found("Search at the bottom", "Appearance › Vault list", "settings/list", "thumb reach"),
     Found("Second line", "Appearance › Vault list", "settings/list", "username subtitle"),
+    Found("Icons", "Appearance › Vault list", "settings/list", "site pictures logos row"),
     Found("Small marks", "Appearance › Vault list", "settings/list", "badges star"),
     Found("Button on the right", "Appearance › Vault list", "settings/list", "copy row"),
     Found("Tap", "Appearance › Vault list", "settings/list", "gesture click"),
@@ -826,7 +853,10 @@ internal val SearchIndex = listOf(
     Found("Tag new items", "Adding and editing › Editor", "settings/editor", "auto tag category"),
     Found("Use guesses too", "Adding and editing › Editor", "settings/editor", "auto tag classifier model guess"),
     Found("Add suggested tags", "Adding and editing › Editor", "settings/tags", "bulk tags categories suggestions review"),
-    Found("Card scanner", "Adding and editing › Editor", "settings/editor", "reader camera scan credit debit ml kit google"),
+    Found("Reader", "Adding and editing › Editor › Card scanner", "settings/editor", "camera scan credit debit ml kit google", Only.GOOGLE),
+    Found("Show them", "Appearance › Item page › Buttons at the top", "settings/entry", "copy open shortcuts"),
+    Found("Copy username", "Appearance › Item page › Buttons at the top", "settings/entry", "button"),
+    Found("Open site", "Appearance › Item page › Buttons at the top", "settings/entry", "button launch website"),
     Found("Tap a field to copy it", "Appearance › Item page", "settings/entry"),
     Found("Hide shown secrets after", "Appearance › Item page", "settings/entry", "reveal timeout"),
     Found("Color digits and symbols", "Appearance › Item page", "settings/entry", "password colors"),
@@ -834,6 +864,7 @@ internal val SearchIndex = listOf(
     Found("Size", "Appearance › Codes", "settings/codes", "totp digits big"),
     Found("Split in two groups", "Appearance › Codes", "settings/codes", "totp"),
     Found("Show the next code", "Appearance › Codes", "settings/codes", "totp"),
+    Found("Order", "Appearance › Codes", "settings/codes", "totp sort by name"),
     Found("Time ring", "Appearance › Codes", "settings/codes", "totp timer"),
     Found("Hide codes until tapped", "Appearance › Codes", "settings/codes", "privacy totp"),
     Found("Colors", "Appearance › Widgets", "settings/widgets", "widget home screen colours wallpaper dynamic dark"),
@@ -844,33 +875,55 @@ internal val SearchIndex = listOf(
     Found("Codes on widgets", "Appearance › Widgets", "settings/widgets", "widget totp pick choose"),
     Found("Type", "Adding and editing › Generator", "settings/generator", "password words pin passphrase default"),
     Found("Length", "Adding and editing › Generator", "settings/generator", "default"),
+    Found("Words", "Adding and editing › Generator", "settings/generator", "passphrase how many number"),
+    Found("Symbols", "Adding and editing › Generator", "settings/generator", "punctuation special characters"),
     Found("Avoid look-alikes", "Adding and editing › Generator", "settings/generator", "ambiguous"),
     Found("Show strength in bits", "Adding and editing › Generator", "settings/generator", "entropy"),
     Found("Problems to list", "Health checks", "settings/health", "weak reused breach second factor duplicates"),
     Found("Show the score", "Health checks", "settings/health"),
     Found("Lock after leaving the app", "Security", "settings/security", "auto-lock timeout"),
     Found("Lock when the screen goes off", "Security", "settings/security"),
-    Found("Unlock with fingerprint", "Security", "settings/security", "biometric face"),
+    Found("Unlock with fingerprint", "Security", "settings/security", "biometric face", Only.OWN_VAULT),
     Found("Block screenshots", "Security", "settings/security", "flag secure recents"),
     Found("Clear the clipboard after", "Security", "settings/security", "copy timeout"),
-    Found("Change it", "Security", "settings/security", "master password"),
-    Found("Add a security key", "Security", "settings/security", "yubikey fido hardware"),
-    Found("Wipe password", "Security", "settings/security", "duress panic"),
-    Found("Decoy vault", "Security", "settings/security", "duress hidden"),
-    Found("Emergency kit", "Security", "settings/security", "shamir trusted"),
+    Found("Change it", "Security", "settings/security", "master password", Only.OWN_VAULT),
+    Found("Change it and rekey", "Security", "settings/security", "master password new vault key", Only.OWN_VAULT),
+    Found("Add a password", "Security", "settings/security", "unlock methods second", Only.OWN_VAULT),
+    Found("Add a key file", "Security", "settings/security", "unlock methods", Only.OWN_VAULT),
+    Found("Add a security key", "Security", "settings/security", "yubikey fido hardware", Only.OWN_VAULT),
+    Found("Wipe password", "Security", "settings/security", "duress panic", Only.OWN_VAULT),
+    Found("Lockout password", "Security", "settings/security", "duress refuse hour", Only.OWN_VAULT),
+    Found("Decoy vault", "Security", "settings/security", "duress hidden", Only.OWN_VAULT),
+    Found("Lock and refuse passwords now", "Security", "settings/security", "panic lockout hour duress", Only.OWN_VAULT),
+    Found("Emergency kit", "Security", "settings/security", "shamir trusted", Only.OWN_VAULT),
     Found("Autofill service", "Security", "settings/security"),
     Found("Inline suggestions", "Security", "settings/security", "autofill keyboard chips"),
     Found("Offer to save passwords", "Security", "settings/security", "autofill"),
+    Found("Let WM Keyboard fill", "Security", "settings/security", "autofill keyboard access"),
+    Found("Let WM Translate fill", "Security", "settings/security", "translate api key access"),
+    Found("Show on my watch", "Security", "settings/security", "wear os codes favorites", Only.WATCH),
+    Found("When a panic app signals", "Security", "settings/security", "ripple lock wipe"),
+    Found("Panic apps", "Security", "settings/security", "ripple lock wipe signal"),
+    Found("Allow network features", "Security", "settings/security", "offline internet online", Only.NETWORK),
     Found("Backups", "Backups", "settings/backup", "webdav s3 sftp restore schedule"),
     Found("Sync and accounts", "Sync", "settings/sync", "bitwarden keepass lan server"),
+    Found("Sync settings with the vault", "Sync and accounts", "settings/sync", "customizations preferences roam other devices"),
+    Found("Settings that stay on this phone", "Sync and accounts", "settings/sync", "exclude skip keep device"),
+    Found("Nested and shared vaults", "Sync and accounts", "settings/vaults", "family team space separate join"),
+    Found("Receive an item", "Sync and accounts", "settings/receive", "qr code scan share from another device"),
     Found("Keyboard shortcuts", "Shortcuts", "settings/shortcuts", "hotkey chord"),
     Found("Settings file", "Settings file", "settings/file", "export import reset backup"),
     Found("Email aliases", "Tools › Email aliases", "settings/aliases", "simplelogin addy relay duckduckgo"),
     Found("Breaches", "Breaches", "settings/breaches", "hibp leak"),
+    Found("Vault name", "Your vault", "settings", "rename title", Only.OWN_VAULT),
+    Found("Folders", "Your vault", "settings/folders", "organize"),
+    Found("Hidden shelf", "Settings", "settings/shelf", "hide private conceal"),
     Found("Import", "Your vault", "settings/import", "1password bitwarden chrome keepass csv"),
     Found("Export", "Your vault", "settings/export", "csv json kdbx"),
     Found("Keep deleted items for", "Trash", "settings/trash", "retention"),
     Found("Appearance", "Settings", "settings/appearance", "look theme icons list customise customize customize"),
+    Found("Tools", "Settings", "settings/tools", "aliases inbox usernames compare"),
+    Found("About", "Settings", "settings/about", "version license source code github"),
     Found("Disposable inbox", "Tools › Disposable inbox", "settings/inbox", "throwaway email temporary"),
     Found("Username checker", "Tools › Username checker", "settings/usernames", "handle available"),
     Found("Compare two passwords", "Tools › Compare two passwords", "settings/compare", "same match"),

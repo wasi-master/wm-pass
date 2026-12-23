@@ -8,6 +8,7 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.snapshotFlow
 import androidx.glance.appwidget.GlanceAppWidget
 import androidx.glance.appwidget.GlanceAppWidgetManager
 import androidx.glance.appwidget.GlanceAppWidgetReceiver
@@ -20,6 +21,7 @@ import com.wasimaster.wmpass.system.Backups
 import com.wasimaster.wmpass.system.Destinations
 import com.wasimaster.wmpass.system.QuickWidgetReceiver
 import com.wasimaster.wmpass.ui.vault.BreachCounts
+import com.wasimaster.wmpass.ui.vault.healthNow
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
@@ -29,6 +31,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.update
@@ -138,6 +141,9 @@ object WidgetFeed {
         }
         scope.launch { Pass.revision.drop(1).debounce(2_000).collect { if (open()) vaultChanged(health = true) } }
         scope.launch { Pass.entries.drop(1).debounce(500).collect { if (open()) vaultChanged(health = false) } }
+        // The score follows what a breach check found and what the owner left out of the checks.
+        val choices = snapshotFlow { Prefs.of(app).let { it.healthIgnored to it.healthSkipLocal.value } }
+        scope.launch { combine(BreachCounts.counts, choices) { counts, chosen -> counts to chosen }.drop(1).debounce(500).collect { refreshHealth() } }
         scope.launch { Destinations.list.drop(1).collect { backupsChanged(app) } }
         scope.launch { publishPreviews() }
     }
@@ -187,7 +193,7 @@ object WidgetFeed {
 
     private suspend fun refreshHealth() {
         if (!open() || !placed(HealthWidget::class)) return
-        val report = runCatching { Pass.health(BreachCounts.counts.value) }.getOrNull() ?: return
+        val report = runCatching { healthNow(Prefs.of(app)) }.getOrNull() ?: return
         val cache = HealthCache(report.score, report.weak.size, report.reused.sumOf { it.size }, report.breached.size, System.currentTimeMillis())
         cache.save(app)
         mutable.update { it.copy(health = cache) }
@@ -225,7 +231,7 @@ object WidgetFeed {
 
     private suspend fun codeRows(): List<CodeRow> {
         val prefs = Prefs.of(app)
-        val ids = prefs.widgetCodes.ifEmpty { Pass.entries.value.filter { it.favourite && it.hasOtp && !it.trashed }.map { it.id } }.take(MAX_CODES)
+        val ids = prefs.widgetCodes.ifEmpty { Pass.entries.value.filter { it.favourite && it.hasOtp && !it.hotp && !it.trashed }.map { it.id } }.take(MAX_CODES)
         if (ids.isEmpty()) return emptyList()
         val now = System.currentTimeMillis()
         val rows = Pass.codes(ids).filter { it.otp.kind != "hotp" }.associateBy { it.id }

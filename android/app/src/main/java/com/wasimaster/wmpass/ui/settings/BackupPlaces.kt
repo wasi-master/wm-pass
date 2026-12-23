@@ -7,6 +7,7 @@ import android.content.ContextWrapper
 import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -17,6 +18,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.material3.MaterialTheme
@@ -30,6 +32,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -171,6 +174,27 @@ fun DestinationSheet(existing: Destination?, onDismiss: () -> Unit, onSaved: (De
     val repository = rememberTextFieldState(existing?.repository.orEmpty())
     val branch = rememberTextFieldState(existing?.branch.orEmpty())
     val token = rememberTextFieldState(existing?.token.orEmpty())
+    // An SFTP key is never put back on screen: the one kept is used until another is given. Neither
+    // field is saved with the screen's state, which the system may write to disk.
+    var heldKey by remember { mutableStateOf(existing?.privateKey.orEmpty()) }
+    var heldPassphrase by remember { mutableStateOf(existing?.keyPassphrase.orEmpty()) }
+    val privateKey = remember { TextFieldState() }
+    val passphrase = remember { TextFieldState() }
+    var keyProblem by remember { mutableStateOf<String?>(null) }
+    val pickKey = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val read = readKeyFile(context, uri)
+                keyProblem = read.exceptionOrNull()?.let { it.message ?: "That file could not be read." }
+                read.getOrNull()?.let {
+                    heldKey = it
+                    heldPassphrase = ""
+                    privateKey.clearText()
+                    passphrase.clearText()
+                }
+            }
+        }
+    }
     // An NFS place keeps its host in nfs; its nas.server is empty, not null.
     val server = rememberTextFieldState(existing?.takeIf { it.kind == "nfs" }?.nfs?.host ?: existing?.nas?.server.orEmpty())
     val export = rememberTextFieldState(existing?.nfs?.export.orEmpty())
@@ -245,6 +269,11 @@ fun DestinationSheet(existing: Destination?, onDismiss: () -> Unit, onSaved: (De
         repository.setTextAndPlaceCursorAtEnd(place.repository)
         branch.setTextAndPlaceCursorAtEnd(place.branch)
         token.setTextAndPlaceCursorAtEnd(place.token)
+        heldKey = place.privateKey
+        heldPassphrase = place.keyPassphrase
+        privateKey.clearText()
+        passphrase.clearText()
+        keyProblem = null
         server.setTextAndPlaceCursorAtEnd(if (place.kind == "nfs") place.nfs.host else place.nas.server)
         export.setTextAndPlaceCursorAtEnd(place.nfs.export)
         uid.setTextAndPlaceCursorAtEnd(place.nfs.uid.toString())
@@ -288,9 +317,10 @@ fun DestinationSheet(existing: Destination?, onDismiss: () -> Unit, onSaved: (De
 
     /** Everything typed so far, as the place it would be. */
     fun draft(): Destination {
-        // What the sheet has no field for, such as an SFTP key from WM Keyboard, comes from here.
+        // What the sheet has no field for comes from here.
         val base = existing ?: seeded ?: Destination(id = id, kind = kind, label = "")
         val portNumber = text(port).toIntOrNull() ?: defaultPort(kind, security)
+        val typedKey = text(privateKey)
         return base.copy(
             kind = kind,
             label = text(label).ifEmpty { placeKind(kind)?.name ?: kind },
@@ -319,6 +349,9 @@ fun DestinationSheet(existing: Destination?, onDismiss: () -> Unit, onSaved: (De
             repository = text(repository).trim('/'),
             branch = text(branch),
             token = token.text.toString().trim(),
+            privateKey = if (kind != "sftp") "" else typedKey.ifEmpty { heldKey },
+            // A new key does not take the old one's passphrase.
+            keyPassphrase = if (kind != "sftp") "" else passphrase.text.toString().ifEmpty { if (typedKey.isEmpty()) heldPassphrase else "" },
             allowPublic = allowPublic,
             driveSpace = driveSpace,
             nfs = NfsConfig(host = text(server), export = text(export), path = text(path), uid = text(uid).toIntOrNull() ?: NfsConfig.DEFAULT_ID, gid = text(gid).toIntOrNull() ?: NfsConfig.DEFAULT_ID),
@@ -620,7 +653,25 @@ fun DestinationSheet(existing: Destination?, onDismiss: () -> Unit, onSaved: (De
                         PresetPills(listOf("tls" to "TLS", "starttls" to "STARTTLS", "none" to "None"), security) { security = it }
                     }
                     SheetField(user, if (kind == "imap") "Email address or user name" else "User name")
-                    PasswordPill(password, "Password")
+                    PasswordPill(password, if (kind == "sftp") "Password, if it asks for one" else "Password")
+                    if (kind == "sftp") {
+                        val held = heldKey.isNotEmpty()
+                        KeyField(privateKey, if (held) "Private key saved. Type to replace" else "Private key, OpenSSH format, if it signs in with one")
+                        if (held || privateKey.text.isNotBlank()) {
+                            PasswordPill(passphrase, if (heldPassphrase.isNotEmpty() && privateKey.text.isBlank()) "Key passphrase saved. Type to replace" else "Key passphrase, if any")
+                        }
+                        keyProblem?.let { Text(it, color = palette.danger, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(horizontal = 6.dp)) }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            QuietButton("Choose a key file", Modifier.weight(1f), PassIcons.FileOpen, height = 48.dp) { pickKey.launch(arrayOf("*/*")) }
+                            if (held) {
+                                QuietButton("Remove the key", Modifier.weight(1f), PassIcons.Delete, palette.danger, height = 48.dp) {
+                                    heldKey = ""
+                                    heldPassphrase = ""
+                                    passphrase.clearText()
+                                }
+                            }
+                        }
+                    }
                     if (kind == "imap") SheetField(folder, "Mailbox, WM Pass backups if empty") else SheetField(path, "Folder on the server")
                     when (kind) {
                         "sftp" -> Hint("The server's key is remembered on the first connection. If it ever changes, WM Pass refuses to connect.")
@@ -728,6 +779,66 @@ fun DestinationSheet(existing: Destination?, onDismiss: () -> Unit, onSaved: (De
 private fun PresetPills(options: List<Pair<String, String>>, selected: String, onPick: (String) -> Unit) {
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         options.forEach { (id, name) -> Pill(name, selected == id) { onPick(id) } }
+    }
+}
+
+/** The private key in the file at [uri], or why it is not one. */
+private suspend fun readKeyFile(context: android.content.Context, uri: android.net.Uri): Result<String> = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+    runCatching {
+        val limit = 64 * 1024
+        val bytes = context.contentResolver.openInputStream(uri)?.use { input ->
+            // One past the limit is enough to know, whatever the size of the file picked by mistake.
+            val buffer = java.io.ByteArrayOutputStream()
+            val chunk = ByteArray(8 * 1024)
+            while (buffer.size() <= limit) {
+                val read = input.read(chunk)
+                if (read < 0) break
+                buffer.write(chunk, 0, read)
+            }
+            buffer.toByteArray()
+        } ?: error("That file could not be read.")
+        val text = bytes.decodeToString().trim()
+        bytes.fill(0)
+        check(bytes.size <= limit && ("PRIVATE KEY" in text || text.startsWith("PuTTY-User-Key-File"))) {
+            "That is not a private key. Choose the file without .pub at its end."
+        }
+        text
+    }
+}
+
+/** A key runs over many lines, which a one-line field would run together and break. */
+@Composable
+private fun KeyField(state: TextFieldState, placeholder: String) {
+    val colors = palette
+    val lines = androidx.compose.foundation.text.input.TextFieldLineLimits.MultiLine(minHeightInLines = 1, maxHeightInLines = 4)
+    // Said to be a password, so the keyboard neither learns it nor corrects it.
+    val typing = androidx.compose.foundation.text.KeyboardOptions(autoCorrectEnabled = false, keyboardType = androidx.compose.ui.text.input.KeyboardType.Password)
+    if (colors.flat) {
+        androidx.compose.material3.OutlinedTextField(
+            state = state,
+            modifier = Modifier.fillMaxWidth(),
+            label = { Text(placeholder) },
+            keyboardOptions = typing,
+            lineLimits = lines,
+        )
+        return
+    }
+    androidx.compose.foundation.layout.Box(
+        Modifier
+            .fillMaxWidth()
+            .clip(androidx.compose.foundation.shape.RoundedCornerShape(26.dp))
+            .background(colors.surface2)
+            .padding(horizontal = 20.dp, vertical = 16.dp),
+    ) {
+        if (state.text.isEmpty()) Text(placeholder, color = colors.textLow, style = MaterialTheme.typography.bodyLarge)
+        androidx.compose.foundation.text.BasicTextField(
+            state,
+            Modifier.fillMaxWidth(),
+            textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.text),
+            keyboardOptions = typing,
+            cursorBrush = androidx.compose.ui.graphics.SolidColor(colors.primary),
+            lineLimits = lines,
+        )
     }
 }
 

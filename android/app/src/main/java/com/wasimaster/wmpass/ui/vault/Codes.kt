@@ -132,6 +132,10 @@ private fun CodeCard(row: OtpRow, modifier: Modifier = Modifier) {
     var hotp by remember { mutableStateOf<String?>(null) }
     val code = row.code ?: hotp
     val prefs = shell.prefs
+    val copy = {
+        val asked = hotp
+        if (asked != null) shell.copyShownCode(asked) else shell.copySecret("Code") { Pass.code(row.id) }
+    }
     // Hidden codes show for a short while after a tap, then go again.
     var shownAt by remember { mutableStateOf(0L) }
     val hidden = prefs.codeHidden.value && shownAt == 0L
@@ -145,7 +149,7 @@ private fun CodeCard(row: OtpRow, modifier: Modifier = Modifier) {
     SwipeRow(
         modifier,
         if (colors.flat) androidx.compose.ui.graphics.RectangleShape else Shapes.card,
-        onCopy = if (code != null) ({ shell.copySecret("Code") { Pass.code(row.id) } }) else null,
+        onCopy = if (code != null) copy else null,
         onTrash = { shell.nav.navigate("edit/${row.id}") },
         rightIcon = PassIcons.ContentCopy,
         leftIcon = PassIcons.Edit,
@@ -159,7 +163,7 @@ private fun CodeCard(row: OtpRow, modifier: Modifier = Modifier) {
                 if (code != null) {
                     ink.splash(at)
                     shownAt = System.currentTimeMillis()
-                    shell.copySecret("Code") { Pass.code(row.id) }
+                    copy()
                 }
             }
             .padding(start = 16.dp, end = 18.dp, top = 15.dp, bottom = 15.dp),
@@ -188,8 +192,10 @@ private fun CodeCard(row: OtpRow, modifier: Modifier = Modifier) {
             } else {
                 QuietButton("Show the next code", height = 40.dp, tint = colors.primary) {
                     shell.launch {
-                        val reply = Pass.change("otp.hotp_next") { put("id", row.id) }
-                        hotp = reply.secret?.consumeText()
+                        shell.nextCode(row.id)?.let {
+                            hotp = it
+                            shownAt = System.currentTimeMillis()
+                        }
                     }
                 }
             }

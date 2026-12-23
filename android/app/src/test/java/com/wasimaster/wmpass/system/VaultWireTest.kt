@@ -10,6 +10,7 @@ import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class VaultWireTest {
@@ -86,6 +87,21 @@ class VaultWireTest {
         val expected = """[{"id":"a1","kind":"login","title":"GitHub","subtitle":"me@example.com","matches":true,"has_password":true,"has_code":true,"favourite":false},""" +
             """{"id":"w1","kind":"wifi","title":"Home","subtitle":"","matches":false,"has_password":false,"has_code":false,"favourite":true}]"""
         assertEquals(expected, rows)
+    }
+
+    @Test
+    fun aLongListComesInParts() {
+        val all = (0 until VaultWire.MOST_ROWS + 5).map { Summary(id = "$it", kind = "login", title = "$it") }
+        val (first, more) = VaultWire.part(all, 0)
+        assertEquals(VaultWire.MOST_ROWS, first.size)
+        assertTrue(more)
+        val (last, after) = VaultWire.part(all, VaultWire.MOST_ROWS)
+        assertEquals(all.takeLast(5), last)
+        assertFalse(after)
+        // Exactly full is not cut, and nothing lies past the end or before the start.
+        assertFalse(VaultWire.part(all.take(VaultWire.MOST_ROWS), 0).second)
+        assertEquals(emptyList<Summary>() to false, VaultWire.part(all, 900))
+        assertEquals(first, VaultWire.part(all, -3).first)
     }
 
     @Test

@@ -134,7 +134,7 @@ internal fun WidgetSettingsScreen() {
 private fun CodesPickSheet(prefs: Prefs, onDone: () -> Unit) {
     val colors = palette
     val entries by Pass.entries.collectAsStateWithLifecycle()
-    val withCodes = remember(entries) { entries.filter { it.hasOtp && !it.trashed }.sortedBy { it.title.lowercase() } }
+    val withCodes = remember(entries) { entries.filter { it.hasOtp && !it.hotp && !it.trashed }.sortedBy { it.title.lowercase() } }
     var chosen by remember { mutableStateOf(prefs.widgetCodes.toSet()) }
     PassSheet(onDismiss = onDone, title = "Codes on widgets") {
         Text(

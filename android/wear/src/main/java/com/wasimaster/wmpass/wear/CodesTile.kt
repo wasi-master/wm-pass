@@ -21,6 +21,7 @@ import kotlinx.coroutines.guava.future
 /**
  * The first code at a glance. A tile refreshes on the system's schedule rather than ours, so the
  * code carries a timeline: when it runs out the tile says so, rather than showing a dead code.
+ * With codes hidden until tapped on the phone, it shows only whose code it is.
  */
 class CodesTile : TileService() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -28,9 +29,12 @@ class CodesTile : TileService() {
     override fun onTileRequest(requestParams: RequestBuilders.TileRequest): ListenableFuture<TileBuilders.Tile> = scope.future {
         val now = System.currentTimeMillis()
         val answer = PhoneLink.items(this@CodesTile)
-        val first = (answer as? PhoneAnswer.Open)?.codes?.firstOrNull()
+        val open = answer as? PhoneAnswer.Open
+        val first = open?.codes?.firstOrNull()
         val timeline = TimelineBuilders.Timeline.Builder()
-        if (first != null) {
+        if (first != null && open.hidden) {
+            timeline.addTimelineEntry(TimelineBuilders.TimelineEntry.Builder().setLayout(layout(this@CodesTile, first.title, "Tap for the code")).build())
+        } else if (first != null) {
             val end = now + first.secondsLeft * 1000L
             timeline.addTimelineEntry(
                 TimelineBuilders.TimelineEntry.Builder()

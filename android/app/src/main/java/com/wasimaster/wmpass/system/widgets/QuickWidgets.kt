@@ -178,12 +178,8 @@ class GeneratorWidget : PassWidget() {
             else -> "password"
         }
         val title = if (copied) "Copied" else "New $what"
-        val seconds = prefs.clipboardSeconds
-        val hint = when {
-            !copied -> "Tap to copy one"
-            seconds > 0 -> "Cleared after $seconds s"
-            else -> "Stays on the clipboard"
-        }
+        // Never cleared: it is saved nowhere yet. See SecureClipboard.copyGenerated.
+        val hint = if (copied) "Stays on the clipboard" else "Tap to copy one"
         val icon = if (copied) R.drawable.ic_widget_check else R.drawable.ic_widget_generate
         WidgetFrame(colors, onClick = generateAction(), padding = 10.dp) {
             if (LocalSize.current.width < 120.dp) {

@@ -346,8 +346,34 @@ object Backups {
     const val SHARED_EXTENSION = ".wmshared"
     const val MANIFEST_EXTENSION = ".wmmanifest"
 
-    private fun stamp(): String =
-        SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).apply { timeZone = TimeZone.getTimeZone("UTC") }.format(Date())
+    private fun stampFormat() = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).apply { timeZone = TimeZone.getTimeZone("UTC") }
+
+    private fun stamp(): String = stampFormat().format(Date())
+
+    private val stamped = Regex("^${Regex.escape(PREFIX)}(\\d{8}-\\d{6})")
+
+    /**
+     * When the copy called [name] was made, from the stamp every client puts there, or null when it
+     * has none. A place's own time for a file is often when it was last moved, and some have none.
+     */
+    internal fun madeAt(name: String): Long? = stamped.find(name)?.let { found ->
+        runCatching { stampFormat().apply { isLenient = false }.parse(found.groupValues[1])?.time }.getOrNull()
+    }
+
+    /** The copies in [listing], newest first, each with the time it was made. */
+    internal fun newestFirst(listing: List<SinkEntry>): List<SinkEntry> =
+        listing.filter { it.name.startsWith(PREFIX) && it.name.endsWith(EXTENSION) }
+            .map { it.copy(modifiedAtMs = madeAt(it.name) ?: it.modifiedAtMs) }
+            .sortedWith(compareByDescending<SinkEntry> { it.modifiedAtMs }.thenByDescending { it.name })
+
+    /**
+     * [sink], with the time in its name on every copy the place has no time for, as Git never does.
+     * Rotation goes by time, and with none it would delete the newest of the older copies.
+     */
+    internal fun withTimes(sink: BackupSink): BackupSink = object : BackupSink by sink {
+        override suspend fun list(): Result<List<SinkEntry>> =
+            sink.list().map { all -> all.map { if (it.modifiedAtMs > 0) it else it.copy(modifiedAtMs = madeAt(it.name) ?: 0) } }
+    }
 
     private fun prefs(context: Context) = context.getSharedPreferences("backup", Context.MODE_PRIVATE)
 
@@ -377,7 +403,7 @@ object Backups {
             if (destination.remote && !NetAccess.allowed(context)) error("Network features are turned off.")
             val payload = Pass.bundle()
             pipeline.run(
-                Destinations.sink(context, destination),
+                withTimes(Destinations.sink(context, destination)),
                 payload,
                 stamp(),
                 keep(context),
@@ -394,9 +420,7 @@ object Backups {
 
     /** The copies at a place, newest first. */
     suspend fun copies(context: Context, destination: Destination): Result<List<SinkEntry>> = withContext(Dispatchers.IO) {
-        Destinations.sink(context, destination).list().map { all ->
-            all.filter { it.name.startsWith(PREFIX) && it.name.endsWith(EXTENSION) }.sortedByDescending { it.modifiedAtMs.takeIf { t -> t > 0 } ?: 0 }
-        }
+        Destinations.sink(context, destination).list().map(::newestFirst)
     }
 
     suspend fun read(context: Context, destination: Destination, entry: SinkEntry): ByteArray = withContext(Dispatchers.IO) {
@@ -581,6 +605,12 @@ object SharedVaults {
 
     fun setPlace(context: Context, file: String, destination: Destination) =
         folderPrefs(context).edit().putString(file, destination.id).apply()
+
+    /** Forgets where a shared vault was, once this vault has left it. */
+    fun dropPlace(context: Context, file: String) = folderPrefs(context).edit().remove(file).apply()
+
+    /** Forgets every place, on a wipe. */
+    fun forget(context: Context) = folderPrefs(context).edit().clear().apply()
 
     private suspend fun read(context: Context, place: Destination, name: String): ByteArray {
         val sink = Destinations.sink(context, place)

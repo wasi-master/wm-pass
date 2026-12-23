@@ -15,6 +15,7 @@ class PassApplication : Application() {
         // Only where to read it from: the guide is parsed the first time it is needed.
         com.wasimaster.wmpass.ui.help.Help.attach(this)
         com.wasimaster.wmpass.system.Accounts.load(this)
+        com.wasimaster.wmpass.system.Accounts.follow(this)
         com.wasimaster.wmpass.system.Destinations.load(this)
         // After the places, so the Backups widget has them; it redraws every widget locked first.
         com.wasimaster.wmpass.system.widgets.WidgetFeed.start(this)
@@ -32,12 +33,15 @@ class PassApplication : Application() {
         // Sync places and paired devices on this network keep up by themselves while the vault is open.
         com.wasimaster.wmpass.system.FileSync.startAuto(this)
         com.wasimaster.wmpass.system.Lan.startAuto(this)
+        Pass.onLock += { com.wasimaster.wmpass.system.BreachCheck.vaultClosed() }
         // A wipe takes what is kept beside the vault too: a duress password must not leave
         // the addresses of the backups and accounts behind.
         Pass.onWipe += {
             com.wasimaster.wmpass.system.Sealed.wipe(this)
             com.wasimaster.wmpass.system.Destinations.forget()
+            com.wasimaster.wmpass.system.SharedVaults.forget(this)
             com.wasimaster.wmpass.system.Accounts.forget(this)
+            com.wasimaster.wmpass.system.BreachCheck.forget(this)
             com.wasimaster.wmpass.system.widgets.WidgetFeed.forget(this)
             androidx.work.WorkManager.getInstance(this).cancelAllWork()
         }

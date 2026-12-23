@@ -64,6 +64,9 @@ sealed interface UnlockResult {
     data object HardLocked : UnlockResult
 }
 
+/** A backup holds another copy of something already on this phone, and putting it in place would write over it. */
+class AlreadyHere : IllegalStateException("A vault in this backup is already on this phone, and the two differ.")
+
 data class NeededFactor(val kind: String, val credentialId: String? = null, val salt: String? = null, val challenge: String? = null, val slot: Int? = null)
 
 /**
@@ -119,6 +122,9 @@ object Pass {
     /** Run on a wipe, so that what the app keeps beside the vault goes with it. */
     val onWipe = mutableListOf<() -> Unit>()
 
+    /** Run once the vault has locked, for what the app holds in memory about what was in it. */
+    val onLock = mutableListOf<() -> Unit>()
+
     /** The vault this one was opened from, while inside a nested or shared one. */
     private class Outer(val handle: Long, val file: File?, val state: LockState)
 
@@ -144,6 +150,7 @@ object Pass {
             device = SecureRandom().nextInt().let { if (it == 0) 1 else it }
             prefs.edit().putInt("device", device).apply()
         }
+        mutableWait.value = prefs.getLong("retry_at", 0)
         Engine.start(device)
         vaultDir.mkdirs()
         mutableState.value = if (vaultFiles().isEmpty()) LockState.NoVault else LockState.Locked
@@ -248,8 +255,21 @@ object Pass {
         mutableState.value = LockState.Unlocked(name, target.name, readOnly)
     }
 
-    /** When typing a password next becomes allowed, or 0. */
+    private val mutableWait = MutableStateFlow(0L)
+
+    /** When the wait at the door ends, for a door on screen to follow. It may have ended already. */
+    val waitUntil: StateFlow<Long> = mutableWait.asStateFlow()
+
+    /** When the door next takes a password or a fingerprint, or 0. */
     fun retryAt(): Long = prefs.getLong("retry_at", 0).takeIf { it > System.currentTimeMillis() } ?: 0
+
+    /** Refuses every way in for an hour. On disk before anything else happens, as the app may be closed next. */
+    @SuppressLint("ApplySharedPref")
+    private fun refuseForAnHour() {
+        val at = System.currentTimeMillis() + 3_600_000L
+        prefs.edit().putLong("retry_at", at).commit()
+        mutableWait.value = at
+    }
 
     private fun noteFailure(): Long {
         val fails = prefs.getInt("fails", 0) + 1
@@ -257,16 +277,29 @@ object Pass {
         val wait = if (fails <= 5) 0L else minOf(30_000L shl minOf(fails - 6, 5), 900_000L)
         val at = if (wait == 0L) 0L else System.currentTimeMillis() + wait
         prefs.edit().putInt("fails", fails).putLong("retry_at", at).apply()
+        mutableWait.value = at
         return at
     }
 
     private fun noteSuccess() {
         prefs.edit().remove("fails").remove("retry_at").apply()
+        mutableWait.value = 0
     }
+
+    /**
+     * The vault files in the order a password is tried on them. What was brought here last goes
+     * first: when an older copy opens with the same password, the one just asked for still opens.
+     */
+    private fun doorFiles(): List<File> {
+        val arrived = prefs.getStringSet("arrived", null).orEmpty()
+        return vaultFiles().sortedBy { it.name !in arrived }
+    }
+
+    private fun noteArrived(names: Set<String>) = prefs.edit().putStringSet("arrived", names).apply()
 
     suspend fun unlock(password: ByteArray, factors: List<Pair<String, ByteArray>> = emptyList()): UnlockResult {
         retryAt().takeIf { it != 0L }?.let { return UnlockResult.Waiting(it) }
-        val files = vaultFiles()
+        val files = doorFiles()
         val blobs = factors.map { it.second } + files.map { it.readBytes() }
         val reply = Engine.call(
             "vault.open",
@@ -292,7 +325,7 @@ object Pass {
                     UnlockResult.Wrong(0)
                 }
                 else -> {
-                    prefs.edit().putLong("retry_at", System.currentTimeMillis() + 3_600_000L).apply()
+                    refuseForAnHour()
                     UnlockResult.HardLocked
                 }
             }
@@ -312,8 +345,13 @@ object Pass {
         }
     }
 
-    /** Opens with a key the phone's secure hardware just gave back. */
-    suspend fun unlockWithKey(key: ByteArray, fileName: String) {
+    /**
+     * Opens with a key the phone's secure hardware just gave back. A wait holds this back too,
+     * whatever began it, and stays as it was: a door that refused only passwords would show that a
+     * lockout password was typed.
+     */
+    suspend fun unlockWithKey(key: ByteArray, fileName: String): UnlockResult {
+        retryAt().takeIf { it != 0L }?.let { return UnlockResult.Waiting(it) }
         val target = File(vaultDir, fileName)
         val reply = Engine.call("vault.open_key", secret = key, blobs = listOf(target.readBytes()))
         noteSuccess()
@@ -321,6 +359,7 @@ object Pass {
         adopt(obj["handle"]!!.jsonPrimitive.long, target)
         afterOpen(target.name, obj["generation"]!!.jsonPrimitive.long)
         showOpen(obj["name"]!!.jsonPrimitive.content, target, obj["read_only"]?.jsonPrimitive?.boolean == true)
+        return UnlockResult.Opened
     }
 
     private suspend fun afterOpen(name: String, generation: Long) {
@@ -328,7 +367,7 @@ object Pass {
         rollbackWarning.value = generation < seen
         if (generation > seen) prefs.edit().putLong("seen_$name", generation).apply()
         val swept = Engine.call("vault.sweep", handle).obj["delete_blobs"]?.jsonArray.orEmpty()
-        swept.forEach { deleteBlob(it.jsonPrimitive.content) }
+        drop(swept.map { it.jsonPrimitive.content })
         if (swept.isNotEmpty()) scheduleSave()
         refresh()
     }
@@ -350,12 +389,19 @@ object Pass {
         mutableFolders.value = emptyList()
         mutableTagIcons.value = emptyMap()
         mutableState.value = if (vaultFiles().isEmpty()) LockState.NoVault else LockState.Locked
+        onLock.forEach { runCatching { it() } }
     }
 
-    /** A panic: locked at once, and every password refused for an hour. */
+    /**
+     * A panic: locked at once, and every way in refused for an hour. The wait comes first, so the
+     * door that appears already has it, and so does the next start if the app is closed midway.
+     */
     suspend fun panic() {
-        lock()
-        prefs.edit().putLong("retry_at", System.currentTimeMillis() + 3_600_000L).apply()
+        try {
+            refuseForAnHour()
+        } finally {
+            lock()
+        }
     }
 
     suspend fun wipe() = wipeEverything()
@@ -368,6 +414,8 @@ object Pass {
         linkedDir.deleteRecursively()
         vaultDir.mkdirs()
         prefs.edit().clear().apply()
+        mutableWait.value = 0
+        dropped.clear()
         onWipe.forEach { runCatching { it() } }
         handle = 0
         file = null
@@ -396,7 +444,9 @@ object Pass {
         childWriter?.let { writer ->
             val active = handle.takeIf { it != 0L } ?: return
             childBefore?.let { runCatching { it() } }
-            writer(Engine.call("vault.save", active).blobs[0])
+            val reply = Engine.call("vault.save", active)
+            writer(reply.blobs[0])
+            deleteDropped(reply)
             refresh()
             return
         }
@@ -411,6 +461,7 @@ object Pass {
         val active = handle.takeIf { it != 0L } ?: return
         val reply = Engine.call("vault.save", active)
         target.writeAtomically(reply.blobs[0])
+        deleteDropped(reply)
         prefs.edit().putLong("seen_${target.name}", reply.obj["generation"]!!.jsonPrimitive.long).apply()
         coverTracks(target)
         afterSave?.invoke()
@@ -503,7 +554,20 @@ object Pass {
         { if (ids != null) putJsonArray("ids") { ids.forEach { add(it) } } },
     )
 
+    /** The code showing now, for a code that changes with the time. [takeCode] hands out either kind. */
     suspend fun code(id: String): SecretBytes = Engine.call("otp.code", handle, { put("id", id) }).secret!!
+
+    /**
+     * The code to hand out when a person asks for one. A counter-based code is used up by this, so
+     * the counter is on disk before the code leaves: otherwise the same one could come out again.
+     * A read-only vault refuses.
+     */
+    suspend fun takeCode(id: String): SecretBytes {
+        if (!detail(id).hotp) return code(id)
+        val code = change("otp.hotp_next") { put("id", id) }.secret!!
+        flush()
+        return code
+    }
 
     suspend fun health(
         breached: Map<String, Long> = emptyMap(),
@@ -572,15 +636,45 @@ object Pass {
         args: JsonObjectBuilder.() -> Unit = {},
     ): EngineReply {
         val reply = Engine.call(method, handle, args, secret, blobs)
-        reply.obj["delete_blobs"]?.jsonArray?.forEach { deleteBlob(it.jsonPrimitive.content) }
+        reply.obj["delete_blobs"]?.jsonArray?.let { gone -> drop(gone.map { it.jsonPrimitive.content }) }
         refresh()
         scheduleSave()
         return reply
     }
 
-    private fun deleteBlob(name: String) {
-        val folder = file?.name ?: return
-        File(blobDir(folder), name).delete()
+    /**
+     * Gives the open vault another name and saves it. The name belongs to this copy of the vault:
+     * syncing merges the items and leaves each device's name as it is.
+     */
+    suspend fun rename(name: String) {
+        val open = mutableState.value as? LockState.Unlocked ?: return
+        change("vault.rename") { put("name", name) }
+        flush()
+        val said = name.trim()
+        if (mutableChild.value != null) mutableChild.value = said
+        mutableState.compareAndSet(open, open.copy(name = said))
+    }
+
+    /** Files of attachments that are gone from the vault, to delete once it is saved without them. */
+    private val dropped: MutableSet<File> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+
+    private fun drop(names: List<String>) {
+        val folder = blobFolder() ?: return
+        names.forEach { dropped += File(folder, it) }
+    }
+
+    /**
+     * Deletes the files behind attachments the vault just [saved] no longer lists. Items merged
+     * into one share theirs with the ones that went to the trash, so a file any item still lists
+     * stays.
+     */
+    private fun deleteDropped(saved: EngineReply) {
+        val folder = blobFolder() ?: return
+        val held = saved.obj["blobs"]?.jsonArray.orEmpty().mapTo(HashSet()) { it.jsonPrimitive.content }
+        dropped.filter { it.parentFile == folder && it.name !in held }.forEach {
+            it.delete()
+            dropped -= it
+        }
     }
 
     suspend fun addAttachment(id: String, name: String, mime: String, plain: ByteArray) {
@@ -641,6 +735,7 @@ object Pass {
         )
         File(vaultDir, randomHex(16)).writeAtomically(chaff.blobs[0])
         vaultFiles().forEach { it.setLastModified(FILE_TIME_MS) }
+        noteArrived(setOf(name))
         if (handle == 0L) mutableState.value = LockState.Locked
     }
 
@@ -687,6 +782,18 @@ object Pass {
     fun linkedFile(id: String) = File(linkedDir, id)
 
     suspend fun writeLinked(id: String, bytes: ByteArray) = linkedFile(id).writeAtomically(bytes)
+
+    /**
+     * Takes a nested or shared vault out of this one for good, or gives up waiting to join one.
+     * Its file goes only once this vault is saved without it, so a save that fails cannot leave a
+     * vault listed with nothing behind it.
+     */
+    suspend fun forgetLinked(id: String) {
+        change("linked.forget") { put("file", id) }
+        flush()
+        linkedFile(id).delete()
+        blobDir(id).deleteRecursively()
+    }
 
     /**
      * Shows a nested or shared vault through the same screens. The vault it was opened from
@@ -789,24 +896,38 @@ object Pass {
     private fun isVaultFile(bytes: ByteArray) =
         bytes.size > 4 && bytes[0] == 'W'.code.toByte() && bytes[1] == 'M'.code.toByte() && bytes[2] == 'P'.code.toByte() && bytes[3] == 'V'.code.toByte()
 
-    /** Puts a vault file or a backup in place at the door. The password decides what opens. */
-    suspend fun restore(bytes: ByteArray) {
+    private fun placeFor(entry: String): File {
+        val parts = entry.split('/')
+        return when (parts[0]) {
+            "vaults" -> File(vaultDir, parts[1])
+            "linked" -> File(linkedDir, parts[1])
+            else -> File(blobDir(parts[1]), parts[2])
+        }
+    }
+
+    /**
+     * Puts a vault file or a backup in place at the door. The password decides what opens. A lone
+     * vault file goes in beside what is here. A backup keeps the names its files had, so one of the
+     * vault already here would take its place, with whatever changed since: that throws
+     * [AlreadyHere] until [replace] says to.
+     */
+    suspend fun restore(bytes: ByteArray, replace: Boolean = false) {
         if (isVaultFile(bytes)) {
             adoptFile(bytes)
             return
         }
         val files = unbundle(bytes)
         require(files.any { it.first.startsWith("vaults/") }) { "That is not a WM Pass backup." }
-        files.forEach { (name, data) ->
-            val parts = name.split('/')
-            val target = when (parts[0]) {
-                "vaults" -> File(vaultDir, parts[1])
-                "linked" -> File(linkedDir, parts[1])
-                else -> File(blobDir(parts[1]), parts[2])
-            }
-            target.writeAtomically(data)
+        val clashing = files.filter { (name, data) ->
+            !name.startsWith("blobs/") && placeFor(name).let { it.exists() && !it.readBytes().contentEquals(data) }
         }
+        if (clashing.isNotEmpty() && !replace) throw AlreadyHere()
+        // The vaults last, so one cut off halfway is never there without its attachments.
+        files.sortedBy { it.first.startsWith("vaults/") }.forEach { (name, data) -> placeFor(name).writeAtomically(data) }
         vaultFiles().forEach { it.setLastModified(FILE_TIME_MS) }
+        // The older copy was asked for, so it is not a file someone put back behind the person's back.
+        prefs.edit().apply { clashing.forEach { remove("seen_${it.first.substringAfter('/')}") } }.apply()
+        noteArrived(files.filter { it.first.startsWith("vaults/") }.mapTo(HashSet()) { it.first.substringAfter('/') })
         if (handle == 0L) mutableState.value = LockState.Locked
     }
 
@@ -871,6 +992,7 @@ object Pass {
         Engine.call("vault.change_password", handle, { put("index", 0) }, secret = password)
         saveNow()
         writeChaff(File(vaultDir, randomHex(16)), target.length())
+        noteArrived(setOf(target.name))
         refresh()
         showOpen(obj["name"]!!.jsonPrimitive.content, target, false)
     }

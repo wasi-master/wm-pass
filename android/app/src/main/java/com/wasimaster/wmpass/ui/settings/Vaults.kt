@@ -83,7 +83,7 @@ private fun PlacePicker(chosen: Destination?, onPick: (Destination) -> Unit) {
 
 /** A code on screen, as a QR and as text to send by any means. */
 @Composable
-private fun CodeCard(code: String, caption: String) {
+internal fun CodeCard(code: String, caption: String) {
     val colors = palette
     val shell = LocalShell.current
     if (qrFits(code)) QrCode(code, Modifier.padding(horizontal = 30.dp))
@@ -108,6 +108,7 @@ fun VaultsScreen() {
     // The vault that last failed to open, by its file, with the words for why. They show under its row.
     var problem by remember { mutableStateOf<Pair<String, String>?>(null) }
     var chosen by remember { mutableStateOf<JsonObject?>(null) }
+    var forgetting by remember { mutableStateOf<JsonObject?>(null) }
     LaunchedEffect(tick, child) {
         links = runCatching { (Pass.plainCall("linked.list").json as JsonArray).map { it.jsonObject } }.getOrDefault(emptyList())
     }
@@ -188,6 +189,11 @@ fun VaultsScreen() {
                                     chosen = link
                                     sheet = "people"
                                 }
+                            }
+                            if (opening != file) {
+                                val name = link["name"]!!.jsonPrimitive.content
+                                val label = if (pending) "Stop waiting for this invitation" else if (shared) "Leave $name" else "Remove $name"
+                                RowIconButton(PassIcons.Delete, label) { forgetting = link }
                                 Spacer(Modifier.width(12.dp))
                             }
                         }
@@ -223,6 +229,48 @@ fun VaultsScreen() {
         }
         "accept" -> chosen?.let { link -> AcceptSheet(link, { sheet = null }) { tick++ } }
         "people" -> chosen?.let { link -> PeopleSheet(link) { sheet = null } }
+    }
+    forgetting?.let { link ->
+        val file = link["file"]!!.jsonPrimitive.content
+        val name = link["name"]!!.jsonPrimitive.content
+        val shared = link["shared"]!!.jsonPrimitive.boolean
+        val (title, body, action) = when {
+            link["pending"]!!.jsonPrimitive.boolean -> Triple(
+                "Stop waiting for this invitation?",
+                "The code you made stops working. To join later, make a new one and send that.",
+                "Stop waiting",
+            )
+            !shared -> Triple(
+                "Remove $name?",
+                "Everything in it is deleted for good, not moved to the trash. It goes from your other devices too, once they sync.",
+                "Remove it",
+            )
+            link["owner"]!!.jsonPrimitive.boolean -> Triple(
+                "Leave $name?",
+                "You made this one. The others can go on using it, but nobody can add or remove people after you leave, and you cannot come back.",
+                "Leave it",
+            )
+            else -> Triple(
+                "Leave $name?",
+                "It goes from this vault and your other devices. The others go on using it, and coming back takes a new invitation from its owner.",
+                "Leave it",
+            )
+        }
+        ConfirmSheet(title, body, action, onDismiss = { forgetting = null }) {
+            problem = null
+            scope.launch {
+                try {
+                    Pass.forgetLinked(file)
+                    if (shared) SharedVaults.dropPlace(context, file)
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (failure: Exception) {
+                    problem = file to ((failure as? NativeFailure)?.message ?: sinkProblem(failure))
+                    shell.haptics.reject()
+                }
+                tick++
+            }
+        }
     }
 }
 

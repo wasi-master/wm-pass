@@ -2,6 +2,8 @@ package com.wasimaster.wmpass
 
 import com.wasimaster.wmpass.app.Prefs
 import com.wasimaster.wmpass.ui.help.Help
+import com.wasimaster.wmpass.ui.settings.SearchIndex
+import com.wasimaster.wmpass.ui.settings.searchRows
 import com.wasimaster.wmpass.ui.help.figureIcon
 import com.wasimaster.wmpass.ui.help.previews.hasPreview
 import org.junit.Assert.assertEquals
@@ -55,6 +57,27 @@ class HelpTest {
         assertTrue("These settings have no setting.<key> topic for Android: $missing", missing.isEmpty())
     }
 
+    /** Search finds every setting that has a page on the phone, by the row's own title and on its page. */
+    @Test
+    fun everySettingIsFoundBySearch() {
+        val rows = SearchIndex.map { it.route to it.title }.toSet()
+        val missing = Help.topics
+            .filter { it.kind == "setting" && it.page != null }
+            .map { "settings/${it.page}" to (OwnTitles[it.id] ?: it.title) }
+            .filter { it !in rows }
+        assertTrue("These settings have no row in SearchIndex: $missing", missing.isEmpty())
+        // The list's keys are a route and a title, so two rows alike would crash it.
+        assertEquals(SearchIndex.size, rows.size)
+    }
+
+    @Test
+    fun searchLeavesOutTheVaultFilesOwnRowsInsideAnother() {
+        val inside = searchRows(inside = true).map { it.title }
+        assertTrue("Emergency kit" !in inside && "Unlock with fingerprint" !in inside)
+        assertTrue("Lock after leaving the app" in inside)
+        assertTrue("Emergency kit" in searchRows(inside = false).map { it.title })
+    }
+
     @Test
     fun everyFigureIconHasAGlyph() {
         val missing = Help.file.figures.flatMap { figure -> figure.rows.flatten().mapNotNull { box -> box.icon?.takeIf { figureIcon(it) == null }?.let { "${figure.id}: $it" } } }
@@ -77,6 +100,9 @@ class HelpTest {
     }
 
     companion object {
+        /** Settings whose row on the phone is worded for the phone. */
+        private val OwnTitles = mapOf("setting.sync_skip" to "Settings that stay on this phone")
+
         /**
          * Keys that are the app's own memory rather than something a person sets, or that have no
          * row on the phone. Each says where its explanation lives instead.
@@ -91,8 +117,6 @@ class HelpTest {
             "health_hidden",
             // Which folds on a settings page were left open.
             "folds_open",
-            // No switch on the phone: a page that needs the network asks, and feature.network explains.
-            "network_allowed",
             // Whether the vault list still offers, once, to be the autofill service.
             "autofill_nudge",
             // What the guide itself has shown on this phone.

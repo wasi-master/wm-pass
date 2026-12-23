@@ -30,6 +30,8 @@ data class Summary(
     val trashed: Boolean = false,
     @SerialName("has_password") val hasPassword: Boolean = false,
     @SerialName("has_otp") val hasOtp: Boolean = false,
+    /** Its code is counter-based: each one handed out is used up. */
+    val hotp: Boolean = false,
     @SerialName("has_passkey") val hasPasskey: Boolean = false,
     val attachments: Int = 0,
     @SerialName("modified_ms") val modifiedMs: Long = 0,
@@ -141,6 +143,8 @@ data class Detail(
     @SerialName("has_notes") val hasNotes: Boolean = false,
     val sites: List<JsonElement> = emptyList(),
     val otp: OtpView? = null,
+    /** Its code is counter-based: each one handed out is used up. */
+    val hotp: Boolean = false,
     val passkeys: List<PasskeyView> = emptyList(),
     @SerialName("attachment_list") val attachmentList: List<AttachmentView> = emptyList(),
     val links: List<String> = emptyList(),
