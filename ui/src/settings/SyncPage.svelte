@@ -1,5 +1,6 @@
 <script lang="ts">
   import Btn from '../parts/Btn.svelte';
+  import Dialog from '../parts/Dialog.svelte';
   import Group from '../parts/Group.svelte';
   import IconBtn from '../parts/IconBtn.svelte';
   import Row from '../parts/Row.svelte';
@@ -12,15 +13,19 @@
   import { help } from '../help/help.svelte';
   import { PAGES } from './pages';
   import Toggle from './Toggle.svelte';
-  import { accounts, type AccountRef } from './accounts.svelte';
+  import { accountHost, accounts, type AccountRef } from './accounts.svelte';
   import AddAccount from './AddAccount.svelte';
   import LanSection from './LanSection.svelte';
   import PlaceDialog from './PlaceDialog.svelte';
-  import { places } from './places.svelte';
+  import PlaceMenu from './PlaceMenu.svelte';
+  import { places, type Place } from './places.svelte';
 
   let refreshing = $state(false);
   let addingAccount = $state(false);
   let addingPlace = $state(false);
+  let managing = $state<AccountRef | null>(null);
+  let editing = $state<AccountRef | null>(null);
+  let placeOpen = $state<Place | null>(null);
   let fileSyncing = $state(false);
   let fileMessage = $state<string | null>(null);
 
@@ -53,11 +58,31 @@
   async function syncFiles() {
     fileSyncing = true;
     await places.syncNow();
-    fileMessage = places.syncProblem ?? 'Up to date.';
+    fileMessage = pass.desktop ? 'The desktop app syncs the vault it has open.' : (places.syncProblem ?? 'Up to date.');
     fileSyncing = false;
   }
 
+  /** A place that failed last time says why, while it is one this vault syncs through. */
+  const failedAt = (place: Place) => (place.sync ? places.runs[place.id]?.problem : null);
+
+  function detailOf(item: AccountRef) {
+    const where = item.kind === 'kdbx' ? accountHost(item) : [item.email, accountHost(item)].filter(Boolean).join(' on ');
+    return item.opened === false ? `${where}. Not signed in yet` : where;
+  }
+
+  function openAccount(item: AccountRef) {
+    managing = null;
+    accounts.signInNext(item.id);
+    void pass.lock();
+  }
+
+  function change(item: AccountRef) {
+    managing = null;
+    editing = item;
+  }
+
   async function remove(item: AccountRef) {
+    managing = null;
     const yes = await overlays.ask({ title: `Remove ${item.label}?`, body: 'WM Pass forgets this account on this computer, with its offline copy. Nothing on the server or in the file changes.', action: 'Remove', danger: true });
     if (yes) await accounts.remove(item.id);
   }
@@ -81,7 +106,7 @@
   <Group title="Through a folder or server" help="group.sync.files" anchor="group:sync.places">
     <div class="set-body"><p class="dim">Each device leaves its own encrypted copy there and merges the others. Pick any place you set up for backups.</p></div>
     {#each places.list as place (place.id)}
-      <Row title={place.label} icon={place.kind === 'folder' ? 'folder' : 'cloud_sync'}>
+      <Row title={place.label} sub={failedAt(place) ?? (place.sync ? 'Syncs this vault' : 'Not used for sync')} failed={!!failedAt(place)} icon={place.kind === 'folder' ? 'folder' : 'cloud_sync'} onclick={() => (placeOpen = place)}>
         <Switch checked={place.sync} label="Sync through {place.label}" onchange={(on) => places.put({ ...place, sync: on })} />
       </Row>
     {/each}
@@ -112,7 +137,7 @@
 <Group title="Accounts held elsewhere" help="group.sync.accounts" anchor="group:sync.accounts">
   <div class="set-body"><p class="dim">Open a KeePass file where it is, or sign in to Bitwarden, Vaultwarden or a WM Pass server. They appear on the door beside this vault.</p></div>
   {#each accounts.list as item (item.id)}
-    <Row title={item.label} sub={item.kind === 'kdbx' ? 'KeePass file' : item.server || 'bitwarden.com'} icon={item.kind === 'kdbx' ? 'key' : 'sync'} onclick={() => remove(item)} />
+    <Row title={item.label} sub={detailOf(item)} icon={item.kind === 'kdbx' ? 'key' : 'sync'} chevron onclick={() => (managing = item)} />
   {/each}
   <Row title="Add an account" help="action.add_account" icon="add" chevron onclick={() => (addingAccount = true)} />
 </Group>
@@ -121,9 +146,26 @@
   <Row title="Nested and shared vaults" sub="Separate spaces, and vaults you share with family" icon="family_restroom" chevron onclick={() => ui.go('settings/vaults')} />
 </Group>
 
-<Group title="Hand over one item">
-  <Row title="Receive an item" sub="Show a code to the other device" icon="qr_code_scanner" chevron onclick={() => ui.go('settings/receive')} />
-</Group>
+{#if host().lan}
+  <!-- The browser's engine has none of the calls between two devices, this one included. -->
+  <Group title="Hand over one item">
+    <Row title="Receive an item" sub="Show a code to the other device" icon="qr_code_scanner" chevron onclick={() => ui.go('settings/receive')} />
+  </Group>
+{/if}
 
 {#if addingAccount}<AddAccount onclose={() => (addingAccount = false)} />{/if}
+{#if editing}<AddAccount existing={editing} onclose={() => (editing = null)} />{/if}
+{#if managing}
+  {@const item = managing}
+  <Dialog title={item.label} onclose={() => (managing = null)}>
+    <div style="border:1px solid var(--hair);border-radius:var(--r-m);overflow:hidden">
+      {#if pass.account !== item.id}
+        <Row title="Open it now" sub="Locks this vault, and the unlock screen asks for the account's password" icon="lock_open" chevron onclick={() => openAccount(item)} />
+      {/if}
+      <Row title="Change the details" sub={item.kind === 'kdbx' ? 'Its name, or another file' : 'Its name, email or server'} icon="edit" chevron onclick={() => change(item)} />
+      <Row title="Remove" sub="Forget it on this device" icon="delete" danger chevron onclick={() => remove(item)} />
+    </div>
+  </Dialog>
+{/if}
+{#if placeOpen}<PlaceMenu place={placeOpen} onclose={() => (placeOpen = null)} />{/if}
 {#if addingPlace}<PlaceDialog onclose={() => (addingPlace = false)} />{/if}

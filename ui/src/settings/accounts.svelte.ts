@@ -3,6 +3,7 @@
 
 import { host } from '../engine/host';
 import { pass } from '../engine/pass.svelte';
+import { sentence } from '../engine/text';
 import { overlays } from '../parts/floating.svelte';
 import { keepassAnswer } from './hardware';
 import { online } from './net.svelte';
@@ -16,6 +17,20 @@ export interface AccountRef {
   email: string;
   /** Where a KeePass file is. Empty when the app keeps the only copy itself. */
   uri: string;
+  /** False until it has been signed in to once, so the door can offer to fix a setup that never worked. */
+  opened?: boolean;
+}
+
+/** Where an account lives, in a few words. */
+export function accountHost(ref: AccountRef): string {
+  if (ref.kind === 'kdbx') return 'KeePass file';
+  if (ref.server) return URL.canParse(ref.server) ? new URL(ref.server).host : ref.server;
+  return ref.region === 'eu' ? 'bitwarden.eu' : 'bitwarden.com';
+}
+
+/** Whether two setups reach the same account, whatever each is called. */
+export function sameAccount(a: AccountRef, b: AccountRef): boolean {
+  return a.server === b.server && a.region === b.region && a.email === b.email && a.uri === b.uri;
 }
 
 const SETTINGS = 'accounts';
@@ -46,6 +61,12 @@ function platform() {
   ];
   const browser = browsers.find(([, test]) => test.test(navigator.userAgent))?.[0] ?? 'other';
   return `${browser}-${host().kind === 'extension' ? 'extension' : 'browser'}`;
+}
+
+/** Words for a server that did not answer. A page can reach only servers that allow it, and the browser does not say when that is why. */
+export function serverProblem(failure: any): string {
+  const said = sentence(failure?.message ?? '') || 'The server could not be reached.';
+  return failure?.code === 'network' && online() && host().kind === 'web' ? `${said} A server has to allow requests from this page before it can be used here.` : said;
 }
 
 class Accounts {
@@ -101,6 +122,28 @@ class Accounts {
   async add(ref: AccountRef) {
     this.list = [...this.list.filter((a) => a.id !== ref.id), ref];
     await this.store();
+  }
+
+  /** Changes an account in the list. An offline copy from another address or email goes, as it would not open with these. */
+  async update(ref: AccountRef) {
+    const old = this.list.find((a) => a.id === ref.id);
+    if (!old) return this.add(ref);
+    if (!sameAccount(old, ref)) await host().removeFile(`${FOLDER}/${ref.id}.cache`);
+    this.list = this.list.map((a) => (a.id === ref.id ? ref : a));
+    await this.store();
+  }
+
+  /**
+   * Whether a Bitwarden-compatible server answers at this address, before the account is kept.
+   * Null when it does, or the words to show. It cannot tell whether the email has an account.
+   */
+  async checkServer(server: string, region: string, email: string): Promise<string | null> {
+    try {
+      await pass.engine('bitwarden.check', { server, region, email }, { online: online() });
+      return null;
+    } catch (failure: any) {
+      return serverProblem(failure);
+    }
   }
 
   async remove(id: string) {
@@ -195,7 +238,7 @@ class Accounts {
       await pass.reload();
       this.syncProblem = null;
     } catch (failure: any) {
-      this.syncProblem = failure.message ?? 'The server could not be reached.';
+      this.syncProblem = serverProblem(failure);
     }
   }
 
@@ -203,7 +246,9 @@ class Accounts {
     await (ref.kind === 'kdbx'
       ? this.openKdbx(ref, password, options.keyFile ?? null, options.slot ?? 0)
       : this.openBitwarden(ref, password, options.code ?? null, options.deviceCode ?? false));
-    if (this.last !== ref.id) {
+    const unopened = this.list.some((a) => a.id === ref.id && a.opened === false);
+    if (unopened) this.list = this.list.map((a) => (a.id === ref.id ? { ...a, opened: true } : a));
+    if (unopened || this.last !== ref.id) {
       this.last = ref.id;
       await this.store();
     }

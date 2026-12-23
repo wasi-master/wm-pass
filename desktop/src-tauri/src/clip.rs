@@ -39,21 +39,46 @@ fn set_hidden(board: &mut Clipboard, text: &str) -> Result<(), arboard::Error> {
     board.set().exclude_from_history().text(text)
 }
 
+/// A copy waiting to be cleared: which one it is, and a hash of what it put there.
+struct Pending {
+    generation: u64,
+    fingerprint: blake3::Hash,
+}
+
+/// The last copy, while its timer runs. A later copy or a clear takes its place, so an old timer
+/// finds nothing of its own here.
+static PENDING: Mutex<Option<Pending>> = Mutex::new(None);
+
+/// Notes a copy to clear later and says which it is, or forgets the last one when nothing clears it.
+fn arm(pending: &mut Option<Pending>, text: &str, clear_after_seconds: u64) -> Option<u64> {
+    let generation = GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
+    *pending = (clear_after_seconds > 0).then(|| Pending { generation, fingerprint: blake3::hash(text.as_bytes()) });
+    pending.as_ref().map(|p| p.generation)
+}
+
+/// Takes the waiting copy, or only the one numbered `generation`.
+fn take(pending: &mut Option<Pending>, generation: Option<u64>) -> Option<blake3::Hash> {
+    pending.take_if(|p| generation.is_none_or(|wanted| p.generation == wanted)).map(|p| p.fingerprint)
+}
+
+/// Empties the clipboard only if it still holds what was put there: never something copied since.
+fn clear_if_ours(fingerprint: blake3::Hash) {
+    let still_ours = with_board(|board| board.get_text()).map(Zeroizing::new).is_ok_and(|now| blake3::hash(now.as_bytes()) == fingerprint);
+    if still_ours {
+        let _ = with_board(Clipboard::clear);
+    }
+}
+
 /// Puts text on the clipboard. A sensitive value stays out of history and goes after the timer.
 pub fn copy(text: &str, sensitive: bool, clear_after_seconds: u64) -> Result<(), String> {
     with_board(|board| if sensitive { set_hidden(board, text) } else { board.set_text(text) })?;
-    let generation = GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
-    if clear_after_seconds > 0 {
-        let fingerprint = blake3::hash(text.as_bytes());
+    let armed = PENDING.lock().map_or(None, |mut pending| arm(&mut pending, text, clear_after_seconds));
+    if let Some(generation) = armed {
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_secs(clear_after_seconds));
-            if GENERATION.load(Ordering::SeqCst) != generation {
-                return;
-            }
-            // Only if it is still what was put there: never wipe something copied since.
-            let still_ours = with_board(|board| board.get_text()).map(Zeroizing::new).is_ok_and(|now| blake3::hash(now.as_bytes()) == fingerprint);
-            if still_ours {
-                let _ = clear();
+            let due = PENDING.lock().map_or(None, |mut pending| take(&mut pending, Some(generation)));
+            if let Some(fingerprint) = due {
+                clear_if_ours(fingerprint);
             }
         });
     }
@@ -61,6 +86,48 @@ pub fn copy(text: &str, sensitive: bool, clear_after_seconds: u64) -> Result<(),
 }
 
 pub fn clear() -> Result<(), String> {
-    GENERATION.fetch_add(1, Ordering::SeqCst);
+    if let Ok(mut pending) = PENDING.lock() {
+        *pending = None;
+    }
     with_board(Clipboard::clear)
+}
+
+/// For quitting, which ends the timers: clears a waiting copy now. A clipboard that does not
+/// answer is given up on, so the app still closes.
+pub fn clear_pending_now() {
+    let Some(fingerprint) = PENDING.lock().map_or(None, |mut pending| take(&mut pending, None)) else {
+        return;
+    };
+    let (done, wait) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        clear_if_ours(fingerprint);
+        let _ = done.send(());
+    });
+    let _ = wait.recv_timeout(Duration::from_secs(1));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_last_copy_waits_to_be_cleared() {
+        let mut pending = None;
+        let first = arm(&mut pending, "one", 30);
+        let second = arm(&mut pending, "two", 30);
+        assert!(take(&mut pending, first).is_none(), "an earlier timer has nothing to clear");
+        assert_eq!(take(&mut pending, second), Some(blake3::hash(b"two")));
+        assert!(take(&mut pending, None).is_none(), "it is cleared once");
+    }
+
+    #[test]
+    fn quitting_takes_whatever_waits() {
+        let mut pending = None;
+        arm(&mut pending, "one", 30);
+        assert_eq!(take(&mut pending, None), Some(blake3::hash(b"one")));
+        arm(&mut pending, "two", 30);
+        // Copied with no timer, such as when it is set to never clear: it stays, and so ends the last.
+        assert_eq!(arm(&mut pending, "three", 0), None);
+        assert!(take(&mut pending, None).is_none());
+    }
 }

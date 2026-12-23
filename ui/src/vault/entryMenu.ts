@@ -10,6 +10,7 @@ export function entryMenu(entry: Summary): MenuItem[] {
   if (entry.trashed) {
     return [
       { id: 'restore', label: 'Restore' },
+      { id: 'select', label: 'Select' },
       { separator: true },
       { id: 'purge', label: 'Delete for good…', danger: true },
     ];
@@ -23,6 +24,7 @@ export function entryMenu(entry: Summary): MenuItem[] {
   items.push(
     { id: 'edit', label: 'Edit' },
     { id: 'duplicate', label: 'Duplicate' },
+    { id: 'select', label: 'Select' },
     { id: 'favourite', label: entry.favourite ? 'Remove from favorites' : 'Add to favorites' },
     { id: 'pin', label: entry.pinned ? 'Unpin' : 'Pin to the top' },
     { id: 'hide', label: entry.hidden ? 'Remove from hidden shelf' : 'Move to hidden shelf' },
@@ -55,6 +57,9 @@ export async function runEntryMenu(choice: string, entry: Summary) {
       ui.open(made.json.id);
       break;
     }
+    case 'select':
+      await ui.guard(() => ui.pick([entry.id]));
+      break;
     case 'pin':
       await pass.change('entry.common', { id: entry.id, pinned: !entry.pinned });
       break;

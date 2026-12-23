@@ -156,6 +156,7 @@ function rowOf(entry: any): SiteRow {
     icon: entry.icon ?? null,
     has_password: entry.has_password === true,
     has_otp: entry.has_otp === true,
+    hotp: entry.hotp === true,
   };
 }
 
@@ -442,7 +443,7 @@ async function fromContent(message: any, sender: any) {
       if (offer && message.answer === 'save') await acceptOffer(offer);
       if (offer && message.answer === 'never') {
         const { neverSave = [] } = await chrome.storage.local.get('neverSave');
-        await chrome.storage.local.set({ neverSave: [...neverSave, new URL(offer.url).hostname] });
+        await chrome.storage.local.set({ neverSave: [...new Set([...neverSave, new URL(offer.url).hostname])] });
       }
       return {};
     }
@@ -504,9 +505,12 @@ async function fromPage(message: any) {
       await connectLink();
       return linkState();
     case 'link.answer':
+      // A new connection: the app has not said yet whether this one may open its vault.
+      await chrome.storage.local.remove('vaultAllowed');
       answerLink(message.match);
       return linkState();
     case 'link.forget':
+      await chrome.storage.local.remove('vaultAllowed');
       await forgetLink();
       return linkState();
     case 'usernames': {
@@ -540,6 +544,9 @@ async function fromPage(message: any) {
     case 'link.vault.attach': {
       if (!linkReady()) return { locked: true };
       const reply = await ask({ method: 'vault.attach' });
+      // Remembered, so the popup can open the vault without the app asking anything.
+      if (reply.handle) await chrome.storage.local.set({ vaultAllowed: true });
+      else if (reply.error === 'refused') await chrome.storage.local.remove('vaultAllowed');
       if (reply.error) throw new Error(reply.error === 'refused' ? 'The desktop app was told no.' : reply.error);
       return reply.locked ? { locked: true } : { handle: reply.handle, name: reply.name };
     }

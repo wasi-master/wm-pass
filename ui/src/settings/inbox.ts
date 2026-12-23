@@ -2,6 +2,7 @@
 // small things done with a mail once it is open.
 
 import { pass } from '../engine/pass.svelte';
+import { sentence as asSentence } from '../engine/text';
 
 /** A throwaway address the vault keeps until it is closed, like a chat kept in a list. */
 export interface KeptInbox {
@@ -67,8 +68,7 @@ export async function keptInboxes(): Promise<KeptInbox[]> {
 
 /** An engine message as a sentence. */
 export function sentence(message: unknown) {
-  const text = String(message ?? '') || 'No answer';
-  return text.charAt(0).toUpperCase() + text.slice(1);
+  return asSentence(String(message ?? '') || 'No answer');
 }
 
 /** Today's mail by the clock, older mail by the date. */

@@ -7,7 +7,7 @@
   import { prefs } from '../engine/prefs.svelte';
   import { kindName } from '../engine/face';
   import type { Summary } from '../engine/types';
-  import { applyTheme } from '../theme/themes';
+  import { followLook } from '../theme/look.svelte';
 
   // A small search box over whatever you are doing. It holds nothing: it asks the session for what
   // the main window already has open, and a locked vault shows nothing at all.
@@ -26,15 +26,12 @@
       rows = [];
       return;
     }
-    rows = (await pass.search(query.trim())).slice(0, 8);
+    const words = query.trim();
+    rows = (await pass.search(words, words ? 'relevance' : 'title')).slice(0, 8);
     chosen = 0;
   }
 
-  $effect(() => {
-    const dark = prefs.v.look === 'SYSTEM' ? matchMedia('(prefers-color-scheme: dark)').matches : prefs.v.look !== 'LIGHT';
-    applyTheme(prefs.theme, dark, prefs.v.look === 'OBSIDIAN');
-    prefs.themeApplied++;
-  });
+  followLook();
 
   $effect(() => {
     const stop = listen('palette-opened', () => {
@@ -65,7 +62,11 @@
     }
     if (entry.has_password) await copyPassword(entry);
     else if (entry.has_otp) {
-      await pass.copySecret('otp.code', { id: entry.id }, prefs.v.clipboard_seconds);
+      if (entry.hotp) {
+        await pass.copyNextCode(entry.id, prefs.v.clipboard_seconds);
+        // The main window holds the file, so it writes the counter that moved.
+        await desktop.vaultChanged();
+      } else await pass.copySecret('otp.code', { id: entry.id }, prefs.v.clipboard_seconds);
       await desktop.hidePalette();
     }
   }

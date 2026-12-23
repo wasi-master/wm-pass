@@ -1,8 +1,7 @@
 <script lang="ts">
   import Btn from '../../ui/src/parts/Btn.svelte';
   import PasswordField from '../../ui/src/parts/PasswordField.svelte';
-  import { applyTheme } from '../../ui/src/theme/themes';
-  import { prefs } from '../../ui/src/engine/prefs.svelte';
+  import { followLook } from '../../ui/src/theme/look.svelte';
   import { send } from './host';
   import { toB64 } from './shared';
 
@@ -11,7 +10,7 @@
   let choice = $state(0);
   let password = $state('');
   let wrong = $state(false);
-  applyTheme(prefs.theme, matchMedia('(prefers-color-scheme: dark)').matches, false);
+  followLook();
 
   void send({ type: 'confirm.get', id }).then((found) => {
     ask = found;

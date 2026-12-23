@@ -8,7 +8,7 @@ import { prefs } from '../engine/prefs.svelte';
 import { chordLabel } from '../engine/text';
 import { ui } from '../vault/ui.svelte';
 import { highlight } from '../settings/nav.svelte';
-import { PAGES, ancestors } from '../settings/pages';
+import { PAGES, ancestors, pageById } from '../settings/pages';
 
 type Content = typeof import('$help');
 
@@ -24,10 +24,9 @@ class Help {
   welcome = $state(false);
   private loading: Promise<Content> | null = null;
 
-  /** The platform the topics are read for. The browser preview is the extension's screens. */
+  /** The platform the topics are read for. */
   get shell(): Shell {
-    const kind = host().kind;
-    return kind === 'desktop' ? 'desktop' : 'extension';
+    return host().kind;
   }
 
   load(): Promise<Content> {
@@ -46,6 +45,11 @@ class Help {
 
   title(id: string): string | undefined {
     return this.topic(id)?.title;
+  }
+
+  /** What a topic is called, also when it is not here. */
+  nameOf(id: string): string {
+    return this.title(id) ?? this.content?.topicById(id)?.title ?? id;
   }
 
   /** Where a topic lives, as the settings search writes it: "Settings, Security". */
@@ -92,7 +96,10 @@ class Help {
 
   here(): string {
     const section = ui.section;
-    if (section.startsWith('settings/')) return `page.${section.slice(9)}`;
+    if (section.startsWith('settings/')) {
+      const page = section.slice(9);
+      return pageById(page)?.help ?? `page.${page}`;
+    }
     if (section === 'settings') return 'page.guide';
     if (ui.editing) return 'screen.editor';
     if (section === 'codes' || section === 'generator' || section === 'health' || section === 'trash' || section === 'shelf') return `screen.${section}`;

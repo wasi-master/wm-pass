@@ -16,6 +16,7 @@
     ['old', 'Not changed in a year', 'history'],
     ['twofactor', 'No second factor', 'pin'],
     ['duplicates', 'Duplicate items', 'layers'],
+    ['similar', 'Maybe the same account', 'layers'],
   ];
   const hidden = $derived(prefs.listOf('health_hidden'));
 </script>

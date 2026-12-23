@@ -252,6 +252,35 @@ await sleep(800);
 const offered = await page.evaluate(() => !!document.querySelector('wm-pass-menu'));
 check('nothing is offered for the password already saved', !offered);
 
+// Never here, and taking it back in Settings.
+const signInAs = async (user) => {
+  await page.goto(site('login.html'));
+  await page.fill('#user', user);
+  await page.fill('#pass', crypto.randomUUID());
+  await page.click('#go');
+  await page.waitForURL(/done=1/);
+  await sleep(800);
+  return page.evaluate(() => !!document.querySelector('wm-pass-menu'));
+};
+check('another new login is offered', await signInAs('third@example.com'));
+await page.mouse.click(893, 62);
+await sleep(400);
+check('Never here stops the offers for a site', !(await signInAs('fourth@example.com')));
+await vault.bringToFront();
+await vault.getByRole('button', { name: 'Not now' }).click({ timeout: 1000 }).catch(() => {});
+await vault.getByRole('button', { name: 'Settings', exact: true }).click();
+await vault.getByRole('button', { name: 'Desktop app', exact: true }).first().click();
+await vault.getByRole('button', { name: 'Offer again for localhost' }).click({ timeout: 5000 });
+check('a site can be offered again from Settings', (await vault.evaluate(() => chrome.storage.local.get('neverSave'))).neverSave.length === 0);
+await page.bringToFront();
+check('and is', await signInAs('fifth@example.com'));
+
+// Each shell shows only what it can do.
+await vault.getByRole('button', { name: 'Security', exact: true }).first().click();
+await vault.getByText('Clear the clipboard').first().waitFor({ timeout: 5000 });
+check('the extension does not offer to block screenshots', (await vault.getByText('Block screenshots').count()) === 0);
+await vault.getByRole('button', { name: 'Back to the vault' }).click();
+
 // Passkeys, checked by the page itself the way a site's server would.
 const keyPage = await context.newPage();
 await keyPage.goto(`https://localhost:${tls.address().port}/passkey.html`);
@@ -285,6 +314,20 @@ if (shots) await popup.screenshot({ path: join(shots, 'popup-unlocked.png') });
 check('the popup opens unlocked', await popup.locator('input').first().isVisible());
 await popup.locator('input').first().fill('fixture');
 check('the popup searches the whole vault', await popup.locator('.row.chosen', { hasText: 'Fixture' }).waitFor({ timeout: 5000 }).then(() => true, () => false));
+// The look chosen in the app holds here too, whatever the system prefers.
+await popup.emulateMedia({ colorScheme: 'dark' });
+await sleep(300);
+const paper = () => popup.evaluate(() => getComputedStyle(document.body).backgroundColor);
+const darkPaper = await paper();
+await vault.getByRole('button', { name: 'Settings', exact: true }).click();
+await vault.getByRole('button', { name: 'Appearance', exact: true }).first().click();
+await vault.locator('.settings-pane').getByRole('button', { name: /^Style and theme/ }).first().click();
+await vault.getByRole('combobox', { name: 'Dark mode' }).selectOption({ label: 'Light' });
+await sleep(300);
+await popup.reload();
+await sleep(500);
+check('the popup follows the look chosen in the app', (await paper()) !== darkPaper, `${darkPaper}, then ${await paper()}`);
+if (shots) await popup.screenshot({ path: join(shots, 'popup-light.png') });
 await popup.close();
 
 // Lock.

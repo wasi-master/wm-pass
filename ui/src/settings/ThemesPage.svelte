@@ -6,6 +6,7 @@
   import Icon from '../parts/Icon.svelte';
   import IconBtn from '../parts/IconBtn.svelte';
   import Qr from '../parts/Qr.svelte';
+  import ScanDialog from '../parts/ScanDialog.svelte';
   import { overlays } from '../parts/floating.svelte';
   import { bytesOf } from '../engine/frame';
   import { host } from '../engine/host';
@@ -17,6 +18,7 @@
   let editing = $state<{ source: ThemeFile | null } | null>(null);
   let sharing = $state<ThemeFile | null>(null);
   let importing = $state(false);
+  let scanning = $state(false);
   let text = $state('');
   let problem = $state<string | null>(null);
 
@@ -46,6 +48,13 @@
   async function fromFile() {
     const file = await host().pickFile('Choose a theme file', ['wmtheme', 'json']);
     if (file) take(new TextDecoder().decode(file.bytes));
+  }
+
+  /** A code that is not a theme goes back to the import window, which says so. */
+  function scanned(texts: string[]) {
+    scanning = false;
+    importing = true;
+    take(texts[0] ?? '');
   }
 
   async function saveFile(theme: ThemeFile) {
@@ -124,6 +133,10 @@
   </Dialog>
 {/if}
 
+{#if scanning}
+  <ScanDialog title="Scan a theme" hint="Share a theme on the other device to show its code." onfound={scanned} onclose={() => { scanning = false; importing = true; }} />
+{/if}
+
 {#if importing}
   <Dialog title="Import a theme" onclose={() => (importing = false)}>
     <div class="stack">
@@ -132,6 +145,7 @@
     </div>
     {#snippet foot()}
       <Btn label="Cancel" onclick={() => (importing = false)} />
+      <Btn label="Scan" icon="qr_code_scanner" onclick={() => { importing = false; scanning = true; }} />
       <Btn label="Choose a file" icon="folder" onclick={fromFile} />
       <Btn label="Import" variant="primary" disabled={!text.trim()} onclick={() => take(text)} />
     {/snippet}

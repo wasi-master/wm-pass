@@ -1,5 +1,6 @@
 // The extension, the relay program and a running debug build of the app, all real. Run the app's
-// self-test build first and pass its run folder, then this fills a login from the app's vault.
+// self-test build first, with WMPASS_TEST_ANSWER=yes for its questions, and pass its run folder,
+// then this fills a login from the app's vault.
 //   WMPASS_RUN_DIR=<folder> node extension/test/link.mjs <relay program> <page address>
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -116,6 +117,29 @@ try {
   const text = await screen.evaluate(() => document.body.innerText);
   say('vault tab shows the app vault', { github: text.includes('GitHub'), made: text.includes('Made in the browser'), door: text.includes('Enter your password') || text.includes('Create your vault') });
   if (process.env.WMPASS_SHOTS) await screen.screenshot({ path: join(process.env.WMPASS_SHOTS, 'linked-vault.png') });
+
+  // The popup searches the app's vault too, once the app has said yes to this browser.
+  const popup = await context.newPage();
+  await popup.setViewportSize({ width: 380, height: 560 });
+  await popup.goto(`chrome-extension://${ID}/popup.html`);
+  const find = popup.locator('input').first();
+  await find.fill('github', { timeout: 8000 });
+  say('popup finds an item of the app vault', await popup.locator('.row.chosen', { hasText: 'GitHub' }).waitFor({ timeout: 5000 }).then(() => true, () => false));
+  if (process.env.WMPASS_SHOTS) await popup.screenshot({ path: join(process.env.WMPASS_SHOTS, 'linked-popup.png') });
+  await popup.close();
+
+  // Its passwords and keys are changed in the app, so Security offers none of that here.
+  const go = (name) => screen.getByRole('button', { name, exact: true }).first().click();
+  await screen.getByRole('button', { name: 'Not now' }).click({ timeout: 3000 }).catch(() => {});
+  await go('Settings');
+  await go('Security');
+  await sleep(500);
+  const security = await screen.locator('.settings-pane').innerText();
+  say('security of the app vault', { lock: security.includes('Lock and refuse passwords now'), master: security.includes('Master password'), rename: security.includes('Vault name') });
+  await go('Export');
+  await sleep(300);
+  say('export of the app vault', { inApp: (await screen.locator('.settings-pane').innerText()).includes('This is the vault open in the desktop app') });
+  if (process.env.WMPASS_SHOTS) await screen.screenshot({ path: join(process.env.WMPASS_SHOTS, 'linked-export.png') });
 } catch (failure) {
   say('FAILED', failure.message.slice(0, 300));
 } finally {

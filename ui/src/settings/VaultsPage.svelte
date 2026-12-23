@@ -7,6 +7,7 @@
   import PasswordField from '../parts/PasswordField.svelte';
   import Qr from '../parts/Qr.svelte';
   import Row from '../parts/Row.svelte';
+  import ScanDialog from '../parts/ScanDialog.svelte';
   import { overlays } from '../parts/floating.svelte';
   import { bytesOf, pass } from '../engine/pass.svelte';
   import type { LinkedView } from '../engine/types';
@@ -37,6 +38,7 @@
   let reading = $state<{ code: string; name: string; fingerprint: string } | null>(null);
   let invite = $state<string | null>(null);
   let peopleTick = $state(0);
+  let scanning = $state<null | 'invite' | 'member'>(null);
 
   $effect(() => {
     void tick;
@@ -84,6 +86,35 @@
       problem = placeProblem(failure);
     }
     opening = null;
+  }
+
+  /** Takes one out of this vault: a nested one is deleted, a shared one goes on without you. */
+  async function forget(link: LinkedView) {
+    let question = {
+      title: `Remove ${link.name}?`,
+      body: 'Everything in it is deleted for good, not moved to the trash. It goes from your other devices too, once they sync.',
+      action: 'Remove it',
+    };
+    if (link.pending) {
+      question = { title: 'Stop waiting for this invitation?', body: 'The code you made stops working. To join later, make a new one and send that.', action: 'Stop waiting' };
+    } else if (link.shared) {
+      question = {
+        title: `Leave ${link.name}?`,
+        body: link.owner
+          ? 'You made this one. The others can go on using it, but nobody can add or remove people after you leave, and you cannot come back.'
+          : 'It goes from this vault and your other devices. The others go on using it, and coming back takes a new invitation from its owner.',
+        action: 'Leave it',
+      };
+    }
+    if (!(await overlays.ask({ ...question, danger: true }))) return;
+    problem = null;
+    try {
+      await pass.forgetLinked(link.file);
+      if (link.shared) places.dropPlace(link.file);
+    } catch (failure) {
+      problem = placeProblem(failure);
+    }
+    tick++;
   }
 
   async function makeNested() {
@@ -225,8 +256,9 @@
       >
         {#if opening === link.file}<span class="dim small">Opening…</span>{/if}
         {#if link.shared && !link.pending}
-          <IconBtn icon="person" label="People" onclick={(event) => { event.stopPropagation(); openSheet('people', link); }} />
+          <IconBtn icon="person" label="People" onclick={() => openSheet('people', link)} />
         {/if}
+        <IconBtn icon="delete" label={link.pending ? 'Stop waiting for this invitation' : `${link.shared ? 'Leave' : 'Remove'} ${link.name}`} onclick={() => forget(link)} />
       </Row>
     {/each}
   </Group>
@@ -308,6 +340,7 @@
     <div class="stack">
       {@render placePicker()}
       <Field bind:value={inviteText} multiline rows={4} mono placeholder="Paste the invitation" />
+      <div><Btn label="Scan it" icon="qr_code_scanner" disabled={!place} onclick={() => (scanning = 'invite')} /></div>
       {#if sheetProblem}<p class="danger-text">{sheetProblem}</p>{/if}
     </div>
     {#snippet foot()}
@@ -338,13 +371,34 @@
       {:else if chosen.owner && peoplePlace}
         <p class="section-title">Add someone</p>
         <Field bind:value={code} multiline rows={3} mono placeholder="Paste their code" />
-        <div><Btn label="Check it" disabled={!code.trim()} onclick={readCode} /></div>
+        <div class="gap wrap">
+          <Btn label="Scan it" icon="qr_code_scanner" onclick={() => (scanning = 'member')} />
+          <Btn label="Check it" disabled={!code.trim()} onclick={readCode} />
+        </div>
       {/if}
     </div>
     {#snippet foot()}<Btn label="Close" onclick={() => (sheet = null)} />{/snippet}
   </Dialog>
 {/if}
 
+{#if scanning}
+  <ScanDialog
+    title={scanning === 'invite' ? 'Scan your invitation' : 'Scan their code'}
+    onclose={() => (scanning = null)}
+    onfound={(texts) => {
+      const invited = scanning === 'invite';
+      scanning = null;
+      sheetProblem = null;
+      if (invited) {
+        inviteText = texts[0];
+        void accept();
+      } else {
+        code = texts[0];
+        void readCode();
+      }
+    }}
+  />
+{/if}
 {#if addingPlace}
   <PlaceDialog onclose={() => (addingPlace = false)} onsaved={(saved) => (place = saved)} />
 {/if}

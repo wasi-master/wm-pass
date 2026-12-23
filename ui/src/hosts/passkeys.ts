@@ -162,11 +162,12 @@ export async function passkeyQuick(call: Call, settings: Settings): Promise<Quic
         frame.fill(0);
       }
     },
-    async forget(file) {
-      const kept = await read(file);
+    async forget(file, quietly = false) {
+      const kept = await read(file).catch(() => null);
       await settings.save(name(file), '');
-      // Lets the browser's password manager drop the passkey too, where it can.
-      if (kept) void (globalThis as any).PublicKeyCredential?.signalUnknownCredential?.({ rpId: rpId(), credentialId: btoa(String.fromCharCode(...unhex(kept.credential))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '') }).catch(() => {});
+      // Lets the browser's password manager drop the passkey too, where it can. It may say so on
+      // screen, so a wipe leaves the passkey there: without the sealed copy it opens nothing.
+      if (kept && !quietly) void (globalThis as any).PublicKeyCredential?.signalUnknownCredential?.({ rpId: rpId(), credentialId: btoa(String.fromCharCode(...unhex(kept.credential))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '') }).catch(() => {});
     },
     async open(file, sealedFile) {
       const kept = await read(file);

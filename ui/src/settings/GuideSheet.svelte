@@ -22,7 +22,7 @@
   /** The tab for this computer, when the guide has one. */
   function here(tabs: string[]) {
     const os = host().os;
-    const mine = host().kind === 'extension' ? ['Browser extension', 'Web', 'Computer'] : [];
+    const mine = host().kind === 'extension' ? ['Browser extension', 'Web', 'Computer'] : host().kind === 'web' ? ['Web', 'Computer'] : [];
     const system = os === 'mac' ? 'Mac' : os === 'windows' ? 'Windows' : os === 'linux' ? 'Linux' : null;
     const order = [lastDevice, ...mine, system, 'Computer', 'Web', 'Browser extension'];
     return order.find((t) => t && tabs.includes(t)) ?? tabs[0] ?? null;

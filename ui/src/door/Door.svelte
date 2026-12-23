@@ -16,7 +16,8 @@
   import { pass, bytesOf, consumeText } from '../engine/pass.svelte';
   import { host } from '../engine/host';
   import type { NeededFactor, StrengthView } from '../engine/types';
-  import { accounts, nothingToUnlock, type AccountRef } from '../settings/accounts.svelte';
+  import { sentence } from '../engine/text';
+  import { accountHost, accounts, nothingToUnlock, serverProblem, type AccountRef } from '../settings/accounts.svelte';
   import AddAccount from '../settings/AddAccount.svelte';
   import CopiesDialog from '../settings/CopiesDialog.svelte';
   import PlaceDialog from '../settings/PlaceDialog.svelte';
@@ -24,6 +25,10 @@
   import { places, type Place } from '../settings/places.svelte';
   import { hardwareTap, hardwareAvailable, yubikeyAvailable } from '../settings/hardware';
   import SecurityKeySlot from '../parts/SecurityKeySlot.svelte';
+
+  // The extension's popup only opens the app's vault where that needs no question: the popup closes
+  // the moment another window takes over, and opening it is not asking for anything.
+  let { mayAsk = true }: { mayAsk?: boolean } = $props();
 
   // A KeePass file or a server account is something to unlock too, with no vault of its own here.
   let creating = $state(nothingToUnlock());
@@ -47,6 +52,7 @@
   // Bitwarden's check on a device it has not seen before, rather than a two-step code.
   let emailedCode = $state(false);
   let returning = $state(false);
+  let editing = $state<AccountRef | null>(null);
   let sheet = $state<'account' | 'shares' | 'join' | 'link' | 'place' | 'copies' | null>(null);
   /** The backup place a vault is being brought back from. */
   let fromPlace = $state<Place | null>(null);
@@ -67,10 +73,9 @@
     const check = async () => {
       const shown = await link.state().catch(() => null);
       desktopLinked = shown?.status === 'ready';
-      if (desktopLinked && !triedDesktop) {
-        triedDesktop = true;
-        void openDesktop(true);
-      }
+      if (!desktopLinked || triedDesktop) return;
+      triedDesktop = true;
+      if (mayAsk || (await link.option('vaultAllowed', false))) void openDesktop(true);
     };
     void check();
     return link.onChange(() => void check());
@@ -94,10 +99,16 @@
   });
 
   async function unlockQuick() {
+    if (busy || remaining > 0) return;
     busy = true;
     message = null;
     try {
-      if (!(await pass.unlockQuick())) quick = false;
+      const outcome = await pass.unlockQuick();
+      if (!outcome) quick = false;
+      else if (outcome.kind === 'waiting') {
+        retryAt = outcome.retryAtMs;
+        now = Date.now();
+      }
     } catch (failure: any) {
       message = failure.message;
       quick = false;
@@ -162,6 +173,23 @@
     setTimeout(() => (refused = false), 400);
   }
 
+  /** The door as it stands for one account, or for this device's own vault. */
+  function choose(ref: AccountRef | null) {
+    source = ref;
+    message = null;
+    needed = null;
+    asksCode = false;
+    accountKeyFile = null;
+    accountSlot = 0;
+  }
+
+  async function dropAccount(ref: AccountRef) {
+    await accounts.remove(ref.id);
+    choose(null);
+    password = '';
+    creating = nothingToUnlock();
+  }
+
   // A KeePass database may be locked by its key file or security key alone, with no password.
   const keyFileOnly = $derived(source?.kind === 'kdbx' && (accountKeyFile !== null || accountSlot !== 0));
 
@@ -184,12 +212,21 @@
       } else if (failure.code === 'bad_code') {
         // Not a guess at the password, and neither are the two below.
         message = 'That code was not accepted.';
-      } else if (failure.code === 'network') {
-        message = 'The server could not be reached.';
-      } else if (failure.code === 'bitwarden') {
-        message = failure.message ?? 'The server refused the sign-in.';
+      } else if (failure.code === 'network' || failure.code === 'bitwarden') {
+        message = serverProblem(failure);
+      } else if (typeof failure === 'string') {
+        // The desktop shell's own words: the file could not be read, so no password was tried.
+        message = sentence(failure);
       } else {
-        refuse(failure.message ?? 'Wrong password.');
+        // Say which account and which server were tried: an account made on bitwarden.eu is unknown
+        // to bitwarden.com, which answers just as it does a wrong password.
+        const other = ref.region === 'eu' ? 'bitwarden.com' : 'bitwarden.eu';
+        const hosted = ref.kind === 'bitwarden' && !ref.server;
+        refuse(
+          hosted
+            ? `${accountHost(ref)} did not accept the password for ${ref.email}. If the account is on ${other}, add it again with that choice.`
+            : sentence(failure.message ?? 'Wrong password'),
+        );
         retryAt = await pass.noteWrongAccountPassword();
         now = Date.now();
       }
@@ -351,12 +388,12 @@
       {#if accounts.list.length > 0}
         <div class="gap wrap">
           {#if pass.state.kind !== 'none'}
-            <button type="button" class="chip" aria-pressed={source === null} onclick={() => { source = null; message = null; needed = null; }}>This device</button>
+            <button type="button" class="chip" aria-pressed={source === null} onclick={() => choose(null)}>This device</button>
           {:else}
             <button type="button" class="chip" onclick={() => (creating = true)}>New vault</button>
           {/if}
           {#each accounts.list as account}
-            <button type="button" class="chip" aria-pressed={source?.id === account.id} onclick={() => { source = account; message = null; needed = null; asksCode = false; accountKeyFile = null; accountSlot = 0; }}>{account.label}</button>
+            <button type="button" class="chip" aria-pressed={source?.id === account.id} onclick={() => choose(account)}>{account.label}</button>
           {/each}
         </div>
       {/if}
@@ -380,9 +417,17 @@
         onenter={() => submit()}
       />
       {#if message}<p class="danger-text small">{message}</p>{/if}
+      {#if source && source.opened === false && message && !asksCode && !busy}
+        {@const stuck = source}
+        <!-- A setup that has never opened gets its fix where it failed: a wrong address or email shows up here. -->
+        <div class="gap wrap" style="justify-content:center">
+          <Btn label="Change the details" variant="quiet" onclick={() => (editing = stuck)} />
+          <Btn label="Remove this account" variant="danger" onclick={() => dropAccount(stuck)} />
+        </div>
+      {/if}
       {#if arrivedFrom && !message}<p class="dim small">Your vault came from {arrivedFrom}. Unlock it with its master password. The two are paired, so they can sync on this network.</p>{/if}
       {#if quick}
-        <Btn label={host().quick?.title ?? 'Quick unlock'} wide onclick={unlockQuick} disabled={busy} />
+        <Btn label={host().quick?.title ?? 'Quick unlock'} wide onclick={unlockQuick} disabled={remaining > 0 || busy} />
       {/if}
       <Btn label={busy ? 'Unlocking…' : 'Unlock'} variant="primary" wide type="submit" disabled={(!password && !keyFileOnly) || remaining > 0 || busy} />
       {#if desktopLinked}<Btn label="Use the vault open in WM Pass" icon="computer" wide onclick={() => openDesktop()} disabled={busy} />{/if}
@@ -464,16 +509,12 @@
     onclose={() => (sheet = null)}
     onadded={(ref) => {
       creating = false;
-      source = ref;
       password = '';
-      message = null;
-      needed = null;
-      asksCode = false;
-      accountKeyFile = null;
-      accountSlot = 0;
+      choose(ref);
     }}
   />
 {/if}
+{#if editing}<AddAccount existing={editing} onclose={() => (editing = null)} onadded={choose} />{/if}
 
 {#if sheet === 'place'}
   <PlaceDialog

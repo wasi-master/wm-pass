@@ -24,8 +24,10 @@
   import { TAB_INFO } from './tabs';
   import { ui, type Editing } from './ui.svelte';
   import { help } from '../help/help.svelte';
+  import Hint from '../help/Hint.svelte';
 
   let editor = $state<Editor>();
+  let drawer = $state<HTMLElement>();
   let shelfPassword = $state('');
   let shelfError = $state<string | null>(null);
   let shelfOpen = $state(false);
@@ -42,8 +44,21 @@
     void tags.refresh();
   });
 
-  // Locking takes the websites' icons out of memory with everything else.
-  $effect(() => () => siteIcons.forget());
+  // Locking takes the websites' icons, and what was looked at, out of memory with everything else.
+  $effect(() => () => {
+    siteIcons.forget();
+    ui.forget();
+  });
+
+  // The drawer takes the focus while it is open, and gives it back to what opened it.
+  $effect(() => {
+    if (!drawer) return;
+    const before = document.activeElement as HTMLElement | null;
+    (drawer.querySelector<HTMLElement>('[aria-current=true]') ?? drawer.querySelector('button'))?.focus();
+    return () => {
+      if (before?.isConnected) before.focus();
+    };
+  });
 
   $effect(() => {
     void pass.revision;
@@ -176,7 +191,7 @@
         void pass.reload();
         break;
       case 'linked-change':
-        // The browser extension changed the vault open here. This window holds the file.
+        // The browser extension or the quick search changed the vault open here. This window holds the file.
         void pass.reload().then(() => pass.flushSoon());
         break;
       case 'window-hidden':
@@ -197,7 +212,11 @@
 
   function keyed(event: KeyboardEvent) {
     if (event.key === 'Escape') {
-      if (ui.query) {
+      // A dialog over the page closes itself.
+      if ((event.target as Element | null)?.closest?.('dialog')) return;
+      if (ui.drawer) ui.drawer = false;
+      else if (ui.picking) ui.unpick();
+      else if (ui.query) {
         ui.query = '';
         ui.searchResults = null;
       }
@@ -269,13 +288,24 @@
 
 <svelte:window onkeydown={keyed} />
 
+{#snippet shelfDoor()}
+  <div class="detail-inner stack" style="max-width:360px">
+    <Hint id="shelf" topic="screen.shelf" />
+    <h2 class="page-title">{TAB_INFO.shelf.label}</h2>
+    <p class="dim">Entries on the shelf stay out of every list, search and autofill until you open it with your password. It closes again when you leave this page or the vault locks.</p>
+    <PasswordField bind:value={shelfPassword} placeholder="Master password" error={!!shelfError} onenter={openShelf} />
+    {#if shelfError}<p class="danger-text small">{shelfError}</p>{/if}
+    <div><Btn label={shelfChecking ? 'Checking the password…' : 'Open the shelf'} variant="primary" disabled={!shelfPassword || shelfChecking} onclick={openShelf} /></div>
+  </div>
+{/snippet}
+
 <div class="shell" class:narrow={ui.narrow} style={ui.narrow ? 'flex-direction:column' : ''}>
   {#if !ui.narrow && prefs.v.sidebar_open && !ui.section.startsWith('settings')}
     <Sidebar />
     <div class="drag-handle" class:dragging={dragging === 'sidebar'} role="separator" onpointerdown={(e) => startDrag('sidebar', e)}></div>
   {/if}
 
-  <div style="flex:1;min-height:0;min-width:0;display:flex">
+  <div style="flex:1;min-height:0;min-width:0;display:flex;{ui.narrow && ui.picking ? 'flex-direction:column' : ''}" inert={ui.narrow && ui.drawer}>
     {#if ui.section.startsWith('settings')}
       <Settings />
     {:else if ui.section === 'codes'}
@@ -286,7 +316,8 @@
       <HealthPage />
     {:else}
       {#if !ui.narrow || (!ui.showDetail && !ui.editing)}
-        <ListPane />
+        <ListPane {shelfDoor} />
+        {#if ui.narrow && ui.picking}<BulkPanel />{/if}
         {#if !ui.narrow}
           <div class="drag-handle" class:dragging={dragging === 'list'} role="separator" onpointerdown={(e) => startDrag('list', e)}></div>
         {/if}
@@ -297,22 +328,14 @@
             {#key editShown.editing}
               <Editor bind:this={editor} editing={editShown.editing} initial={editShown.loaded} />
             {/key}
-          {:else if ui.multi.length > 1}
+          {:else if ui.picking}
             <BulkPanel />
           {:else if shown && (ui.selected ? entry || ui.section === 'trash' || ui.section === 'shelf' : ui.editing)}
             {#key shown.id}
               <Detail id={shown.id} initial={shown.loaded} />
             {/key}
           {:else if ui.section === 'shelf' && !shelfOpen}
-            <div class="detail-body" style="padding-top:60px">
-              <div class="detail-inner stack" style="max-width:360px">
-                <h2 class="page-title">{TAB_INFO.shelf.label}</h2>
-                <p class="dim">Entries on the shelf stay out of every list, search and autofill until you open it with your password. It closes again when you leave this page or the vault locks.</p>
-                <PasswordField bind:value={shelfPassword} placeholder="Master password" error={!!shelfError} onenter={openShelf} />
-                {#if shelfError}<p class="danger-text small">{shelfError}</p>{/if}
-                <div><Btn label={shelfChecking ? 'Checking the password…' : 'Open the shelf'} variant="primary" disabled={!shelfPassword || shelfChecking} onclick={openShelf} /></div>
-              </div>
-            </div>
+            <div class="detail-body" style="padding-top:60px">{@render shelfDoor()}</div>
           {:else}
             <div class="empty dimmer" style="margin:auto" data-tauri-drag-region>
               {#if pass.entries.length > 0}Choose an item{/if}
@@ -323,7 +346,13 @@
     {/if}
   </div>
 
-  {#if ui.narrow && !ui.editing && !ui.showDetail}
+  {#if ui.narrow && ui.drawer}
+    <!-- svelte-ignore a11y_no_static_element_interactions, a11y_click_events_have_key_events -->
+    <div class="drawer-back" onclick={() => (ui.drawer = false)}></div>
+    <div class="drawer" bind:this={drawer}><Sidebar /></div>
+  {/if}
+
+  {#if ui.narrow && !ui.editing && !ui.showDetail && !ui.picking}
     <nav class="narrow-tabs" aria-label="Sections" data-help-anchor="narrow.tabs">
       {#each NARROW_TABS as tab}
         {@const info = tab === 'settings' ? { label: 'Settings', icon: 'settings' as const } : TAB_INFO[tab]}

@@ -234,6 +234,7 @@ button.set-row:hover { background: var(--hover); }
 button.set-row:active { background: var(--press); }
 .set-row .text { flex: 1; min-width: 0; }
 .set-row .sub { font-size: var(--fs-s); color: var(--text2); }
+.set-row .sub.danger-text { color: var(--danger); }
 .set-row.flash { animation: flash 1.2s ease-out; }
 .set-body { padding: 10px 12px; }
 @keyframes flash { 0%, 30% { background: var(--primary-c); } 100% { background: transparent; } }
@@ -344,7 +345,7 @@ dialog.sheet[open]::backdrop { animation: backdrop-in var(--t-med) ease-out; }
 .drag-handle:hover, .drag-handle.dragging { background: var(--primary); opacity: 0.4; }
 
 .list-pane { display: flex; flex-direction: column; flex: none; min-height: 0; min-width: 0; background: var(--bg); border-right: 1px solid var(--hair); }
-.list-head { display: flex; align-items: center; gap: 4px; padding: 8px 8px 6px; flex: none; }
+.list-head { position: relative; display: flex; align-items: center; gap: 4px; padding: 8px 8px 6px; flex: none; }
 :root[data-titlebar='overlay'] .list-head { padding-top: 8px; }
 .list-body { flex: 1; min-height: 0; padding: 0 6px 8px; }
 .list-title { display: flex; align-items: center; gap: 6px; padding: 2px 8px 6px; flex: none; }
@@ -377,10 +378,15 @@ dialog.sheet[open]::backdrop { animation: backdrop-in var(--t-med) ease-out; }
 .row.inside { padding-left: 32px; }
 .row.compact.inside { padding-left: 26px; }
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); gap: 4px; padding: 2px; }
-.grid .card { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 12px 6px 10px; border: 0; border-radius: var(--r-m); background: transparent; }
+.grid .card { position: relative; display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 12px 6px 10px; border: 0; border-radius: var(--r-m); background: transparent; }
 .grid .card:hover { background: var(--hover); }
 .grid .card[aria-selected='true'] { background: var(--primary-c); }
 .grid .card .title { max-width: 100%; font-weight: 500; }
+.grid .card .sub { max-width: 100%; margin-top: -4px; font-size: var(--fs-s); color: var(--text2); }
+.grid .card .badges { display: flex; align-items: center; gap: 3px; color: var(--text3); }
+.grid .card .badges:empty { display: none; }
+.grid .card .hover-only { position: absolute; top: 4px; right: 4px; visibility: hidden; }
+.grid .card:hover .hover-only, .grid .card:focus-within .hover-only { visibility: visible; }
 
 .detail { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; background: var(--bg); }
 .detail-bar { display: flex; align-items: center; gap: 2px; flex: none; height: 44px; padding: 0 10px; }
@@ -486,11 +492,16 @@ dialog.sheet[open]::backdrop { animation: backdrop-in var(--t-med) ease-out; }
 .banner.warn { background: color-mix(in srgb, var(--warn) 18%, var(--bg)); }
 .banner.info { background: var(--second-c); }
 
-/* The extension's popup and any narrow window stack the panes. */
-.narrow .sidebar { display: none; }
+/* The extension's popup and any narrow window stack the panes. The sidebar opens over them. */
+.drawer-back { position: fixed; inset: 0; z-index: 30; background: rgb(0 0 0 / 0.32); }
+.drawer { position: fixed; inset: 0 auto 0 0; z-index: 31; display: flex; max-width: 84vw; animation: drawer-in var(--t-med) cubic-bezier(0.2, 0.8, 0.2, 1); }
+.drawer .sidebar { min-width: 240px; max-width: 100%; }
+@keyframes drawer-in { from { transform: translateX(-16px); opacity: 0; } }
 .narrow-tabs { display: flex; flex: none; border-top: 1px solid var(--hair); background: var(--s1); }
 .narrow-tabs button { flex: 1; display: flex; flex-direction: column; align-items: center; gap: 1px; padding: 5px 0 4px; border: 0; background: transparent; color: var(--text2); font-size: var(--fs-xs); }
 .narrow-tabs button[aria-current='true'] { color: var(--primary); font-weight: 500; }
+/* What can be done to the rows chosen, under the list. */
+.bulk-under { flex: none; max-height: 45%; padding: 10px 14px 14px; border-top: 1px solid var(--hair); background: var(--s1); }
 .narrow .detail-body { padding: 4px 14px 20px; }
 .narrow .settings-pane { padding: 12px 14px 20px; }
 .icon-btn.star-on { color: var(--warn); }

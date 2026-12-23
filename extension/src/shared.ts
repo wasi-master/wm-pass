@@ -40,6 +40,8 @@ export interface SiteRow {
   icon?: string | null;
   has_password: boolean;
   has_otp: boolean;
+  /** Whether its code is counter-based, which copying uses up. */
+  hotp: boolean;
 }
 
 export type LinkStatus = 'off' | 'absent' | 'connecting' | 'compare' | 'waiting' | 'ready' | 'declined' | 'failed';

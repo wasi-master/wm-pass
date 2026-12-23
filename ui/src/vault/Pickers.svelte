@@ -46,6 +46,7 @@
   const tags = $derived<string[]>(current !== undefined ? current : (entry?.tags ?? []));
   const colour = $derived(current !== undefined ? current : entry?.color);
   const iconNow = $derived(current !== undefined ? current : entry?.icon);
+  const links = $derived<string[]>(current !== undefined ? current : (entry?.links ?? []));
 
   const seen = $derived(look ?? (entry ? { title: entry.title, site: entry.site, kind: entry.kind, color: entry.color, icon: entry.icon } : { title: '', site: null, kind: 'login', color: null, icon: null }));
 
@@ -102,6 +103,12 @@
     const next = tags.includes(tag) ? tags.filter((t) => t !== tag) : [...tags, tag];
     if (onpick) onpick(next);
     else void setCommon({ tags: next });
+  }
+
+  function toggleLink(id: string) {
+    const next = links.includes(id) ? links.filter((l) => l !== id) : [...links, id];
+    if (onpick) onpick(next);
+    else void setCommon({ links: next });
   }
 
   async function addFolder() {
@@ -272,12 +279,8 @@
       <Field bind:value={text} placeholder="Search" />
       <div class="scroll" style="max-height:320px;border:1px solid var(--hair);border-radius:var(--r-m)">
         {#each others as other (other.id)}
-          {@const on = entry?.links.includes(other.id)}
-          <button
-            type="button"
-            class="set-row"
-            onclick={() => setCommon({ links: on ? entry!.links.filter((l) => l !== other.id) : [...entry!.links, other.id] })}
-          >
+          {@const on = links.includes(other.id)}
+          <button type="button" class="set-row" aria-pressed={on} onclick={() => toggleLink(other.id)}>
             <Icon name={kindIcon(other.kind)} />
             <span class="text ell">{other.title}</span>
             {#if on}<Icon name="check" />{/if}

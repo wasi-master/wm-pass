@@ -30,6 +30,10 @@
       .finally(() => bytes.fill(0));
   });
 
+  // Whole pixels for each square, and never fewer than four: a long code drawn at the size of a
+  // short one is too fine for a camera, and reads as noise in a screenshot.
+  const side = $derived(matrix ? Math.max(4, Math.floor(size / (matrix.size + 6))) * (matrix.size + 6) : size);
+
   const path = $derived.by(() => {
     if (!matrix) return '';
     let d = '';
@@ -43,7 +47,7 @@
 </script>
 
 {#if matrix}
-  <svg viewBox="-3 -3 {matrix.size + 6} {matrix.size + 6}" width={size} height={size} role="img" aria-label="QR code" style="background:#fff;border-radius:var(--r-m);display:block;shape-rendering:crispEdges">
+  <svg viewBox="-3 -3 {matrix.size + 6} {matrix.size + 6}" width={side} height={side} role="img" aria-label="QR code" style="max-width:100%;height:auto;background:#fff;border-radius:var(--r-m);display:block;shape-rendering:crispEdges">
     <path d={path} fill="#000" />
   </svg>
 {:else if tooLong}

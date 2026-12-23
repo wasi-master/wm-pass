@@ -4,14 +4,13 @@
   import Btn from '../parts/Btn.svelte';
   import Ring from '../parts/Ring.svelte';
   import Tile from '../parts/Tile.svelte';
-  import { consumeText, pass } from '../engine/pass.svelte';
+  import { pass } from '../engine/pass.svelte';
   import { prefs } from '../engine/prefs.svelte';
   import { grouped } from '../engine/text';
   import type { OtpRow } from '../engine/types';
   import { ui } from './ui.svelte';
 
   let rows = $state<OtpRow[] | null>(null);
-  let hotp = $state<Record<string, string>>({});
   let shownUntil = $state<Record<string, number>>({});
   let now = $state(Date.now());
 
@@ -45,16 +44,20 @@
   }
 
   function clicked(row: OtpRow) {
-    const code = row.code ?? hotp[row.id];
+    const code = row.code ?? ui.taken[row.id];
     if (!code) return;
     shownUntil = { ...shownUntil, [row.id]: Date.now() + 15_000 };
     void ui.copyCode(row.id);
   }
 
+  // Counter-based codes made here are gone once the page is left.
+  $effect(() => () => {
+    ui.taken = {};
+  });
+
   async function nextHotp(event: MouseEvent, row: OtpRow) {
     event.stopPropagation();
-    const reply = await pass.change('otp.hotp_next', { id: row.id });
-    hotp = { ...hotp, [row.id]: consumeText(reply.secret) };
+    await ui.nextCode(row.id);
   }
 </script>
 
@@ -78,7 +81,7 @@
     {:else if list}
       <div class="codes-grid" data-help-anchor="codes.list">
         {#each list as row (row.id)}
-          {@const code = row.code ?? hotp[row.id]}
+          {@const code = row.code ?? ui.taken[row.id]}
           {@const hidden = prefs.v.code_hidden && (shownUntil[row.id] ?? 0) < now}
           <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
           <div

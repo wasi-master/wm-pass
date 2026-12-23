@@ -21,6 +21,7 @@
     onclick,
     chevron,
     danger = false,
+    failed = false,
     help,
     children,
   }: {
@@ -32,6 +33,8 @@
     onclick?: () => void;
     chevron?: boolean;
     danger?: boolean;
+    /** The line under the title says what went wrong. */
+    failed?: boolean;
     /** The guide's topic for this row. */
     help?: TopicId | null;
     children?: Snippet;
@@ -66,7 +69,7 @@
   {/if}
   <span class="text">
     <span class:danger-text={danger} style="display:block">{title}</span>
-    {#if sub}<span class="sub" style="display:block">{sub}</span>{/if}
+    {#if sub}<span class="sub" class:danger-text={failed} style="display:block">{sub}</span>{/if}
   </span>
   {#if help}<HelpButton id={help} {title} />{/if}
   {#if value}<span class="dim ell" style="max-width:45%">{value}</span>{/if}

@@ -6,8 +6,9 @@
   import IconBtn from '../../ui/src/parts/IconBtn.svelte';
   import Tile from '../../ui/src/parts/Tile.svelte';
   import Door from '../../ui/src/door/Door.svelte';
-  import { applyTheme } from '../../ui/src/theme/themes';
+  import { followLook } from '../../ui/src/theme/look.svelte';
   import { kindName } from '../../ui/src/engine/face';
+  import { sentence } from '../../ui/src/engine/text';
   import { host } from '../../ui/src/engine/host';
   import { pass } from '../../ui/src/engine/pass.svelte';
   import { prefs } from '../../ui/src/engine/prefs.svelte';
@@ -24,8 +25,7 @@
   // The row Enter acts on, as in the desktop app's quick search.
   let chosen = $state(0);
 
-  const dark = matchMedia('(prefers-color-scheme: dark)').matches;
-  applyTheme(prefs.theme, dark, false);
+  followLook();
 
   const unlocked = $derived(pass.state.kind === 'unlocked');
   const fromDesktop = $derived(site?.source === 'desktop' && !site.locked);
@@ -48,6 +48,24 @@
     void load();
   });
 
+  // The vault open in the desktop app, all of it. The app asks its person the first time, and this
+  // window closes when it does, so opening the popup only goes ahead where the answer was yes.
+  let triedDesktop = false;
+  $effect(() => {
+    if (unlocked || triedDesktop || !(fromDesktop || nothingToUnlock())) return;
+    triedDesktop = true;
+    void host().link?.option('vaultAllowed', false).then((allowed) => (allowed ? openDesktop(true) : undefined));
+  });
+
+  async function openDesktop(quietly = false) {
+    message = null;
+    try {
+      if (!(await pass.openDesktop()) && !quietly) message = 'The vault in the WM Pass app is locked. Unlock it there first.';
+    } catch (failure: any) {
+      if (!quietly) message = sentence(failure.message ?? 'The desktop app did not answer.');
+    }
+  }
+
   // The whole vault, ranked by the engine's own search: logins, codes, cards and notes alike.
   let found = $state.raw<(SiteRow & { login: boolean })[]>([]);
   let searching = 0;
@@ -58,7 +76,7 @@
       found = [];
       return;
     }
-    void pass.search(words).then((list) => {
+    void pass.search(words, 'relevance').then((list) => {
       if (run !== searching) return;
       found = list.slice(0, 30).map((e) => ({
         id: e.id,
@@ -68,6 +86,7 @@
         icon: e.icon,
         has_password: e.has_password,
         has_otp: e.has_otp,
+        hotp: e.hotp,
         login: e.kind === 'login',
       }));
     });
@@ -115,9 +134,15 @@
   async function copy(row: SiteRow, what: 'username' | 'password' | 'code') {
     message = null;
     const clear = prefs.v.clipboard_seconds;
-    if (what === 'username') await host().copyText(row.subtitle, false, 0);
-    else if (what === 'password') await pass.copySecret('entry.reveal', { id: row.id, field: 'password' }, clear);
-    else await pass.copySecret('otp.code', { id: row.id }, clear);
+    try {
+      if (what === 'username') await host().copyText(row.subtitle, false, 0);
+      else if (what === 'password') await pass.copySecret('entry.reveal', { id: row.id, field: 'password' }, clear);
+      else if (row.hotp) await pass.copyNextCode(row.id, clear);
+      else await pass.copySecret('otp.code', { id: row.id }, clear);
+    } catch (failure: any) {
+      message = sentence(failure.message ?? 'That could not be copied.');
+      return;
+    }
     message = what === 'username' ? 'Username copied.' : what === 'password' ? 'Password copied.' : 'Code copied.';
   }
 
@@ -129,14 +154,17 @@
     <header>
       <div class="where">
         <strong>{hostname || 'WM Pass'}</strong>
-        {#if fromDesktop && !unlocked}<span class="dim small">From the desktop app</span>{/if}
+        {#if pass.desktop || (fromDesktop && !unlocked)}<span class="dim small">From the desktop app</span>{/if}
       </div>
       <IconBtn icon="help" label="About this window" onclick={() => help.open('screen.popup')} />
       <IconBtn icon="open_in_new" label="Open WM Pass in a tab" onclick={openFull} />
-      {#if unlocked}<IconBtn icon="lock" label="Lock" onclick={() => pass.lock()} />{/if}
+      <!-- The desktop app's vault is locked in the app; closing this window leaves it. -->
+      {#if unlocked && !pass.desktop}<IconBtn icon="lock" label="Lock" onclick={() => pass.lock()} />{/if}
     </header>
     {#if unlocked}
       <div class="search"><Field bind:value={query} placeholder="Search your vault" autofocus onkeydown={keys} /></div>
+    {:else}
+      <div class="search"><Btn label="Search the whole vault" icon="search" wide onclick={() => openDesktop()} /></div>
     {/if}
     <div class="rows scroll">
       {#each rows as row, index (row.id)}
@@ -167,7 +195,7 @@
       <Btn label="Open WM Pass" variant="primary" onclick={openFull} />
     </div>
   {:else}
-    <Door />
+    <Door mayAsk={false} />
   {/if}
 </div>
 <HelpSheet simple />

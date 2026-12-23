@@ -12,18 +12,28 @@
 
   let asking = $state(false);
   let password = $state('');
+  let again = $state('');
+  // What the master password asks for too. A slip in either leaves a file nobody can open.
+  const SHORTEST = 8;
+  const fits = $derived(password.length >= SHORTEST && password === again);
+
+  function closeKdbx() {
+    asking = false;
+    password = '';
+    again = '';
+  }
 
   async function sealed() {
     await host().saveFile('Save the vault', 'vault.wmvault', await pass.sealedFile());
   }
 
   async function exportKdbx() {
-    asking = false;
+    if (!fits) return;
     const secret = bytesOf(password);
+    closeKdbx();
     try {
       const reply = await pass.engine('export.file', { format: 'kdbx' }, { handle: pass.handle, secret });
       await host().saveFile('Save the KeePass database', 'wm-pass.kdbx', reply.blobs[0]);
-      password = '';
     } catch (failure: any) {
       overlays.toast(failure.message);
     } finally {
@@ -70,11 +80,19 @@
 </Group>
 
 {#if asking}
-  <Dialog title="Password for the new file" onclose={() => (asking = false)}>
-    <PasswordField bind:value={password} placeholder="Password" autofocus onenter={exportKdbx} />
+  <Dialog title="Password for the new file" onclose={closeKdbx}>
+    <div class="stack">
+      <PasswordField bind:value={password} placeholder="Password" autofocus />
+      <PasswordField bind:value={again} placeholder="Confirm password" error={!!again && again !== password} onenter={exportKdbx} />
+      {#if password && password.length < SHORTEST}
+        <p class="dim">Use at least {SHORTEST} characters.</p>
+      {:else if again && again !== password}
+        <p class="danger-text">Passwords do not match.</p>
+      {/if}
+    </div>
     {#snippet foot()}
-      <Btn label="Cancel" onclick={() => (asking = false)} />
-      <Btn label="Export" variant="primary" disabled={!password} onclick={exportKdbx} />
+      <Btn label="Cancel" onclick={closeKdbx} />
+      <Btn label="Export" variant="primary" disabled={!fits} onclick={exportKdbx} />
     {/snippet}
   </Dialog>
 {/if}

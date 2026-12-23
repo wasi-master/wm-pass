@@ -13,6 +13,8 @@ export interface PageInfo {
   section?: string;
   /** On a hub, the line under its title. */
   sub?: string;
+  /** The guide's topic for it, where that is not `page.<id>`. */
+  help?: string;
   /** A page of pages. */
   hub?: boolean;
   desktop?: boolean;
@@ -23,6 +25,8 @@ export interface PageInfo {
   needsNetwork?: boolean;
   /** Shown without a network of its own where the shell has the desktop app make the calls. */
   viaDesktop?: boolean;
+  /** What to do in the desktop app instead, while the extension shows the vault open there: the app does not take this over its link. */
+  inApp?: string;
 }
 
 // The phone's groups. Its Appearance, Adding and editing and Tools are hubs here as there, so the
@@ -31,18 +35,18 @@ export const GROUPS = ['Protection', 'Your vault', 'Backup and sync', 'Tools and
 
 export const PAGES: PageInfo[] = [
   { id: 'security', title: 'Security', group: 'Protection', icon: 'shield' },
-  { id: 'shelf', title: 'Hidden shelf', group: 'Protection', icon: 'visibility_lock' },
+  { id: 'shelf', title: 'Hidden shelf', group: 'Protection', icon: 'visibility_lock', inApp: 'Open its hidden shelf there.' },
   { id: 'breaches', title: 'Breaches', group: 'Protection', icon: 'local_fire_department' },
   { id: 'health', title: 'Health checks', group: 'Protection', icon: 'ecg_heart' },
-  { id: 'hardware', title: 'Hardware key', group: 'Protection', icon: 'security_key', parent: 'security' },
+  { id: 'hardware', title: 'Hardware key', group: 'Protection', icon: 'security_key', parent: 'security', inApp: 'Add a security key there.' },
   { id: 'folders', title: 'Folders', group: 'Your vault', icon: 'folder' },
   { id: 'trash', title: 'Trash', group: 'Your vault', icon: 'delete' },
-  { id: 'import', title: 'Import', group: 'Your vault', icon: 'download' },
-  { id: 'export', title: 'Export', group: 'Your vault', icon: 'upload' },
-  { id: 'backup', title: 'Backups', group: 'Backup and sync', icon: 'backup' },
+  { id: 'import', title: 'Import', group: 'Your vault', icon: 'download', inApp: 'Import into it there.' },
+  { id: 'export', title: 'Export', group: 'Your vault', icon: 'upload', inApp: 'Export it there.' },
+  { id: 'backup', title: 'Backups', group: 'Backup and sync', icon: 'backup', inApp: 'Back it up there.' },
   { id: 'sync', title: 'Sync and accounts', group: 'Backup and sync', icon: 'sync' },
-  { id: 'vaults', title: 'Nested and shared vaults', group: 'Backup and sync', icon: 'family_restroom', parent: 'sync' },
-  { id: 'receive', title: 'Receive an item', group: 'Backup and sync', icon: 'qr_code_scanner', parent: 'sync' },
+  { id: 'vaults', title: 'Nested and shared vaults', group: 'Backup and sync', icon: 'family_restroom', parent: 'sync', inApp: 'Open and manage the vaults inside it there.' },
+  { id: 'receive', title: 'Receive an item', group: 'Backup and sync', icon: 'qr_code_scanner', parent: 'sync', desktop: true },
   { id: 'tools', title: 'Tools', group: 'Tools and customizing', icon: 'widgets', hub: true, sub: 'Email aliases, a throwaway inbox, names and comparing' },
   { id: 'aliases', title: 'Email aliases', group: 'Tools and customizing', icon: 'alternate_email', parent: 'tools', section: 'Addresses and names', sub: 'SimpleLogin, addy.io, Firefox Relay, DuckDuckGo' },
   { id: 'inbox', title: 'Disposable inbox', group: 'Tools and customizing', icon: 'inbox', parent: 'tools', section: 'Addresses and names', sub: 'A throwaway address for one sign-up', needsNetwork: true },
@@ -61,6 +65,7 @@ export const PAGES: PageInfo[] = [
   { id: 'add', title: 'Add menu', group: 'Tools and customizing', icon: 'add', parent: 'editing', section: 'New items', sub: 'Which types are offered, and in what order' },
   { id: 'generator', title: 'Generator', group: 'Tools and customizing', icon: 'casino', parent: 'editing', section: 'New items', sub: 'What a new password looks like' },
   { id: 'editor', title: 'Editor', group: 'Tools and customizing', icon: 'edit', parent: 'editing', section: 'Changing them', sub: 'What starts open or folded' },
+  { id: 'tags', title: 'Suggested tags', group: 'Tools and customizing', icon: 'sell', parent: 'editor', help: 'action.bulk_tags' },
   { id: 'shortcuts', title: 'Keyboard shortcuts', group: 'Tools and customizing', icon: 'keyboard' },
   { id: 'desktop-link', title: 'Desktop app', group: 'This computer', icon: 'computer', extension: true },
   { id: 'desktop', title: 'Desktop', group: 'This computer', icon: 'computer', desktop: true },
@@ -128,6 +133,9 @@ export const SEARCH_INDEX: Found[] = [
   { title: 'Animations', route: 'look', words: 'motion reduce' },
   { title: 'App icons', route: 'icons', words: 'material symbols rounded sharp light phosphor lucide glyphs' },
   { title: 'Brand colors', route: 'icons', words: 'site icons logo simple icons favicon letters' },
+  { title: 'Site icons', route: 'icons', words: 'logos brand simple icons favicon letters colors' },
+  { title: 'Pictures, in order', route: 'icons', words: 'favicon website icons picture logo fallback order' },
+  { title: 'Website icons from', route: 'icons', words: 'favicon duckduckgo source' },
   { title: 'Shape', route: 'icons', words: 'circle square rounded' },
   { title: 'Style', route: 'icons', words: 'settings icons tile coloured background colored' },
   { title: 'Layout', route: 'list', words: 'grid compact list' },
@@ -136,12 +144,18 @@ export const SEARCH_INDEX: Found[] = [
   { title: 'Pinned items first', route: 'list' },
   { title: 'Fold logins on one site', route: 'list', words: 'multiple accounts' },
   { title: 'Section headings', route: 'list' },
+  { title: 'Icons', route: 'list', words: 'logos favicons tiles' },
   { title: 'Second line', route: 'list', words: 'username subtitle' },
   { title: 'Small marks', route: 'list', words: 'badges star' },
   { title: 'Button on the row', route: 'list', words: 'copy' },
   { title: 'Click', route: 'list', words: 'gesture tap' },
   { title: 'Double-click', route: 'list', words: 'gesture' },
   { title: 'Sidebar', route: 'navigation', words: 'tabs order navigation pages' },
+  { title: 'Types', route: 'navigation', words: 'sidebar kinds logins cards categories' },
+  { title: 'Folders', route: 'navigation', words: 'sidebar' },
+  { title: 'Tags', route: 'navigation', words: 'sidebar labels' },
+  { title: 'Counts', route: 'navigation', words: 'sidebar numbers' },
+  { title: 'Show the sidebar', route: 'navigation', words: 'hide collapse' },
   { title: 'Open on', route: 'navigation', words: 'start page last' },
   { title: 'Lock button', route: 'navigation', words: 'padlock' },
   { title: 'Add menu', route: 'add', words: 'types kinds new item order hide' },
@@ -149,6 +163,12 @@ export const SEARCH_INDEX: Found[] = [
   { title: 'Remember what I open', route: 'editor' },
   { title: 'Fold less used fields', route: 'editor', words: 'details' },
   { title: 'Start logins with a password', route: 'editor', words: 'generate' },
+  { title: 'Tag new items', route: 'editor', words: 'tags automatic category suggest label' },
+  { title: 'Use guesses too', route: 'editor', words: 'tags guess model classifier' },
+  { title: 'Add suggested tags', route: 'tags', words: 'bulk tags suggest categories existing items' },
+  { title: 'Show them', route: 'entry', words: 'buttons at the top quick actions copy' },
+  { title: 'Copy username', route: 'entry', words: 'buttons at the top' },
+  { title: 'Open site', route: 'entry', words: 'buttons at the top browser website link' },
   { title: 'Click a field to copy it', route: 'entry' },
   { title: 'Hide shown secrets after', route: 'entry', words: 'reveal timeout' },
   { title: 'Color digits and symbols', route: 'entry', words: 'password colors' },
@@ -157,18 +177,23 @@ export const SEARCH_INDEX: Found[] = [
   { title: 'Split in two groups', route: 'codes', words: 'totp' },
   { title: 'Show the next code', route: 'codes', words: 'totp' },
   { title: 'Time ring', route: 'codes', words: 'totp timer' },
+  { title: 'Order', route: 'codes', words: 'sort alphabetical totp' },
   { title: 'Hide codes until clicked', route: 'codes', words: 'privacy totp' },
-  { title: 'Type', route: 'generator', words: 'password words pin passphrase default' },
+  { title: 'Type', route: 'generator', words: 'password words pin passphrase lock pattern default' },
   { title: 'Length', route: 'generator', words: 'default' },
+  { title: 'Words', route: 'generator', words: 'passphrase diceware' },
+  { title: 'Symbols', route: 'generator', words: 'special characters punctuation' },
   { title: 'Avoid look-alikes', route: 'generator', words: 'ambiguous' },
   { title: 'Show strength in bits', route: 'generator', words: 'entropy' },
-  { title: 'Problems to list', route: 'health', words: 'weak reused breach second factor duplicates' },
+  { title: 'Problems to list', route: 'health', words: 'weak reused breach second factor duplicates similar' },
   { title: 'Show the score', route: 'health' },
+  { title: 'Leave out local addresses', route: 'health', words: 'local lan router nas intranet private ip' },
   { title: 'Lock after no activity', route: 'security', words: 'auto-lock timeout' },
   { title: 'Lock when the computer sleeps', route: 'security' },
   { title: 'Lock when the window is hidden', route: 'security', words: 'tray' },
-  { title: 'Block screenshots', route: 'security', words: 'capture screen sharing' },
+  { title: 'Block screenshots', route: 'security', words: 'capture screen sharing', desktop: true },
   { title: 'Clear the clipboard after', route: 'security', words: 'copy timeout' },
+  { title: 'Vault name', route: 'security', words: 'rename this vault' },
   { title: 'Change it', route: 'security', words: 'master password rekey' },
   { title: 'Add a security key', route: 'security', words: 'yubikey fido hardware' },
   { title: 'Wipe password', route: 'security', words: 'duress panic' },
@@ -177,6 +202,8 @@ export const SEARCH_INDEX: Found[] = [
   { title: 'Allow network features', route: 'security', words: 'offline internet' },
   { title: 'Backups', route: 'backup', words: 'webdav s3 restore schedule' },
   { title: 'Sync and accounts', route: 'sync', words: 'bitwarden keepass lan server pair' },
+  { title: 'Sync settings with the vault', route: 'sync', words: 'preferences roam same everywhere' },
+  { title: 'Settings that stay on this device', route: 'sync', words: 'exclude skip keep local' },
   { title: 'Nested and shared vaults', route: 'vaults', words: 'family share vault inside' },
   { title: 'Keyboard shortcuts', route: 'shortcuts', words: 'hotkey chord' },
   { title: 'Settings file', route: 'file', words: 'export import reset backup' },
@@ -185,6 +212,9 @@ export const SEARCH_INDEX: Found[] = [
   { title: 'Tips on new pages', route: 'guide', words: 'hints first time' },
   { title: 'Show the welcome again', route: 'guide', words: 'tour start onboarding' },
   { title: 'Email aliases', route: 'aliases', words: 'simplelogin addy relay duckduckgo' },
+  { title: 'Disposable inbox', route: 'inbox', words: 'temporary throwaway burner email mail.tm guerrilla' },
+  { title: 'Username checker', route: 'usernames', words: 'handle availability taken free name' },
+  { title: 'Compare two passwords', route: 'compare', words: 'strength stronger crack time' },
   { title: 'Breaches', route: 'breaches', words: 'hibp leak' },
   { title: 'Import', route: 'import', words: '1password bitwarden chrome keepass csv' },
   { title: 'Export', route: 'export', words: 'csv json kdbx' },
@@ -201,6 +231,10 @@ export const SEARCH_INDEX: Found[] = [
   { title: 'Codes ahead', route: 'widgets', mac: true, words: 'widget totp future refresh', desktop: true },
   { title: 'Show on widgets', route: 'security', mac: true, words: 'widget codes favorites totp', desktop: true },
   { title: 'Let the extension connect', route: 'browser', words: 'chrome firefox bridge native messaging', desktop: true },
+  { title: 'Ask before the first fill on each site', route: 'browser', words: 'approve confirm domain prompt', desktop: true },
   { title: 'Run the SSH agent', route: 'ssh', words: 'ssh-add git keys', desktop: true },
+  { title: 'Ask before each use', route: 'ssh', words: 'confirm prompt allow refuse sign', desktop: true },
+  { title: 'Desktop app', route: 'desktop-link', words: 'connect link pair code' },
+  { title: 'Offer to save logins', route: 'desktop-link', words: 'password bar never here quiet' },
   { title: 'Check when WM Pass starts', route: 'updates', words: 'update version', desktop: true },
 ];

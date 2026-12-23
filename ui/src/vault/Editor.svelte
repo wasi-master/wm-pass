@@ -24,7 +24,7 @@
     const spec = (await pass.kinds()).find((k) => k.kind === editing.kind) ?? null;
     let generated: string | null = null;
     if (!editing.presetPassword && prefs.v.editor_generate && spec?.fields.some((f) => f.input === 'password')) {
-      const made = new GenState();
+      const made = GenState.forLogin();
       await made.roll();
       generated = made.value;
     }
@@ -51,29 +51,36 @@
 
   import { kindName, oklch } from '../engine/face';
   import { brands } from '../engine/brands.svelte';
-  import { siteLine, titleFromSite, whenText } from '../engine/text';
+  import { siteLine, sizeText, titleFromSite, whenText } from '../engine/text';
   import { overlays } from '../parts/floating.svelte';
   import GenControls from './GenControls.svelte';
   import GenValue from './GenValue.svelte';
   import Pickers, { type PickerKind } from './Pickers.svelte';
   import AliasPicker from '../settings/AliasPicker.svelte';
 
-  interface EditField {
-    spec: FieldView;
+  // Each part keeps what the vault holds of it beside what the form says. A part that is written
+  // takes its new value as saved at once, so saving again after an error writes only what is left.
+  interface FieldValue {
     text: string;
     flag: boolean;
     millis: number | null;
+  }
+  interface EditField extends FieldValue {
+    spec: FieldView;
     /** An existing secret stays in the vault until asked for. */
     loaded: boolean;
-    original: string;
+    saved: FieldValue;
     showing: boolean;
   }
   interface EditCustom {
+    /** Its place among the item's fields, null until it is saved. */
     index: number | null;
     name: string;
     value: string;
-    original: string;
-    hidden: boolean;
+    kind: string;
+    /** The kind it goes back to when it stops being secret. */
+    plainKind: string;
+    saved: { name: string; value: string; kind: string };
     loaded: boolean;
     remove: boolean;
   }
@@ -81,6 +88,13 @@
     index: number | null;
     question: string;
     answer: string;
+    /** The question as saved. */
+    saved: string;
+    remove: boolean;
+  }
+  interface EditFile {
+    name: string;
+    bytes: Uint8Array;
   }
   interface EditSite {
     text: string;
@@ -102,7 +116,11 @@
   let { editing, initial = null }: { editing: Editing; initial?: EditorLoaded | null } = $props();
 
   const entryId = editing.id;
+  /** The item in the vault: the one being edited, or a new one once a save has made it. */
+  let itemId = $state(editing.id);
   let kind = $state(editing.kind);
+  /** The kind the item in the vault has. */
+  let savedKind = editing.kind;
   let detail = $state<Detail | null>(null);
   let fields = $state<EditField[]>([]);
   let title = $state(editing.presetTitle ?? '');
@@ -136,9 +154,15 @@
   let folder = $state<string | null>(null);
   let favourite = $state(false);
   let tags = $state<string[]>([]);
+  /** Files to attach once the item is saved. Their bytes are in memory only until then. */
+  let files = $state.raw<EditFile[]>([]);
+  let links = $state<string[]>([]);
+  let remindDays = $state<number | null>(null);
   let ready = $state(false);
   let saving = $state(false);
   let error = $state<string | null>(null);
+  /** The part of the form the error is about, null when it is about the whole item. */
+  let errorAt = $state.raw<unknown>(null);
   let picker = $state<PickerKind | null>(null);
   let generating = $state<EditField | null>(null);
   let aliasFor = $state<EditField | null>(null);
@@ -147,15 +171,16 @@
   let rating = $state<Record<string, StrengthView | null>>({});
 
   function makeField(spec: FieldView): EditField {
-    return {
-      spec,
-      text: spec.secret ? '' : spec.input === 'date' || spec.input === 'toggle' ? '' : spec.value == null ? '' : String(spec.value),
+    const saved: FieldValue = {
+      text: spec.secret || spec.input === 'date' || spec.input === 'toggle' || spec.value == null ? '' : String(spec.value),
       flag: spec.value === true,
       millis: typeof spec.value === 'number' && spec.input === 'date' ? spec.value : null,
-      loaded: !spec.has_value,
-      original: spec.secret ? '' : spec.value == null ? '' : String(spec.value),
-      showing: false,
     };
+    return { spec, ...saved, saved, loaded: !spec.has_value, showing: false };
+  }
+
+  function newCustom(kind: string): EditCustom {
+    return { index: null, name: '', value: '', kind, plainKind: 'text', saved: { name: '', value: '', kind }, loaded: true, remove: false };
   }
 
   // A form opened with `initial` is filled before its first frame; otherwise it loads itself.
@@ -181,21 +206,24 @@
         index: c.index,
         name: c.name,
         value: c.value ?? '',
-        original: c.value ?? '',
-        hidden: c.value === null,
+        kind: c.kind,
+        plainKind: c.kind === 'hidden' ? 'text' : c.kind,
+        saved: { name: c.name, value: c.value ?? '', kind: c.kind },
         loaded: c.value !== null,
         remove: false,
       }));
-      questions = d.questions.map((question, index) => ({ index, question, answer: '' }));
+      questions = d.questions.map((question, index) => ({ index, question, answer: '', saved: question, remove: false }));
       color = d.color;
       icon = d.icon;
       folder = d.folder;
       favourite = d.favourite;
       tags = [...d.tags];
+      links = [...d.links];
+      remindDays = d.reminders.change_every_days;
       const body = fields.find((f) => f.spec.key === 'body' && f.spec.has_value);
       if (body && got.body !== null) {
         body.text = got.body;
-        body.original = got.body;
+        body.saved.text = got.body;
         body.loaded = true;
       }
     } else if (!entryId) {
@@ -216,10 +244,23 @@
   }
 
   function changed(f: EditField) {
-    if (f.spec.input === 'toggle') return f.flag !== (f.spec.value === true);
-    if (f.spec.input === 'date') return f.millis !== (typeof f.spec.value === 'number' ? f.spec.value : null);
-    if (f.spec.secret) return f.loaded && f.text !== f.original;
-    return f.text !== f.original;
+    if (f.spec.input === 'toggle') return f.flag !== f.saved.flag;
+    if (f.spec.input === 'date') return f.millis !== f.saved.millis;
+    if (f.spec.secret && !f.loaded) return false;
+    return f.text !== f.saved.text;
+  }
+
+  /** What the form says of a custom field against what is saved: its value, or only its name and kind. */
+  function customChange(c: EditCustom): 'value' | 'meta' | null {
+    if (c.index === null) return c.name.trim() || c.value ? 'value' : null;
+    if (c.value !== c.saved.value) return 'value';
+    return c.name !== c.saved.name || c.kind !== c.saved.kind ? 'meta' : null;
+  }
+
+  function questionChange(q: EditQuestion): 'answer' | 'text' | null {
+    if (q.index === null) return q.question.trim() || q.answer ? 'answer' : null;
+    if (q.answer) return 'answer';
+    return q.question !== q.saved ? 'text' : null;
   }
 
   const firstSite = $derived(sites[0]?.text ?? '');
@@ -242,8 +283,11 @@
       (detail !== null && kind !== detail.kind) ||
       otpSeed !== '' ||
       (notesLoaded && notes !== notesOriginal) ||
-      customs.some((c) => c.index === null ? c.name !== '' || c.value !== '' : c.remove || c.value !== c.original || c.name !== detail?.custom_fields[c.index]?.name) ||
-      questions.some((q) => q.answer !== '') ||
+      customs.some((c) => c.remove || customChange(c) !== null) ||
+      questions.some((q) => q.remove || questionChange(q) !== null) ||
+      files.length > 0 ||
+      links.join() !== (detail?.links ?? []).join() ||
+      remindDays !== (detail?.reminders.change_every_days ?? null) ||
       color !== (detail?.color ?? null) ||
       icon !== (detail?.icon ?? null) ||
       folder !== (detail?.folder ?? null) ||
@@ -256,6 +300,11 @@
     return () => {
       ui.editorDirty = false;
     };
+  });
+
+  // Files picked and never saved do not stay in memory once the form is gone.
+  $effect(() => () => {
+    for (const file of files) file.bytes.fill(0);
   });
 
   function jsonValue(f: EditField) {
@@ -275,7 +324,9 @@
 
   async function leave() {
     if (dirty) {
-      const yes = await overlays.ask({ title: 'Discard changes?', body: 'Your edits to this item will be lost.', action: 'Discard', danger: true });
+      // A save that stopped partway has already made the item.
+      const body = !entryId && itemId ? 'The item keeps what was saved before the error. The rest will be lost.' : 'Your edits to this item will be lost.';
+      const yes = await overlays.ask({ title: 'Discard changes?', body, action: 'Discard', danger: true });
       if (!yes) return;
     }
     close();
@@ -290,14 +341,48 @@
     }
   }
 
+  /** What stops a save before anything is written: a part that would otherwise be left out unsaid. */
+  function unfinished(): [unknown, string] | null {
+    for (const c of customs) {
+      if (!c.remove && !c.name.trim() && (c.index === null ? c.value : c.saved.name.trim())) return [c, 'Give this field a name.'];
+    }
+    for (const q of questions) {
+      if (q.remove) continue;
+      if (!q.question.trim() && (q.index === null ? q.answer : q.saved.trim())) return [q, 'Type the question, or remove it.'];
+      if (q.index === null && q.question.trim() && !q.answer) return [q, 'Type the answer, or remove the question.'];
+    }
+    return null;
+  }
+
+  /** New ones are added after the rest, so the saved ones go first, while their indexes are right. */
+  function savedFirst<T extends { index: number | null }>(list: T[]): T[] {
+    return [...list.filter((x) => x.index !== null), ...list.filter((x) => x.index === null)];
+  }
+
+  /** Removes one, and moves the ones after it down as the vault does. */
+  function dropped<T extends { index: number | null }>(list: T[], gone: T): T[] {
+    for (const x of list) if (x.index !== null && x.index > gone.index!) x.index -= 1;
+    return list.filter((x) => x !== gone);
+  }
+
+  const lastFirst = (a: { index: number | null }, b: { index: number | null }) => b.index! - a.index!;
+
   export async function save() {
     if (saving) return;
-    saving = true;
     error = null;
+    errorAt = null;
+    const stop = unfinished();
+    if (stop) {
+      [errorAt, error] = stop;
+      return;
+    }
+    saving = true;
+    // The part of the form being written, so a failure can point at it.
+    let step: unknown = null;
     try {
       const finalTitle = title.trim() || siteTitle || 'Untitled';
-      const plain = fields.filter((f) => !f.spec.secret && changed(f));
-      const fieldsJson = Object.fromEntries(plain.map((f) => [f.spec.key, jsonValue(f)]));
+      const plain = fields.filter((f) => !f.spec.secret && changed(f)).map((field) => ({ field, now: { text: field.text, flag: field.flag, millis: field.millis } }));
+      const fieldsJson = Object.fromEntries(plain.map(({ field }) => [field.spec.key, jsonValue(field)]));
       const newSites: Record<string, any>[] = [];
       for (const site of sites) {
         const typed = site.text.trim();
@@ -306,30 +391,76 @@
         else newSites.push({ Url: typed.includes('://') ? typed : `https://${typed}` });
       }
       newSites.push(...apps);
-      let id = entryId;
+      let id = itemId;
       if (!id) {
         const reply = await pass.change<{ id: string }>('entry.create', { kind, title: finalTitle, color, folder, fields: fieldsJson, sites: newSites });
-        id = reply.json.id;
+        id = itemId = reply.json.id;
+        savedKind = kind;
       } else {
         // A code given a username and password becomes a login that keeps its code.
-        if (detail?.kind === 'otp' && kind === 'login') await pass.change('entry.convert', { id, kind: 'login' });
+        if (savedKind === 'otp' && kind === 'login') {
+          await pass.change('entry.convert', { id, kind: 'login' });
+          savedKind = 'login';
+        }
         if (plain.length) await pass.change('entry.set', { id, fields: fieldsJson });
       }
+      for (const { field, now } of plain) field.saved = now;
       for (const f of fields.filter((f) => f.spec.secret && changed(f))) {
-        await secretCall('entry.set_secret', { id, field: f.spec.key }, f.text);
+        step = f;
+        const text = f.text;
+        await secretCall('entry.set_secret', { id, field: f.spec.key }, text);
+        f.saved.text = text;
       }
-      if (notesLoaded && notes !== notesOriginal) await secretCall('entry.set_secret', { id, field: 'notes' }, notes);
-      if (otpSeed.trim()) await secretCall('entry.otp_set', { id, ...(kind === 'otp' ? { issuer: finalTitle } : {}) }, otpSeed);
-      // Removed from the end first, so earlier indexes stay right.
-      for (const c of customs.filter((c) => c.remove && c.index !== null).sort((a, b) => b.index! - a.index!)) {
+      if (notesLoaded && notes !== notesOriginal) {
+        step = 'notes';
+        const text = notes;
+        await secretCall('entry.set_secret', { id, field: 'notes' }, text);
+        notesOriginal = text;
+      }
+      if (otpSeed.trim()) {
+        step = 'otp';
+        await secretCall('entry.otp_set', { id, ...(kind === 'otp' ? { issuer: finalTitle } : {}) }, otpSeed);
+      }
+      // Changed before any is removed, while every index still points where it did.
+      for (const c of savedFirst(customs.filter((c) => !c.remove))) {
+        const change = customChange(c);
+        if (!change) continue;
+        step = c;
+        const now = { name: c.name, value: c.value, kind: c.kind };
+        if (change === 'value') {
+          const index = c.index ?? customs.filter((o) => o.index !== null).length;
+          await secretCall('entry.custom_set', { id, index: c.index, name: now.name.trim(), kind: now.kind }, now.value);
+          c.index = index;
+        } else {
+          // Only its name or kind: the value stays in the vault untouched.
+          await pass.change('entry.custom_meta', { id, index: c.index, kind: now.kind, ...(now.name === c.saved.name ? {} : { name: now.name.trim() }) });
+        }
+        c.saved = now;
+      }
+      if (kind === 'login') {
+        for (const q of savedFirst(questions.filter((q) => !q.remove))) {
+          const change = questionChange(q);
+          if (!change) continue;
+          step = q;
+          const question = q.question;
+          if (change === 'answer') {
+            const index = q.index ?? questions.filter((o) => o.index !== null).length;
+            await secretCall('entry.question_set', { id, index: q.index, question: question.trim() }, q.answer);
+            q.index = index;
+          } else {
+            await pass.change('entry.question_meta', { id, index: q.index, question: question.trim() });
+          }
+          q.saved = question;
+        }
+      }
+      step = null;
+      for (const c of customs.filter((c) => c.remove).sort(lastFirst)) {
         await pass.change('entry.custom_remove', { id, index: c.index });
+        customs = dropped(customs, c);
       }
-      for (const c of customs.filter((c) => !c.remove && c.name.trim() && (c.index === null || c.value !== c.original || c.name !== detail?.custom_fields[c.index]?.name))) {
-        if (c.hidden && !c.loaded) continue;
-        await secretCall('entry.custom_set', { id, index: c.index, name: c.name.trim(), kind: c.hidden ? 'hidden' : 'text' }, c.value);
-      }
-      for (const q of questions.filter((q) => q.answer && q.question.trim())) {
-        await secretCall('entry.question_set', { id, index: q.index, question: q.question.trim() }, q.answer);
+      for (const q of questions.filter((q) => q.remove).sort(lastFirst)) {
+        await pass.change('entry.question_remove', { id, index: q.index });
+        questions = dropped(questions, q);
       }
       await pass.change('entry.common', {
         id,
@@ -340,20 +471,32 @@
         favourite,
         tags,
         ...(kind === 'login' ? { sites: newSites } : {}),
+        ...(links.join() !== (detail?.links ?? []).join() ? { links } : {}),
+        ...(remindDays !== (detail?.reminders.change_every_days ?? null)
+          ? { reminders: { change_every_days: remindDays, expires_ms: detail?.reminders.expires_ms ?? null, warn_days: detail?.reminders.warn_days ?? 0 } }
+          : {}),
       });
+      for (const file of files) {
+        step = file;
+        await pass.addAttachment(id, file.name, '', file.bytes);
+        file.bytes.fill(0);
+        files = files.filter((f) => f !== file);
+      }
+      step = null;
       // Tagged by its site, such as Banking or Social; the kind already says it is a card or a code.
-      // Never from the classifier's guess: a wrong tag costs the owner a hunt to undo it.
+      // A guess only when asked for: a wrong tag costs the owner a hunt to undo it.
       if (!entryId && tags.length === 0 && prefs.v.auto_tag) {
         const site = await pass
           .view<{ site: string | null; site_source: string | null }>('categorise.suggest', { id })
-          .then((r) => (r.site_source === 'guess' ? null : r.site))
+          .then((r) => (r.site_source === 'guess' && !prefs.v.auto_tag_guess ? null : r.site))
           .catch(() => null);
         if (site) await pass.change('entry.common', { id, tags: [site] });
       }
       ui.editing = null;
-      ui.open(id!);
+      ui.open(id);
     } catch (failure: any) {
       error = failure.message;
+      errorAt = step;
     } finally {
       saving = false;
     }
@@ -363,7 +506,7 @@
     if (entryId) {
       const text = await pass.reveal('entry.reveal', { id: entryId, field: f.spec.key });
       f.text = text;
-      f.original = text;
+      f.saved.text = text;
     }
     f.loaded = true;
   }
@@ -381,9 +524,23 @@
     if (entryId && c.index !== null) {
       const text = await pass.reveal('entry.reveal_custom', { id: entryId, index: c.index });
       c.value = text;
-      c.original = text;
+      c.saved.value = text;
     }
     c.loaded = true;
+  }
+
+  function toggleHidden(c: EditCustom) {
+    c.kind = c.kind === 'hidden' ? c.plainKind : 'hidden';
+  }
+
+  async function attach() {
+    const file = await host().pickFile('Attach a file');
+    if (file) files = [...files, file];
+  }
+
+  function leaveOut(file: EditFile) {
+    file.bytes.fill(0);
+    files = files.filter((f) => f !== file);
   }
 
   async function newSshKey(f: EditField) {
@@ -554,7 +711,8 @@
   }
 
   function openGenerator(f: EditField) {
-    gen = new GenState();
+    // The website decides, since some take only certain characters or lengths.
+    gen = GenState.forLogin(firstSite);
     generating = f;
     void gen.roll();
   }
@@ -573,6 +731,11 @@
       bytes.fill(0);
       rating = { ...rating, [key]: view.json };
     }, 120);
+  }
+
+  /** Brings an error into view, wherever in a long form its part is. */
+  function intoView(node: HTMLElement) {
+    node.scrollIntoView({ block: 'nearest' });
   }
 
   function hintOf(key: string) {
@@ -594,8 +757,21 @@
   const dateText = (ms: number | null) => (ms ? new Date(ms).toISOString().slice(0, 10) : '');
   const hasContent = (f: EditField) => !f.loaded || f.text !== '' || f.flag || f.millis !== null;
   const liveCustoms = $derived(customs.filter((c) => !c.remove).length);
+  const liveQuestions = $derived(questions.filter((q) => !q.remove).length);
+  // As on the phone: a reminder to change a password is only for an item with one.
+  const canRemind = $derived(remindDays !== null || fields.some((f) => f.spec.input === 'password'));
+  const REMIND = [30, 90, 180, 365];
+  const reminders = $derived(remindDays === null || REMIND.includes(remindDays) ? REMIND : [...REMIND, remindDays].sort((a, b) => a - b));
+  const extras = $derived(
+    [...files.map((f) => f.name), ...links.map((l) => pass.entries.find((e) => e.id === l)?.title ?? 'a linked item'), ...(remindDays === null ? [] : [`every ${remindDays} days`])].join(', '),
+  );
+  const extrasTitle = $derived(canRemind ? 'Files, links and reminder' : 'Files and links');
   const folderName = $derived(pass.folders.find((f) => f.id === folder)?.name ?? 'None');
 </script>
+
+{#snippet problem(part: unknown)}
+  {#if error && errorAt === part}<p class="danger-text small" style="padding:2px 0 6px" use:intoView>{error}</p>{/if}
+{/snippet}
 
 {#snippet fieldEditor(f: EditField)}
   {@const spec = f.spec}
@@ -674,6 +850,7 @@
       </div>
     </div>
   {/if}
+  {@render problem(f)}
 {/snippet}
 
 <div class="detail-bar" data-tauri-drag-region>
@@ -720,7 +897,7 @@
       <div data-help-anchor="editor.folds">
       {#if detailRows.length > 0}
         {@const content = detailRows.some(hasContent)}
-        <Fold title="More details" summary={detailRows.map((f) => f.spec.label).join(', ')} open={isOpen('details', content)} ontoggle={(o) => remember('details', content, o)}>
+        <Fold title="More details" summary={detailRows.map((f) => f.spec.label).join(', ')} open={isOpen('details', content)} show={detailRows.some((f) => f === errorAt)} ontoggle={(o) => remember('details', content, o)}>
           {#each detailRows as f (f.spec.key)}{@render fieldEditor(f)}{/each}
         </Fold>
       {/if}
@@ -782,7 +959,7 @@
 
       {#if kind === 'login' || kind === 'otp'}
         {@const content = kind === 'otp' || !!detail?.otp || otpSeed !== ''}
-        <Fold title="One-time code" summary={detail?.otp ? 'Saved' : null} open={isOpen('otp', content)} ontoggle={(o) => remember('otp', content, o)}>
+        <Fold title="One-time code" summary={detail?.otp ? 'Saved' : null} open={isOpen('otp', content)} show={errorAt === 'otp'} ontoggle={(o) => remember('otp', content, o)}>
           <div class="form-row">
             <span class="label">Setup key or otpauth link</span>
             <Field bind:value={otpSeed} mono placeholder={detail?.otp ? 'Saved. Type to replace' : 'JBSWY3DPEHPK3PXP'} label="Setup key or otpauth link" />
@@ -792,61 +969,111 @@
             <Btn label="Scan its QR code" icon="qr_code_scanner" variant="quiet" onclick={() => (scanningOtp = true)} />
           </div>
           {#if otpNote}<p class="dim small">{otpNote}</p>{/if}
+          {@render problem('otp')}
         </Fold>
       {/if}
 
       {#if kind !== 'note'}
         {@const content = !!detail?.has_notes || notes !== ''}
-        <Fold title="Notes" summary={detail?.has_notes ? 'Saved' : null} open={isOpen('notes', content)} ontoggle={(o) => remember('notes', content, o)}>
+        <Fold title="Notes" summary={detail?.has_notes ? 'Saved' : null} open={isOpen('notes', content)} show={errorAt === 'notes'} ontoggle={(o) => remember('notes', content, o)}>
           {#if notesLoaded || !detail?.has_notes}
             <Field bind:value={notes} multiline rows={4} placeholder="Notes" label="Notes" />
           {:else}
             <Btn label="Edit notes" icon="edit" variant="quiet" onclick={loadNotes} />
           {/if}
+          {@render problem('notes')}
         </Fold>
       {/if}
 
-      <Fold title="More fields" summary={liveCustoms ? String(liveCustoms) : null} open={isOpen('custom', liveCustoms > 0)} ontoggle={(o) => remember('custom', liveCustoms > 0, o)}>
-        {#each customs as custom}
+      <Fold title="More fields" summary={liveCustoms ? String(liveCustoms) : null} open={isOpen('custom', liveCustoms > 0)} show={customs.some((c) => c === errorAt)} ontoggle={(o) => remember('custom', liveCustoms > 0, o)}>
+        {#each customs as custom (custom)}
           {#if !custom.remove}
+            {@const secret = custom.kind === 'hidden'}
             <div class="gap" style="padding:3px 0;align-items:flex-start">
               <div style="width:130px;flex:none"><Field bind:value={custom.name} placeholder="Name" /></div>
               <div class="grow">
-                {#if custom.hidden && !custom.loaded}
+                {#if !custom.loaded}
                   <Btn label="Saved. Click to change" onclick={() => loadCustom(custom)} />
                 {:else}
-                  <Field bind:value={custom.value} placeholder="Value" mono={custom.hidden} type={custom.hidden ? 'password' : 'text'} />
+                  <Field bind:value={custom.value} placeholder="Value" mono={secret} type={secret ? 'password' : 'text'} />
                 {/if}
               </div>
-              <IconBtn icon="close" label="Remove field" size={16} onclick={() => (custom.remove = true)} />
+              <IconBtn icon={secret ? 'lock' : 'lock_open'} label={secret ? 'Hidden field. Click to show it in the clear' : 'Plain field. Click to hide it'} size={16} onclick={() => toggleHidden(custom)} />
+              <IconBtn icon="close" label="Remove field" size={16} onclick={() => { if (custom.index === null) customs = customs.filter((c) => c !== custom); else custom.remove = true; }} />
             </div>
+            {@render problem(custom)}
           {/if}
         {/each}
         <div class="gap">
-          <Btn label="Add a field" icon="add" variant="quiet" onclick={() => customs.push({ index: null, name: '', value: '', original: '', hidden: false, loaded: true, remove: false })} />
-          <Btn label="Add a hidden field" icon="visibility_off" variant="quiet" onclick={() => customs.push({ index: null, name: '', value: '', original: '', hidden: true, loaded: true, remove: false })} />
+          <Btn label="Add a field" icon="add" variant="quiet" onclick={() => customs.push(newCustom('text'))} />
+          <Btn label="Add a hidden field" icon="visibility_off" variant="quiet" onclick={() => customs.push(newCustom('hidden'))} />
         </div>
       </Fold>
 
       {#if kind === 'login'}
-        {@const content = questions.length > 0}
-        <Fold title="Security questions" summary={questions.length ? String(questions.length) : null} open={isOpen('questions', content)} ontoggle={(o) => remember('questions', content, o)}>
-          {#each questions as q}
-            <div class="stack" style="gap:4px;padding:4px 0">
-              <Field bind:value={q.question} placeholder="Question" />
-              <Field bind:value={q.answer} mono placeholder={q.index !== null ? 'Saved. Type to replace the answer' : 'Answer'} />
-            </div>
+        {@const content = liveQuestions > 0}
+        <Fold title="Security questions" summary={content ? String(liveQuestions) : null} open={isOpen('questions', content)} show={questions.some((q) => q === errorAt)} ontoggle={(o) => remember('questions', content, o)}>
+          {#each questions as q (q)}
+            {#if !q.remove}
+              <div class="gap" style="padding:4px 0;align-items:flex-start">
+                <div class="grow stack" style="gap:4px">
+                  <Field bind:value={q.question} placeholder="Question" />
+                  <Field bind:value={q.answer} mono placeholder={q.index !== null ? 'Saved. Type to replace the answer' : 'Answer'} />
+                </div>
+                <IconBtn icon="close" label="Remove question" size={16} onclick={() => { if (q.index === null) questions = questions.filter((o) => o !== q); else q.remove = true; }} />
+              </div>
+              {@render problem(q)}
+            {/if}
           {/each}
-          <Btn label="Add a question" icon="add" variant="quiet" onclick={() => questions.push({ index: null, question: '', answer: '' })} />
+          <Btn label="Add a question" icon="add" variant="quiet" onclick={() => questions.push({ index: null, question: '', answer: '', saved: '', remove: false })} />
         </Fold>
       {/if}
+
+      <Fold title={extrasTitle} summary={extras || null} open={isOpen('extras', extras !== '')} show={files.some((f) => f === errorAt)} ontoggle={(o) => remember('extras', extras !== '', o)}>
+        {#each files as file (file)}
+          <div class="form-row">
+            <span class="label">File</span>
+            <span class="gap" style="min-width:0">
+              <span class="grow ell">{file.name}<span class="dim small" style="display:block">{sizeText(file.bytes.length)}</span></span>
+              <IconBtn icon="close" label="Leave out {file.name}" size={14} onclick={() => leaveOut(file)} />
+            </span>
+          </div>
+          {@render problem(file)}
+        {/each}
+        {#each links as link (link)}
+          {@const other = pass.entries.find((e) => e.id === link)}
+          <div class="form-row">
+            <span class="label">Linked</span>
+            <span class="gap" style="min-width:0">
+              <span class="grow ell">{other?.title ?? 'An item no longer here'}</span>
+              <IconBtn icon="close" label="Unlink {other?.title ?? 'it'}" size={14} onclick={() => (links = links.filter((l) => l !== link))} />
+            </span>
+          </div>
+        {/each}
+        {#if canRemind}
+          <div class="form-row">
+            <span class="label">Remind me to change it</span>
+            <span class="gap wrap">
+              <button type="button" class="chip" aria-pressed={remindDays === null} onclick={() => (remindDays = null)}>Never</button>
+              {#each reminders as days (days)}
+                <button type="button" class="chip" aria-pressed={remindDays === days} onclick={() => (remindDays = days)}>Every {days} days</button>
+              {/each}
+            </span>
+          </div>
+        {/if}
+        <div class="gap wrap">
+          <!-- The desktop app's vault keeps its attachments there. -->
+          {#if !pass.desktop}<Btn label="Attach a file" icon="attach_file" variant="quiet" onclick={attach} />{/if}
+          <Btn label="Link another item" icon="link" variant="quiet" onclick={() => (picker = 'link')} />
+        </div>
+      </Fold>
 
       <Fold title="Organize" summary="Folder, tags, icon, color and favorite" open={isOpen('organise', false)} ontoggle={(o) => remember('organise', false, o)}>
         <div class="form-row"><span class="label">Folder</span><span><Btn label={folderName} icon="folder" onclick={() => (picker = 'folder')} /></span></div>
         <div class="form-row"><span class="label">Tags</span><span><Btn label={tags.length ? tags.join(', ') : 'None'} icon="sell" onclick={() => (picker = 'tags')} /></span></div>
         <div class="form-row"><span class="label">Icon</span><span><Btn label={icon ? 'Your choice' : 'Automatic'} icon="image" onclick={() => (picker = 'icon')} /></span></div>
         <div class="form-row">
-          <span class="label">Colour</span>
+          <span class="label">Color</span>
           <span>
             <Btn label={color ? 'Your choice' : 'From the site'} onclick={() => (picker = 'colour')}>
               {#if color && !Number.isNaN(Number(color))}<span style="width:12px;height:12px;border-radius:50%;background:{oklch(0.58, 0.11, Number(color))}"></span>{/if}
@@ -858,7 +1085,7 @@
       </div>
     {/if}
 
-    {#if error}<p class="danger-text" style="padding-top:10px">{error}</p>{/if}
+    {#if error && errorAt === null}<p class="danger-text" style="padding-top:10px" use:intoView>{error}</p>{/if}
   </div>
 </div>
 
@@ -866,6 +1093,8 @@
   <Pickers kind="folder" current={folder} onclose={() => (picker = null)} onpick={(v) => (folder = v)} />
 {:else if picker === 'tags'}
   <Pickers kind="tags" current={tags} onclose={() => (picker = null)} onpick={(v) => (tags = v)} />
+{:else if picker === 'link'}
+  <Pickers kind="link" entry={detail ?? undefined} current={links} onclose={() => (picker = null)} onpick={(v) => (links = v)} />
 {:else if picker === 'colour'}
   <Pickers kind="colour" current={color} look={{ title: title || siteTitle, site: previewSite, kind, color, icon }} onclose={() => (picker = null)} onpick={(v) => (color = v)} />
 {:else if picker === 'icon'}

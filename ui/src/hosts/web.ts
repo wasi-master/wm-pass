@@ -111,7 +111,9 @@ export async function webHost(session: { call(frame: Uint8Array): Promise<Uint8A
       return ((await request(store(SETTINGS, 'readonly').get(name))) as string | undefined) ?? null;
     },
     async saveSettings(name, text) {
-      await request(store(SETTINGS, 'readwrite').put(text, name));
+      // Emptied, it goes altogether, so its name does not stay behind either.
+      if (text) await request(store(SETTINGS, 'readwrite').put(text, name));
+      else await request(store(SETTINGS, 'readwrite').delete(name));
     },
     pickFile(_title, extensions) {
       return pickWithInput(extensions);

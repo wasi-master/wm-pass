@@ -471,6 +471,11 @@ fn append_entry(app: &AppHandle, menu: &Menu<tauri::Wry>, entry: &MenuEntry) -> 
 // ---- places outside this computer ----
 
 #[tauri::command]
+async fn places_ready(place: places::Place, online: bool) -> Result<(), String> {
+    blocking(move || places::ready(&place, online)).await?
+}
+
+#[tauri::command]
 async fn places_list(place: places::Place, online: bool) -> Result<Vec<places::PlaceFile>, String> {
     blocking(move || places::list(&place, online)).await?
 }
@@ -562,20 +567,22 @@ fn quick_available() -> bool {
 }
 
 #[tauri::command]
-fn quick_enrolled(file: String) -> bool {
-    sealed::quick_enrolled(&file)
+fn quick_enrolled(store: State<'_, Store>, file: String) -> bool {
+    sealed::quick_enrolled(&store, &file)
 }
 
 #[tauri::command]
-fn quick_enroll(engine: State<'_, Engine>, handle: u64, file: String) -> Result<(), String> {
+fn quick_enroll(engine: State<'_, Engine>, store: State<'_, Store>, handle: u64, file: String) -> Result<(), String> {
     let reply = engine.call("vault.key_for_wrapping", handle, "{}", &[], &[], now_ms()).map_err(|e| e.message)?;
     let key = reply.secret.ok_or("no key")?;
-    sealed::quick_store(&file, &key)
+    sealed::quick_store(&store, &file, &key)
 }
 
+/// Off the main thread: a wipe asks for this, and a keyring that hangs must not hold up the window.
 #[tauri::command]
-fn quick_forget(file: String) -> Result<(), String> {
-    sealed::quick_forget(&file)
+async fn quick_forget(store: State<'_, Store>, file: String) -> Result<(), String> {
+    let store = store.inner().clone();
+    blocking(move || sealed::quick_forget(&store, &file)).await?
 }
 
 /// Opens a vault with the key from the system's store, which never reaches the page.
@@ -612,6 +619,13 @@ fn hide_palette(app: AppHandle) {
     if let Some(window) = app.get_webview_window("palette") {
         let _ = window.hide();
     }
+}
+
+/// The quick search changed the open vault. The main window holds the file, so it reloads and writes
+/// it, as it does when the browser extension changes something.
+#[tauri::command]
+fn vault_changed(app: AppHandle) -> Result<(), String> {
+    app.emit_to("main", "command", "linked-change").map_err(fail)
 }
 
 #[tauri::command]
@@ -792,7 +806,10 @@ async fn check_update(app: AppHandle, shell: State<'_, Shell>) -> Result<Option<
 #[tauri::command]
 async fn install_update(app: AppHandle, shell: State<'_, Shell>) -> Result<(), String> {
     let update = shell.update.lock().map_err(fail)?.take().ok_or("there is no update to install")?;
-    update.download_and_install(|_, _| {}, || {}).await.map_err(fail)?;
+    let installer = update.download(|_, _| {}, || {}).await.map_err(fail)?;
+    // On Windows the installer ends this process itself, with no word to the event loop.
+    clip::clear_pending_now();
+    update.install(installer).map_err(fail)?;
     app.restart()
 }
 
@@ -918,6 +935,7 @@ fn main() {
             check_username_page,
             memory_gib,
             popup_menu,
+            places_ready,
             places_list,
             places_read,
             places_write,
@@ -940,6 +958,7 @@ fn main() {
             set_screen_protection,
             show_main,
             hide_palette,
+            vault_changed,
             set_close_to_tray,
             autostart,
             set_autostart,
@@ -994,6 +1013,8 @@ fn main() {
             let outside = store.read("settings/outside.json").ok().and_then(|raw| serde_json::from_slice(&raw).ok()).unwrap_or_default();
             let engine = Engine::new(device_number(&store));
             let widgets = Arc::new(Widgets::new(store.clone()));
+            let tidied = store.clone();
+            std::thread::spawn(move || sealed::quick_tidy(&tidied));
             let watcher = handle.clone();
             let locked = Arc::clone(&widgets);
             engine.watch(move || {
@@ -1029,8 +1050,10 @@ fn main() {
                     open_link(app, url.as_str());
                 }
             }
-            // Quitting is a lock too: the widgets are left with nothing from the vault.
+            // Quitting is a lock too: the widgets are left with nothing from the vault, and a copy
+            // on its way to being cleared goes now, since its timer ends here.
             if let tauri::RunEvent::Exit = &event {
+                clip::clear_pending_now();
                 app.state::<Arc<Widgets>>().write_locked_now();
             }
         });

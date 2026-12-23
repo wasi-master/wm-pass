@@ -9,12 +9,12 @@
   import Switch from '../parts/Switch.svelte';
   import { host } from '../engine/host';
   import { shownName } from '../hosts/folders';
-  import { blankPlace, placeReady, places, type Place } from './places.svelte';
+  import { blankPlace, placeProblem, placeReady, places, type Place } from './places.svelte';
   import { DEFAULT_FOLDER, GROUPS, PLACE_KINDS, S3_PRESETS, WEBDAV_PRESETS, defaultPort, kindOf, s3Endpoint, webDavUrl } from './placeKinds';
 
   // Add or change a place to keep copies. Works at the door too, where no vault is open yet, so a
   // computer can be restored from a place that was set up elsewhere. An account is saved only once
-  // it is signed in.
+  // it is signed in, and a server only once it answers.
   let { existing = null, onclose, onsaved }: { existing?: Place | null; onclose: () => void; onsaved?: (place: Place) => void } = $props();
 
   const offered = new Set(host().places?.kinds ?? []);
@@ -96,9 +96,13 @@
     busy = true;
     problem = null;
     try {
-      await finish(draft());
+      const d = draft();
+      // The key or certificate remembered is the old server's, and would have the new one refused.
+      const moved = ['host', 'port', 'server'].some((key) => String(existing?.extra?.[key] ?? '') !== String(d.extra?.[key] ?? ''));
+      if (moved) for (const key of ['host_key', 'cert_pin']) delete d.extra?.[key];
+      await finish(await places.check(d));
     } catch (failure: any) {
-      problem = failure.message;
+      problem = placeProblem(failure);
     } finally {
       busy = false;
     }
@@ -124,7 +128,7 @@
       if (answer.needs === 'approval') problem = 'Approve this sign-in on one of your devices, then try again.';
       if (answer.needs === 'captcha') problem = 'The service wants a CAPTCHA first. Sign in once on its website from this network, then try again here.';
     } catch (failure: any) {
-      problem = failure.message;
+      problem = placeProblem(failure);
     } finally {
       busy = false;
     }
@@ -285,7 +289,7 @@
         onclick={signIn}
       />
     {:else}
-      <Btn label="Save" variant="primary" disabled={!ready || busy} onclick={save} />
+      <Btn label={busy ? 'Checking it answers…' : 'Save'} variant="primary" disabled={!ready || busy} onclick={save} />
     {/if}
   {/snippet}
 </Dialog>

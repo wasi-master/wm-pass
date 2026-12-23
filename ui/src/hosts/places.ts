@@ -56,6 +56,7 @@ export function browserPlaces(wasmUrl: string, signIn: BrowserSignIn): PlacesHos
 
   const places: PlacesHost = {
     kinds: withFolder(['webdav', 's3']),
+    ready: async (place: any) => void (folder(place) ? await browserFolders.list(place.path) : await run(place, { op: 'readiness', ...ONLINE })),
     list: async (place: any) => (folder(place) ? browserFolders.list(place.path) : (JSON.parse(await run(place, { op: 'list', ...ONLINE })) as PlaceFile[])),
     read: async (place: any, file) => (folder(place) ? browserFolders.read(place.path, file) : ((await run(place, { op: 'read', file, ...ONLINE })) as Uint8Array)),
     write: async (place: any, name, bytes) => void (folder(place) ? await browserFolders.write(place.path, name, bytes) : await run(place, { op: 'write', name, ...ONLINE }, bytes)),

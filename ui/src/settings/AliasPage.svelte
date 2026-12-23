@@ -7,6 +7,7 @@
   import Row from '../parts/Row.svelte';
   import Segmented from '../parts/Segmented.svelte';
   import Switch from '../parts/Switch.svelte';
+  import { overlays } from '../parts/floating.svelte';
   import { pass } from '../engine/pass.svelte';
   import { prefs } from '../engine/prefs.svelte';
   import { ALIAS_SERVICES, saveServiceKey, serviceKey } from './aliasServices';
@@ -88,13 +89,21 @@
     busy = false;
   }
 
-  async function setEnabled(alias: Alias, on: boolean) {
+  /** Asks the service, and lists the aliases again either way. Why it refused stays on show. */
+  async function ask(method: string, alias: Alias, more: Record<string, unknown> = {}) {
+    let refused: string | null = null;
     try {
-      await withKey((secret) => pass.engine('alias.set_enabled', { provider: service.id, id: alias.id, enabled: on }, { secret, online: online() }));
+      await withKey((secret) => pass.engine(method, { provider: service.id, id: alias.id, ...more }, { secret, online: online() }));
     } catch (failure: any) {
-      problem = failure.message;
+      refused = failure.message;
     }
     await refresh();
+    problem = refused ?? problem;
+  }
+
+  async function remove(alias: Alias) {
+    const yes = await overlays.ask({ title: `Delete ${alias.address}?`, body: 'Mail to it stops, and this cannot be undone.', action: 'Delete', danger: true });
+    if (yes) await ask('alias.delete', alias);
   }
 </script>
 
@@ -135,7 +144,8 @@
   {#each aliases as alias (alias.id)}
     <Row title={alias.address} sub={alias.note}>
       <IconBtn icon="content_copy" label="Copy" onclick={() => copyPlainLine('Alias', alias.address)} />
-      <Switch checked={alias.enabled} label="Forwarding on" onchange={(on) => setEnabled(alias, on)} />
+      <IconBtn icon="delete" label="Delete {alias.address}" onclick={() => void remove(alias)} />
+      <Switch checked={alias.enabled} label="Forwarding on" onchange={(on) => ask('alias.set_enabled', alias, { enabled: on })} />
     </Row>
   {/each}
 </Group>

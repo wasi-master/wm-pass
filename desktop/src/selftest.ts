@@ -5,7 +5,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { host } from '$ui/engine/host';
 import { bytesOf, pass } from '$ui/engine/pass.svelte';
 import { prefs } from '$ui/engine/prefs.svelte';
-import { places, blankPlace } from '$ui/settings/places.svelte';
+import { places, blankPlace, placeProblem } from '$ui/settings/places.svelte';
 import { ui } from '$ui/vault/ui.svelte';
 import { lan } from '$ui/settings/lan.svelte';
 
@@ -134,6 +134,33 @@ export async function run() {
     return `${name ? 'named' : 'unnamed'}, ${address ? 'has address' : 'no address'}`;
   });
   await step('qr', async () => (await pass.engine('qr.encode', {}, { secret: bytesOf('hello') })).json.size);
+  await step('one item handed over', async () => {
+    const offer = (await pass.engine<{ token: string; text: string }>('share.offer', {}, {})).json;
+    const sealed = (await pass.net<{ text: string }>('share.seal', false, { id, text: offer.text })).json.text;
+    const code = (await pass.engine<{ size: number }>('qr.encode', {}, { secret: bytesOf(sealed) })).json.size;
+    const got = (await pass.net<{ id: string }>('share.open', false, { token: offer.token, text: sealed })).json.id;
+    await pass.reload();
+    return { fits_a_code: code > 0, new_id: got !== id, listed: pass.entries.some((e) => e.id === got) };
+  });
+  await step('a place is checked', async () => {
+    const place = { ...blankPlace('webdav'), label: 'Down', url: 'http://127.0.0.1:9/files/', user: 'u', password: 'p' };
+    try {
+      await places.check(place);
+      return 'WRONGLY ALLOWED';
+    } catch (failure) {
+      return placeProblem(failure);
+    }
+  });
+  await step('nested vault made and removed', async () => {
+    const before = (await host().listFiles('linked')).length;
+    const reply = await pass.change<{ file: string }>('linked.create', { name: 'Inner', kdf: { m_kib: 64 * 1024 } }, { secret: password.slice() });
+    const file = reply.json.file;
+    await pass.writeLinked(file, reply.blobs[0]);
+    await pass.flush();
+    const made = (await host().listFiles('linked')).length;
+    await pass.forgetLinked(file);
+    return { made: made - before, left: (await host().listFiles('linked')).length - before };
+  });
   await step('ssh agent', async () => {
     await host().desktop!.sshSetEnabled(true, false);
     await sleep(300);

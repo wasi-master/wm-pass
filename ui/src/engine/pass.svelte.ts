@@ -149,7 +149,7 @@ class PassStore {
   async change<T = any>(method: string, args?: unknown, options: { secret?: Uint8Array | null; blobs?: Uint8Array[] } = {}): Promise<Reply<T>> {
     const reply = await this.engine<T>(method, args, { handle: this.handle, ...options });
     const gone = (reply.json as any)?.delete_blobs;
-    if (Array.isArray(gone)) for (const name of gone) await this.deleteBlob(name);
+    if (Array.isArray(gone)) this.dropBlobs(gone);
     await this.refresh();
     this.scheduleSave();
     return reply;
@@ -263,7 +263,7 @@ class PassStore {
     return true;
   }
 
-  /** When typing a password next becomes allowed, or 0. */
+  /** When the door next takes a password or quick unlock, or 0. */
   retryAt() {
     return this.door.retry_at > Date.now() ? this.door.retry_at : 0;
   }
@@ -317,10 +317,16 @@ class PassStore {
     }
   }
 
-  /** Opens with a key the system's keyring or a passkey holds. The key never reaches this page. */
-  async unlockQuick() {
+  /**
+   * Opens with a key the system's keyring or a passkey holds. The key never reaches this page.
+   * Null when no vault here has one. A wait holds this back too, whatever began it: a door that
+   * refused only passwords would show that a lockout password was typed.
+   */
+  async unlockQuick(): Promise<UnlockResult | null> {
+    const wait = this.retryAt();
+    if (wait) return { kind: 'waiting', retryAtMs: wait };
     const quick = host().quick;
-    if (!quick) return false;
+    if (!quick) return null;
     for (const f of await this.vaultFiles()) {
       if (!(await quick.enrolled(f.name))) continue;
       const path = `${VAULTS}/${f.name}`;
@@ -331,9 +337,9 @@ class PassStore {
       this.adopt(obj.handle, path, obj.name, obj.read_only === true);
       this.known = await this.hashOf(bytes);
       await this.afterOpen(f.name, obj.generation);
-      return true;
+      return { kind: 'opened' };
     }
-    return false;
+    return null;
   }
 
   /** Whether quick unlock could work for a file on this device. */
@@ -353,7 +359,7 @@ class PassStore {
       await this.writeDoor();
     }
     const swept = (await this.engine('vault.sweep', {}, { handle: this.handle })).json.delete_blobs ?? [];
-    for (const blob of swept) await this.deleteBlob(blob);
+    this.dropBlobs(swept);
     if (swept.length) this.scheduleSave();
     await this.refresh();
   }
@@ -392,6 +398,7 @@ class PassStore {
   async wipe() {
     this.stopWatching();
     await host().lockAll();
+    const files = await this.vaultFiles().catch(() => []);
     await host().removeFolder(VAULTS);
     await host().removeFolder(BLOBS);
     await host().removeFolder(LINKED);
@@ -404,6 +411,7 @@ class PassStore {
         // Everything else still has to go.
       }
     }
+    await Promise.all(files.map((f) => this.forgetQuick(f.name)));
     this.handle = 0;
     this.file = null;
     this.outer = null;
@@ -416,6 +424,16 @@ class PassStore {
     this.folders = [];
     this.state = { kind: 'none' };
     host().stateChanged?.({ unlocked: false, name: '' });
+  }
+
+  /**
+   * Drops the key quick unlock keeps for a vault file that is gone. Asked for whether or not there
+   * seems to be one, since a keyring that is not ready says no either way, and not waited for
+   * long, since one that hangs must not hold up the rest.
+   */
+  private async forgetQuick(name: string) {
+    const gone = host().quick?.forget(name, true);
+    await Promise.race([gone?.catch(() => undefined), new Promise((done) => setTimeout(done, 3000))]);
   }
 
   // ---- saving ----
@@ -451,11 +469,23 @@ class PassStore {
     const reply = await this.engine('vault.save', {}, { handle: active });
     await host().writeFile(this.file, reply.blobs[0]);
     this.known = await this.hashOf(reply.blobs[0]);
+    await this.deleteDropped(reply.json.blobs);
     this.door.seen[this.file.split('/').pop()!] = reply.json.generation;
     await this.writeDoor();
     await this.coverTracks(reply.blobs[0].length);
     this.afterSave?.();
     for (const run of this.onSaved) run();
+  }
+
+  /** Whether what is open keeps settings of its own: a vault in this device's folder, not one held elsewhere or inside another. */
+  get carriesSettings() {
+    return this.handle !== 0 && !!this.file && this.account === null && this.child === null;
+  }
+
+  /** Leaves settings in the vault for the other devices, and saves soon if any changed. */
+  async syncSettings(values: Record<string, unknown>) {
+    const reply = await this.engine<{ changed: number }>('prefs.sync', { values }, { handle: this.handle });
+    if (reply.json.changed > 0) this.flushSoon();
   }
 
   /** Saves soon, after a change that needs no lists reloaded. */
@@ -485,7 +515,8 @@ class PassStore {
 
   // ---- reading ----
 
-  search(query: string, sort = 'title') {
+  /** Pinned items come first, then by `title`, `modified` or, for a search, how well each fits: `relevance`. */
+  search(query: string, sort: 'title' | 'modified' | 'relevance' = 'title') {
     return this.view<Summary[]>('entry.list', { query, sort });
   }
   detail(id: string) {
@@ -559,6 +590,16 @@ class PassStore {
     decodeReply(reply);
   }
 
+  /**
+   * Copies the next counter-based code, which uses it up: the vault is written at once, so the
+   * same code cannot be handed out again. A timed code is copied as it is.
+   */
+  async copyNextCode(id: string, clearAfterSeconds: number) {
+    await this.copySecret('otp.hotp_next', { id }, clearAfterSeconds);
+    await this.refresh();
+    await this.flush();
+  }
+
   // ---- attachments ----
 
   private blobFolderOf(file: string) {
@@ -579,9 +620,23 @@ class PassStore {
     return this.file ? this.blobFolderOf(this.file) : null;
   }
 
-  private async deleteBlob(name: string) {
+  /** Files of attachments that are gone from the vault, to delete once it is saved without them. */
+  private dropped: { folder: string; name: string }[] = [];
+
+  private dropBlobs(names: string[]) {
     const folder = this.blobFolder();
-    if (folder) await host().removeFile(`${folder}/${name}`);
+    if (folder) this.dropped.push(...names.map((name) => ({ folder, name })));
+  }
+
+  /**
+   * Deletes the files behind attachments the saved vault no longer lists. Items merged into one
+   * share theirs with the ones that went to the trash, so a file any item still lists stays.
+   */
+  private async deleteDropped(held: string[]) {
+    const folder = this.blobFolder();
+    const due = this.dropped.filter((file) => file.folder === folder);
+    this.dropped = this.dropped.filter((file) => file.folder !== folder);
+    for (const { name } of due) if (!held.includes(name)) await host().removeFile(`${folder}/${name}`).catch(() => undefined);
   }
 
   private noAttachmentsHere() {
@@ -591,7 +646,13 @@ class PassStore {
   async addAttachment(id: string, name: string, mime: string, plain: Uint8Array) {
     this.noAttachmentsHere();
     const reply = await this.change('attachment.add', { id, name, mime }, { blobs: [plain] });
-    await host().writeFile(`${this.blobFolder()}/${reply.json.blob}`, reply.blobs[0]);
+    try {
+      await host().writeFile(`${this.blobFolder()}/${reply.json.blob}`, reply.blobs[0]);
+    } catch (failure) {
+      // An item must not list a file that was never written, such as on a full disk.
+      await this.change('attachment.remove', { id, blob: reply.json.blob });
+      throw failure;
+    }
   }
 
   async openAttachment(id: string, blob: string): Promise<Uint8Array> {
@@ -610,6 +671,14 @@ class PassStore {
 
   async verify(password: Uint8Array) {
     return (await this.view('vault.verify', {}, { secret: password })).ok === true;
+  }
+
+  /** Names the vault opened at the door, on this device only: a sync does not carry it. */
+  async rename(name: string) {
+    await this.change('vault.rename', { name });
+    if (this.state.kind !== 'unlocked') return;
+    this.state.name = name.trim();
+    host().stateChanged?.({ unlocked: true, name: this.state.name, handle: this.handle, file: this.file ?? undefined, read_only: this.state.readOnly });
   }
 
   async rekey(password: Uint8Array) {
@@ -631,15 +700,23 @@ class PassStore {
 
   /**
    * Puts another copy of a vault in place of the one open, after a merge gave this one's items
-   * to it. The old file and its decoy go, so one password cannot open the wrong vault, and the
-   * door opens the new file with its own master password.
+   * to it. The old file and its decoy go, so one password cannot open the wrong vault, and with
+   * them its attachments and its quick unlock. The door opens the new file with its own master
+   * password.
    */
   async replaceWith(bytes: Uint8Array, name: string) {
     const old = this.file;
     const chaff = (await this.view('vault.chaff_name')).name;
     await this.lock();
     await this.adoptFile(bytes, name);
-    if (old && old !== `${VAULTS}/${name}`) await host().removeFile(old);
+    if (old && old !== `${VAULTS}/${name}`) {
+      await host().removeFile(old);
+      const oldName = old.split('/').pop()!;
+      await host().removeFolder(this.blobFolderOf(old));
+      await this.forgetQuick(oldName);
+      delete this.door.seen[oldName];
+      await this.writeDoor();
+    }
     await host().removeFile(`${VAULTS}/${chaff}`);
     await this.refreshDoorState();
   }
@@ -723,6 +800,17 @@ class PassStore {
 
   async writeLinked(id: string, bytes: Uint8Array) {
     await host().writeFile(this.linkedPath(id), bytes);
+  }
+
+  /**
+   * Takes a nested or shared vault out of this one for good. Its file goes only once this vault is
+   * saved without it, so a save that fails cannot leave a vault listed with nothing behind it.
+   */
+  async forgetLinked(id: string) {
+    await this.change('linked.forget', { file: id });
+    await this.flush();
+    await host().removeFile(this.linkedPath(id));
+    await host().removeFolder(this.blobFolderOf(id));
   }
 
   /** Merges one saved copy of the open vault, as a sync brings it in. */

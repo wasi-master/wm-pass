@@ -5,13 +5,19 @@
   import Dialog from '../parts/Dialog.svelte';
   import Fold from '../parts/Fold.svelte';
   import Icon from '../parts/Icon.svelte';
+  import IconBtn from '../parts/IconBtn.svelte';
+  import SecretText from '../parts/SecretText.svelte';
   import Segmented from '../parts/Segmented.svelte';
   import Tile from '../parts/Tile.svelte';
   import { host } from '../engine/host';
   import { pass } from '../engine/pass.svelte';
   import { prefs } from '../engine/prefs.svelte';
   import type { IconName } from '../engine/icons.svelte';
+  import { httpsOf, sentence } from '../engine/text';
   import type { Summary } from '../engine/types';
+  import { overlays } from '../parts/floating.svelte';
+  import MergeDialog from './MergeDialog.svelte';
+  import NewPasswordDialog from './NewPasswordDialog.svelte';
   import { ui } from './ui.svelte';
   import { breachCounts } from '../settings/net.svelte';
   import { CHECK_NAMES, healthMemory, healthNow, ignoreHealth, ignoredChecks } from './health.svelte';
@@ -28,10 +34,17 @@
 
   /** The checks a password change on the site fixes. */
   const CHANGE_FIXES = ['breached', 'reused', 'weak', 'old', 'twofactor'];
+  /** The checks a new password here fixes. */
+  const PASSWORD_FIXES = ['breached', 'reused', 'weak', 'old'];
 
   let merging = $state<string[] | null>(null);
   let acting = $state<{ issue: Issue; entry: Summary } | null>(null);
   let change = $state<string | null>(null);
+  /** The item's first http address as https, for trying before switching. */
+  let secure = $state<string | null>(null);
+  let setting = $state<{ entry: Summary; change: string | null } | null>(null);
+  /** Passwords on show, by the item they came from. */
+  let shown = $state<Record<string, string>>({});
   let reviewing = $state(false);
   let byCount = $state(true);
 
@@ -58,6 +71,27 @@
       .catch(() => {});
   });
 
+  $effect(() => {
+    const now = acting;
+    secure = null;
+    if (now?.issue.key !== 'insecure') return;
+    void pass
+      .detail(now.entry.id)
+      .then((detail) => {
+        if (acting === now) secure = detail.sites.map(httpsOf).find((url) => url !== null) ?? null;
+      })
+      .catch(() => {});
+  });
+
+  // As on an item's page: after a while, all of it goes back.
+  $effect(() => {
+    if (Object.keys(shown).length === 0) return;
+    const seconds = prefs.v.reveal_seconds;
+    if (seconds <= 0) return;
+    const timer = setTimeout(() => (shown = {}), seconds * 1000);
+    return () => clearTimeout(timer);
+  });
+
   const issues = $derived.by((): Issue[] => {
     const h = health;
     if (!h) return [];
@@ -72,6 +106,7 @@
         { key: 'old', title: CHECK_NAMES.old, why: 'Worth changing if the site holds anything you care about.', lead: 'you have not changed in a year', icon: 'history', ids: h.old, serious: false },
         { key: 'twofactor', title: CHECK_NAMES.twofactor, why: 'These sites offer one-time codes and you have none saved.', lead: 'with no second factor', icon: 'pin', ids: h.missing_two_factor, serious: false },
         { key: 'duplicates', title: CHECK_NAMES.duplicates, why: 'The same login saved more than once. Merging keeps both histories.', lead: 'saved twice', icon: 'layers', ids: h.duplicates.flat(), serious: false },
+        { key: 'similar', title: CHECK_NAMES.similar, why: 'These share a password and look like one account saved twice: another spelling of the name, an email in place of a username or phone number, or another address for the same site.', lead: 'that look like one account saved twice', icon: 'layers', ids: h.similar.flat(), serious: false },
       ] as Issue[]
     ).filter((issue) => issue.ids.length > 0 && !hidden.includes(issue.key));
   });
@@ -93,6 +128,58 @@
 
   function entry(id: string) {
     return pass.entries.find((e) => e.id === id);
+  }
+
+  /** "A and B", or "A, B and C", so an offer says which items it means. */
+  function namesOf(ids: string[]) {
+    const names = ids.map((id) => entry(id)?.title || 'Untitled');
+    return names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
+  }
+
+  /** A reused set with the items that look like one account first, each group with its own offer to merge. */
+  function setParts(set: string[]) {
+    const groups = (health?.similar ?? []).filter((group) => group.every((id) => set.includes(id)));
+    return { groups, rest: set.filter((id) => !groups.some((group) => group.includes(id))) };
+  }
+
+  function hide(id: string) {
+    const { [id]: _, ...rest } = shown;
+    shown = rest;
+  }
+
+  async function show(id: string) {
+    if (shown[id] !== undefined) return hide(id);
+    try {
+      const value = await pass.reveal('entry.reveal', { id, field: 'password' });
+      shown = { ...shown, [id]: value };
+    } catch (failure: any) {
+      overlays.toast(sentence(failure.message));
+    }
+  }
+
+  function closeActions() {
+    if (acting) hide(acting.entry.id);
+    acting = null;
+  }
+
+  /** Moves every http address of an item to https, keeping everything else about it. */
+  async function switchToHttps(id: string) {
+    try {
+      const before = (await pass.detail(id)).sites;
+      const count = before.filter((site) => httpsOf(site)).length;
+      if (count === 0) return;
+      const sites = before.map((site) => {
+        const url = httpsOf(site);
+        return url ? { Url: url } : site;
+      });
+      await pass.change('entry.common', { id, sites });
+      overlays.toast(count === 1 ? 'The address now uses https.' : `${count} addresses now use https.`, {
+        action: 'Undo',
+        run: () => void pass.change('entry.common', { id, sites: before }).catch((failure) => overlays.toast(sentence(failure.message))),
+      });
+    } catch (failure: any) {
+      overlays.toast(sentence(failure.message));
+    }
   }
 
   function breachedOrder(ids: string[]) {
@@ -121,22 +208,17 @@
     healthMemory.open = open ? [...healthMemory.open.filter((k) => k !== key), key] : healthMemory.open.filter((k) => k !== key);
   }
 
-  function act(what: 'change' | 'open' | 'edit' | 'ignore') {
+  function act(what: 'change' | 'open' | 'edit' | 'ignore' | 'password' | 'https') {
     const now = acting;
     if (!now) return;
-    acting = null;
-    if (what === 'change' && change) void host().openUrl(change);
+    const page = change;
+    closeActions();
+    if (what === 'change' && page) void host().openUrl(page);
+    else if (what === 'password') setting = { entry: now.entry, change: page };
+    else if (what === 'https') void switchToHttps(now.entry.id);
     else if (what === 'open') ui.open(now.entry.id);
     else if (what === 'edit') editItem(now.entry);
     else if (what === 'ignore') ignoreHealth(now.issue.key, now.entry.id, true);
-  }
-
-  async function merge(keep: string) {
-    const group = merging ?? [];
-    merging = null;
-    for (const other of group.filter((id) => id !== keep)) {
-      await pass.change('health.merge_duplicates', { keep, remove: other });
-    }
   }
 </script>
 
@@ -154,6 +236,16 @@
       <span class="dimmer" style="display:flex"><Icon name="more_vert" /></span>
     </button>
   {/if}
+{/snippet}
+
+{#snippet password(id: string)}
+  <IconBtn
+    icon={shown[id] !== undefined ? 'visibility_off' : 'visibility'}
+    label={shown[id] !== undefined ? 'Hide the password' : 'Show the password'}
+    size={16}
+    onclick={() => void show(id)}
+  />
+  <IconBtn icon="content_copy" label="Copy the password" size={16} onclick={() => void ui.copyPassword(id)} />
 {/snippet}
 
 <div class="settings-pane scroll">
@@ -182,12 +274,29 @@
         <p class="dim small" style="padding:4px 0">{issue.why}</p>
         {#if issue.key === 'reused'}
           {#each health?.reused ?? [] as set}
-            <p class="dim small" style="padding:8px 0 2px;font-weight:500">{set.length} items share one password</p>
-            {#each set as id}{@render item(issue, id, true)}{/each}
+            {@const parts = setParts(set)}
+            <div class="gap" style="padding:8px 0 2px">
+              <span class="dim small grow" style="font-weight:500">{set.length} items share one password</span>
+              {@render password(set[0])}
+            </div>
+            {#if shown[set[0]] !== undefined}<p style="overflow-wrap:anywhere;padding-bottom:4px"><SecretText value={shown[set[0]]} /></p>{/if}
+            {#each parts.groups as group}
+              {#each group as id}{@render item(issue, id, true)}{/each}
+              <div class="gap wrap" style="padding:6px 0 6px 22px">
+                <span class="dim small">{namesOf(group)} look like one account.</span>
+                <Btn label="Merge them" icon="layers" onclick={() => (merging = group)} />
+              </div>
+            {/each}
+            {#each parts.rest as id}{@render item(issue, id, true)}{/each}
           {/each}
         {:else if issue.key === 'breached'}
           <div style="padding:4px 0"><Segmented value={byCount ? 'count' : 'name'} options={[['count', 'Most seen'], ['name', 'Name']]} onchange={(v) => (byCount = v === 'count')} /></div>
           {#each breachedOrder(issue.ids) as id}{@render item(issue, id)}{/each}
+        {:else if issue.key === 'similar'}
+          {#each health?.similar ?? [] as group}
+            {#each group as id}{@render item(issue, id)}{/each}
+            <div style="padding:6px 0 10px"><Btn label="Merge {namesOf(group)}" icon="layers" onclick={() => (merging = group)} /></div>
+          {/each}
         {:else}
           {#each ids as id}{@render item(issue, id)}{/each}
         {/if}
@@ -210,10 +319,34 @@
 
 {#if acting}
   {@const now = acting}
-  <Dialog title={now.entry.title || 'Untitled'} onclose={() => (acting = null)}>
+  <Dialog title={now.entry.title || 'Untitled'} onclose={closeActions}>
     <div class="stack">
       <p class="dim">{now.issue.why}</p>
+      {#if now.entry.has_password}
+        <div class="gap">
+          <span class="dim">Password</span>
+          <span class="grow" style="overflow-wrap:anywhere"><SecretText value={shown[now.entry.id] ?? '••••••••'} /></span>
+          {@render password(now.entry.id)}
+        </div>
+      {/if}
       <div style="border:1px solid var(--hair);border-radius:var(--r-m);overflow:hidden">
+        {#if now.entry.has_password && PASSWORD_FIXES.includes(now.issue.key)}
+          <button type="button" class="set-row" onclick={() => act('password')}>
+            <Icon name="password" />
+            <span class="text">Set a new password<span class="sub" style="display:block">Make one here and save it, without opening the item</span></span>
+          </button>
+        {/if}
+        {#if secure}
+          {@const url = secure}
+          <button type="button" class="set-row" onclick={() => act('https')}>
+            <Icon name="lock" />
+            <span class="text">Switch the address to https<span class="sub ell" style="display:block">{url.replace(/^https:\/\//, '')}</span></span>
+          </button>
+          <button type="button" class="set-row" onclick={() => void host().openUrl(url)}>
+            <Icon name="open_in_new" />
+            <span class="text">Try it with https first<span class="sub" style="display:block">Opens the site that way in your browser</span></span>
+          </button>
+        {/if}
         {#if change}
           <button type="button" class="set-row" onclick={() => act('change')}>
             <Icon name="open_in_new" />
@@ -234,8 +367,12 @@
         </button>
       </div>
     </div>
-    {#snippet foot()}<Btn label="Cancel" onclick={() => (acting = null)} />{/snippet}
+    {#snippet foot()}<Btn label="Cancel" onclick={closeActions} />{/snippet}
   </Dialog>
+{/if}
+
+{#if setting}
+  <NewPasswordDialog entry={setting.entry} change={setting.change} onclose={() => (setting = null)} />
 {/if}
 
 {#if reviewing}
@@ -263,20 +400,5 @@
 {/if}
 
 {#if merging}
-  <Dialog title="Which one stays?" onclose={() => (merging = null)}>
-    <div class="stack">
-      <p class="dim">The others fold into it. Their passwords move to its history and their extra fields come along, so nothing is lost.</p>
-      <div style="border:1px solid var(--hair);border-radius:var(--r-m);overflow:hidden">
-        {#each merging as id}
-          {@const e = entry(id)}
-          {#if e}
-            <button type="button" class="set-row" onclick={() => merge(id)}>
-              <span class="text">{e.title}{#if e.subtitle}<span class="sub" style="display:block">{e.subtitle}</span>{/if}</span>
-            </button>
-          {/if}
-        {/each}
-      </div>
-    </div>
-    {#snippet foot()}<Btn label="Cancel" onclick={() => (merging = null)} />{/snippet}
-  </Dialog>
+  <MergeDialog ids={merging} onclose={() => (merging = null)} openKept={false} />
 {/if}

@@ -81,10 +81,10 @@
     {:else if phase === 'starting'}
       <p class="dim">Getting ready…</p>
     {:else if phase === 'showing'}
-      <p>On the device that has your vault, open <strong>Settings, Sync and accounts</strong> and choose <strong>Add a new device</strong>.</p>
+      <p>On the device that has your vault, open <strong>Settings, Sync and accounts</strong>. On a phone, choose <strong>Add a device</strong>, then <strong>No, it has no vault yet</strong>. On a computer, choose <strong>Add a new device</strong>.</p>
       {#if qrText}
         <div style="display:flex;justify-content:center"><Qr text={qrText} /></div>
-        <p class="dim">There, scan this code with a phone, or choose <strong>Find it on this network</strong> and compare six digits, or choose <strong>Paste its code</strong> and paste this:</p>
+        <p class="dim">There, choose <strong>Scan its code</strong> and scan this, or choose <strong>Find it on this network</strong> and compare six digits, or choose <strong>Paste its code</strong> and paste this:</p>
         <Field value={qrText} mono label="Code to paste" />
       {:else}
         <p class="dim">This computer has no network address to show in a code. There, choose <strong>Find it on this network</strong>, then compare six digits on both screens.</p>

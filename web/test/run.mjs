@@ -7,6 +7,8 @@ import { tmpdir } from 'node:os';
 import { join, dirname, extname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
+import { items } from './items.mjs';
+import { duress, moving, schedule } from './moving.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const dist = join(here, '../dist');
@@ -186,6 +188,47 @@ await page.locator('input[type=password]').first().fill(keyPassword);
 await page.keyboard.press('Enter');
 check('the key and its password open the web vault', await page.waitForFunction(() => !document.querySelector('.door-card'), null, { timeout: 60_000 }).then(() => true, () => false), (await page.locator('.danger-text').allTextContents()).join(' '));
 if (shots) await page.screenshot({ path: join(shots, 'web-vault.png') });
+
+await items({ page, check, password, shots }).catch(async (error) => {
+  if (shots) await page.screenshot({ path: join(shots, 'items-stopped.png') });
+  check('the items checks ran to the end', false, error.stack.split('\n').slice(0, 6).join(' ').slice(0, 500));
+});
+
+schedule({ check });
+/** Every key and value the site stores, by store. */
+const stored = () =>
+  page.evaluate(async () => {
+    const db = await new Promise((resolve, reject) => {
+      const request = indexedDB.open('wmpass', 1);
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    const all = (request) => new Promise((resolve) => (request.onsuccess = () => resolve(request.result)));
+    const out = {};
+    for (const name of db.objectStoreNames) {
+      const store = db.transaction(name, 'readonly').objectStore(name);
+      const [keys, values] = await Promise.all([all(store.getAllKeys()), all(store.getAll())]);
+      out[name] = keys.map((key, i) => ({ key: String(key), text: typeof values[i] === 'string' ? values[i] : '' }));
+    }
+    db.close();
+    return out;
+  });
+const unlock = async (on = page) => {
+  await on.locator('input[type=password]').first().fill(password);
+  await on.keyboard.press('Enter');
+  await on.waitForFunction(() => !document.querySelector('.door-card'), null, { timeout: 60_000 });
+  await on.getByRole('button', { name: 'Not now' }).click({ timeout: 1500 }).catch(() => {});
+};
+const quiet = errors.length;
+for (const [name, run] of [['moving', moving], ['duress', duress]]) {
+  await run({ page, context, check, unlock, stored, shots }).catch(async (error) => {
+    if (shots) await page.screenshot({ path: join(shots, `${name}-stopped.png`) });
+    check(`the ${name} checks ran to the end`, false, error.stack.split('\n').slice(0, 6).join(' ').slice(0, 500));
+  });
+}
+// Servers that refuse or do not answer are part of those checks, and the browser logs each one. It
+// also logs the camera, which this site does not allow itself: codes are read from pictures here.
+errors.push(...errors.splice(quiet).filter((text) => !/^(Failed to load resource|Permissions policy violation: camera)/.test(text)));
 
 check('no script errors and nothing the policy blocked', errors.length === 0, errors.slice(0, 3).join(' | ').slice(0, 300));
 await context.close();

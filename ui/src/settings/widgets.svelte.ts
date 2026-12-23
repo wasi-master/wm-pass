@@ -7,6 +7,7 @@ import { host, type WidgetFeed } from '../engine/host';
 import { pass } from '../engine/pass.svelte';
 import { prefs } from '../engine/prefs.svelte';
 import { healthNow } from '../vault/health.svelte';
+import { LIMITS, within } from '../vault/gen.svelte';
 import { places } from './places.svelte';
 import { nothingToUnlock } from './accounts.svelte';
 
@@ -30,17 +31,19 @@ let health = $state<WidgetFeed['health']>(null);
 function recipe(): unknown {
   switch (prefs.v.gen_mode) {
     case 'passphrase':
-      return { Passphrase: { words: prefs.v.gen_words, separator: '-', capitalize: false, include_digit: true } };
+      return { Passphrase: { words: within(LIMITS.words, prefs.v.gen_words), separator: '-', capitalize: false, include_digit: true } };
     case 'pronounceable':
       return { Pronounceable: { syllables: 6, separator: '' } };
     case 'pin':
       return { Pin: { length: 6 } };
     case 'pattern':
       return { Pattern: 'Cvcv-9999' };
+    case 'lock':
+      return { LockPattern: { dots: 6 } };
     default:
       return {
         Password: {
-          length: Math.min(64, Math.max(8, prefs.v.gen_length)),
+          length: within(LIMITS.length, prefs.v.gen_length),
           lower: true,
           upper: true,
           digits: true,
@@ -72,7 +75,7 @@ function feed(): WidgetFeed {
     show_score: prefs.v.health_score,
     backups: places.list
       .filter((p) => p.backup)
-      .map((p) => ({ label: p.label || p.kind, last: runs[p.id]?.at_ms ?? null, failed: !!runs[p.id]?.problem })),
+      .map((p) => ({ label: p.label || p.kind, last: places.lastCopy(p), failed: !!runs[p.id]?.problem })),
     every_days: places.everyDays,
     buttons: prefs.listOf('widget_buttons').filter((b) => b in WIDGET_BUTTONS),
     lock_action: prefs.v.widget_lock,
@@ -88,7 +91,7 @@ function feed(): WidgetFeed {
             return { id: e.id, title: e.title, color: oklch(0.58, 0.11, label ?? hueOf(e.site ?? e.title)) };
           })
       : [],
-    generator: prefs.v.gen_mode === 'passphrase' ? 'passphrase' : prefs.v.gen_mode === 'pin' ? 'PIN' : 'password',
+    generator: prefs.v.gen_mode === 'passphrase' ? 'passphrase' : prefs.v.gen_mode === 'pin' ? 'PIN' : prefs.v.gen_mode === 'lock' ? 'lock pattern' : 'password',
     recipe: recipe(),
     clipboard_seconds: prefs.v.clipboard_seconds,
   };

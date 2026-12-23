@@ -11,9 +11,7 @@
   import { pass } from './engine/pass.svelte';
   import { prefs } from './engine/prefs.svelte';
   import { host } from './engine/host';
-  import { icons } from './engine/icons.svelte';
-  import { applyTheme } from './theme/themes';
-  import { themeFonts } from './theme/fonts.svelte';
+  import { followLook } from './theme/look.svelte';
   import { startWidgetFeed } from './settings/widgets.svelte';
   import { lan } from './settings/lan.svelte';
   import { ui } from './vault/ui.svelte';
@@ -29,12 +27,22 @@
     pendingRoute = null;
     untrack(() => main?.command(route));
   });
-  let systemDark = $state(window.matchMedia('(prefers-color-scheme: dark)').matches);
+  followLook();
+
+  // Unlocking starts on the page chosen under Open on. Before anything is drawn, so a page a
+  // widget or the tray asked for still comes after it.
+  let wasOpen = false;
+  $effect.pre(() => {
+    const open = pass.state.kind === 'unlocked';
+    if (open && !wasOpen) untrack(() => ui.start());
+    wasOpen = open;
+  });
+  // Whether a type or a folder is still there is known once the lists have loaded.
+  $effect(() => {
+    if (pass.revision > 0) untrack(() => ui.settleStart());
+  });
 
   onMount(() => {
-    const media = window.matchMedia('(prefers-color-scheme: dark)');
-    const onChange = (e: MediaQueryListEvent) => (systemDark = e.matches);
-    media.addEventListener('change', onChange);
     const resize = () => (ui.width = window.innerWidth);
     resize();
     window.addEventListener('resize', resize);
@@ -49,34 +57,8 @@
     });
     startWidgetFeed();
     return () => {
-      media.removeEventListener('change', onChange);
       window.removeEventListener('resize', resize);
     };
-  });
-
-  $effect(() => {
-    const look = prefs.v.look;
-    const dark = look === 'SYSTEM' ? systemDark : look !== 'LIGHT';
-    applyTheme(prefs.theme, dark, look === 'OBSIDIAN');
-    void themeFonts.use(prefs.theme.font);
-    untrack(() => prefs.themeApplied++);
-  });
-
-  $effect(() => {
-    const root = document.documentElement;
-    root.dataset.motion = prefs.v.rich_motion ? 'on' : 'off';
-    root.dataset.help = prefs.v.help_buttons;
-    root.dataset.density = prefs.v.density;
-    root.style.setProperty('font-size', `${prefs.v.text_scale}%`);
-    root.style.setProperty('--fs', `${(13 * prefs.v.text_scale) / 100}px`);
-    root.style.setProperty('--fs-s', `${(12 * prefs.v.text_scale) / 100}px`);
-    root.style.setProperty('--fs-xs', `${(11 * prefs.v.text_scale) / 100}px`);
-    root.style.setProperty('--fs-l', `${(15 * prefs.v.text_scale) / 100}px`);
-    root.style.setProperty('--fs-xl', `${(20 * prefs.v.text_scale) / 100}px`);
-  });
-
-  $effect(() => {
-    void icons.setStyle(prefs.v.icon_style);
   });
 
   $effect(() => {

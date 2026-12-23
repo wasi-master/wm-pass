@@ -135,6 +135,7 @@ export async function desktopHost(): Promise<Host> {
       setShortcuts: (shortcuts) => invoke('set_shortcuts', { shortcuts }),
       showMain: () => invoke('show_main'),
       hidePalette: () => invoke('hide_palette'),
+      vaultChanged: () => invoke('vault_changed'),
       currentHandle: () => invoke('current_handle'),
       checkUpdate: () => invoke('check_update'),
       installUpdate: () => invoke('install_update'),
@@ -158,6 +159,7 @@ async function collected<T>(run: Promise<T>): Promise<T> {
 
 const places: PlacesHost = {
   kinds: ['folder', 'webdav', 's3'],
+  ready: (place) => collected(invoke('places_ready', { place, online: prefs.v.network_allowed })),
   list: (place) => collected(invoke('places_list', { place, online: prefs.v.network_allowed })),
   read: (place, file: PlaceFile) => collected(rawCall('places_read', { place, online: prefs.v.network_allowed, file })),
   write: (place, name, bytes) => collected(invoke('places_write', packed({ place, online: prefs.v.network_allowed, name }, bytes))),

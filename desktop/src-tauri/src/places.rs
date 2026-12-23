@@ -83,6 +83,11 @@ pub fn run_for(place: &Value, online: bool, op: Op<'_>) -> (Result<Done, String>
     (ran.done.map_err(|fault| fault.to_string()), ran.update)
 }
 
+/// Whether the place answers with these details. Makes the folder there when it is missing.
+pub fn ready(place: &Place, online: bool) -> Result<(), String> {
+    run(place, online, Op::Readiness).map(|_| ())
+}
+
 pub fn list(place: &Place, online: bool) -> Result<Vec<PlaceFile>, String> {
     match run(place, online, Op::List)? {
         Done::Files(files) => Ok(files.into_iter().map(PlaceFile::from).collect()),

@@ -6,15 +6,22 @@
     title,
     summary = null,
     open = $bindable(false),
+    show = false,
     ontoggle,
     children,
   }: {
     title: string;
     summary?: string | null;
     open?: boolean;
+    /** Opens it when this turns true, such as for an error inside, without counting as a choice. */
+    show?: boolean;
     ontoggle?: (open: boolean) => void;
     children?: Snippet;
   } = $props();
+
+  $effect(() => {
+    if (show) open = true;
+  });
 </script>
 
 <div class="fold" class:open>

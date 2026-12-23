@@ -1,16 +1,22 @@
 <script lang="ts">
   import Btn from '../parts/Btn.svelte';
+  import IconBtn from '../parts/IconBtn.svelte';
   import { overlays } from '../parts/floating.svelte';
+  import { host } from '../engine/host';
   import { pass } from '../engine/pass.svelte';
+  import { chordLabel } from '../engine/text';
+  import MergeDialog from './MergeDialog.svelte';
   import Pickers from './Pickers.svelte';
   import { ui } from './ui.svelte';
 
   // What can be done to several items at once, as on the phone's selection bar.
   let picker = $state<null | 'folder' | 'colour' | 'tags'>(null);
+  let merging = $state.raw<string[] | null>(null);
 
   const chosen = $derived(pass.entries.filter((e) => ui.multi.includes(e.id)));
   const allFav = $derived(chosen.length > 0 && chosen.every((e) => e.favourite));
   const allPin = $derived(chosen.length > 0 && chosen.every((e) => e.pinned));
+  const under = $derived(ui.narrow && !ui.showDetail);
   /** The folder every one is in, or a value no folder has when they differ, so none shows ticked. */
   const sharedFolder = $derived.by(() => {
     const folders = new Set(chosen.map((e) => e.folder ?? null));
@@ -23,17 +29,46 @@
   /** The tags every one has: those show as on, and a click takes them off all. */
   const sharedTags = $derived(chosen.length ? chosen[0].tags.filter((t) => chosen.every((e) => e.tags.includes(t))) : []);
 
+  // Asked of the vault rather than of the page: a search made in the trash finds items outside it.
+  let trashed = $state.raw<Set<string> | null>(null);
+  $effect(() => {
+    void pass.revision;
+    void pass.trashed().then((list) => (trashed = new Set(list.map((e) => e.id))));
+  });
+  const inTrash = $derived(trashed && ui.multi.length ? ui.multi.every((id) => trashed!.has(id)) : ui.section === 'trash' && !ui.searchResults);
+  const mergeable = $derived(chosen.length > 1 && chosen.length === ui.multi.length && chosen.every((e) => e.kind === chosen[0].kind));
+
   function done() {
-    ui.multi = [];
+    ui.unpick();
     picker = null;
+  }
+
+  async function restore() {
+    await ui.bulk('restore', {}, [...ui.multi]);
+    done();
+  }
+
+  async function purge() {
+    // Only what is in the trash now, whatever was chosen before.
+    const now = new Set((await pass.trashed()).map((e) => e.id));
+    const ids = ui.multi.filter((id) => now.has(id));
+    if (!ids.length) return;
+    const yes = await overlays.ask({
+      title: ids.length === 1 ? 'Delete this item for good?' : `Delete ${ids.length} items for good?`,
+      body: `${ids.length === 1 ? 'Its password, history and attachments go with it.' : 'Their passwords, history and attachments go with them.'} A backup made before now would still hold them.`,
+      action: 'Delete for good',
+      danger: true,
+    });
+    if (!yes) return;
+    if (ui.selected && ids.includes(ui.selected)) ui.selected = null;
+    await ui.bulk('purge', {}, ids);
+    done();
   }
 
   async function trash() {
     const ids = [...ui.multi];
-    const inTrash = ui.section === 'trash';
-    await ui.bulk(inTrash ? 'restore' : 'trash', {}, ids);
+    await ui.bulk('trash', {}, ids);
     done();
-    if (inTrash) return;
     overlays.toast(ids.length === 1 ? '1 item moved to the trash.' : `${ids.length} items moved to the trash.`, {
       action: 'Undo',
       run: () => void ui.bulk('restore', {}, ids),
@@ -81,19 +116,27 @@
   }
 </script>
 
-<div class="detail-body" style="padding-top:40px">
+<!-- In a narrow window it sits under the list, so more can be chosen while it is up. -->
+<div class={under ? 'bulk-under scroll' : 'detail-body scroll'} style={under ? '' : 'padding-top:40px'}>
   <div class="detail-inner stack">
-    <h2 class="page-title">{ui.multi.length} selected</h2>
-    {#if ui.section === 'trash'}
+    <div class="gap">
+      <h2 class="page-title grow">{ui.multi.length} selected</h2>
+      <IconBtn icon="close" label="Stop selecting" onclick={() => ui.unpick()} />
+    </div>
+    {#if ui.multi.length === 0}
+      <p class="dim">Click the items to work on.</p>
+    {:else if inTrash}
       <div class="gap wrap">
-        <Btn label="Restore" icon="restore_from_trash" onclick={trash} />
+        <Btn label="Restore" icon="restore_from_trash" onclick={restore} />
+        <Btn label="Delete for good" icon="delete" variant="danger" onclick={purge} />
       </div>
     {:else}
       <div class="gap wrap">
         <Btn label="Move to a folder" icon="folder" onclick={() => (picker = 'folder')} />
         <Btn label="Color" icon="palette" onclick={() => (picker = 'colour')} />
         <Btn label="Tags" icon="sell" onclick={() => (picker = 'tags')} />
-        <Btn label="Link together" icon="link" title="Each one lists the others under Linked" onclick={linkTogether} />
+        <Btn label="Link together" icon="link" title="Each one lists the others under Linked" disabled={ui.multi.length < 2} onclick={linkTogether} />
+        <Btn label="Merge into one" icon="layers" title={mergeable ? 'One of them stays, and takes in the others' : 'Only items of one type merge'} disabled={!mergeable} onclick={() => (merging = [...ui.multi])} />
       </div>
       <div class="gap wrap">
         <Btn label={allFav ? 'Remove from favorites' : 'Add to favorites'} icon="star" onclick={() => ui.bulk('favourite', { flag: !allFav })} />
@@ -106,9 +149,15 @@
         <Btn label="Move to trash" icon="delete" variant="danger" onclick={trash} />
       </div>
     {/if}
-    <p class="dim small">Hold the modifier key and click rows to add or remove them. Shift-click chooses a range.</p>
+    {#if !ui.selecting}
+      <p class="dim small">Hold {host().os === 'mac' ? '⌘' : 'Ctrl'} and click rows to add or remove them. Shift-click chooses a range, and {chordLabel('Mod+A', host().os)} in the list chooses everything in it.</p>
+    {/if}
   </div>
 </div>
+
+{#if merging}
+  <MergeDialog ids={merging} onclose={() => (merging = null)} />
+{/if}
 
 {#if picker === 'folder'}
   <Pickers kind="folder" current={sharedFolder} onclose={() => (picker = null)} onpick={(folder) => void ui.bulk('folder', { folder }).then(done)} />

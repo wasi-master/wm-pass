@@ -19,7 +19,7 @@
 
   function setSources(next: string[]) {
     if (sources.includes('site') && !next.includes('site')) siteIcons.forget();
-    prefs.setList('icon_sources', next);
+    prefs.setKnown('icon_sources', Object.keys(SOURCE_NAMES), next);
   }
 
   const ICON_STYLES = [

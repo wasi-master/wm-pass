@@ -18,7 +18,7 @@
 
   let slots = $state<SlotView[]>([]);
   let refresh = $state(0);
-  let sheet = $state<null | 'change' | 'rekey' | 'decoy' | 'kit' | { action: string; title: string; body: string; keyFile?: Uint8Array }>(null);
+  let sheet = $state<null | 'rename' | 'change' | 'rekey' | 'decoy' | 'kit' | { action: string; title: string; body: string; keyFile?: Uint8Array }>(null);
   let oldPassword = $state('');
   let newPassword = $state('');
   let label = $state('');
@@ -30,7 +30,8 @@
   let shares = $state<string[] | null>(null);
   let quickReady = $state(false);
   let quickOn = $state(false);
-  const inside = $derived(pass.account !== null || pass.child !== null);
+  const inside = $derived(pass.account !== null || pass.child !== null || pass.desktop);
+  const vaultName = $derived(pass.state.kind === 'unlocked' ? pass.state.name : '');
 
   $effect(() => {
     void pass.revision;
@@ -82,6 +83,17 @@
       current.fill(0);
       next.fill(0);
       busy = false;
+    }
+  }
+
+  async function rename() {
+    if (!name.trim()) return;
+    error = null;
+    try {
+      await pass.rename(name);
+      sheet = null;
+    } catch (failure: any) {
+      error = failure.message;
     }
   }
 
@@ -177,7 +189,10 @@
   <Choice title="Lock after no activity" icon="lock_clock" pref="lock_after" options={LOCK_OPTIONS} />
   <Toggle title="Lock when the computer sleeps" icon="dark_mode" pref="lock_on_sleep" />
   <Toggle title="Lock when the window is hidden" sub="Also when it is closed to the tray." icon="visibility_off" pref="lock_on_hide" />
-  <Toggle title="Block screenshots" sub="Keeps other programs from capturing this window. Linux desktops may ignore it." icon="screen_lock_portrait" pref="screen_protection" />
+  <!-- A page in a browser cannot keep itself out of a capture. -->
+  {#if host().setScreenProtection}
+    <Toggle title="Block screenshots" sub="Keeps other programs from capturing this window. Linux desktops may ignore it." icon="screen_lock_portrait" pref="screen_protection" />
+  {/if}
   <Choice
     title="Clear the clipboard after"
     icon="content_paste"
@@ -191,7 +206,29 @@
   {/if}
 </Group>
 
+{#if pass.desktop}
+  <Group title="In the desktop app">
+    <div class="set-body"><p class="dim">This is the vault open in the desktop app. Its name, master password, unlock methods, duress and emergency access are changed there.</p></div>
+    <Row title="Lock and refuse passwords now" help="action.panic_now" sub="Locks the app too. Every password is refused for an hour." icon="block" chevron onclick={panicNow} />
+  </Group>
+{/if}
+
 {#if !inside}
+  {#if pass.state.kind === 'unlocked' && !pass.state.readOnly}
+    <Group title="This vault">
+      <Row
+        title="Vault name"
+        help="action.vault_name"
+        sub={vaultName}
+        icon="edit"
+        chevron
+        onclick={() => {
+          openSheet('rename');
+          name = vaultName;
+        }}
+      />
+    </Group>
+  {/if}
   <Group title="Master password" anchor="group:security.master">
     <Row title="Change it" help="action.change_password" sub="Old backups still open with the old password" icon="password" chevron onclick={() => openSheet('change')} />
     <Row title="Change it and rekey" help="action.rekey" sub="A new vault key too, so old copies of the file cannot follow new changes" icon="lock_reset" chevron onclick={() => openSheet('rekey')} />
@@ -217,7 +254,7 @@
       onclick={() => openSheet({ action: 'wipe', title: 'Wipe password', body: 'Entering this erases the vault on this device. Disks may keep traces, and backups and synced copies are not affected.' })}
     />
     <Row title="Lockout password" help="action.lockout_password" sub="Refuses every attempt for an hour." icon="lock" chevron onclick={() => openSheet({ action: 'lock', title: 'Lockout password', body: 'Refuses every attempt for an hour.' })} />
-    <Row title="Decoy vault" help="action.decoy_vault" sub="A separate vault with its own password." icon="layers" chevron onclick={() => openSheet('decoy')} />
+    <Row title="Decoy vault" help="action.decoy_vault" sub="A separate vault with its own password." icon="layers" chevron onclick={() => { openSheet('decoy'); name = 'Personal'; }} />
     <Row title="Lock and refuse passwords now" help="action.panic_now" sub="Every password is refused for an hour." icon="block" chevron onclick={panicNow} />
   </Group>
 
@@ -247,6 +284,18 @@
     {#snippet foot()}
       <Btn label="Cancel" onclick={() => (sheet = null)} />
       <Btn label={busy ? 'Working…' : 'Change'} variant="primary" disabled={busy || !oldPassword || !newPassword} onclick={() => changePassword(rekey)} />
+    {/snippet}
+  </Dialog>
+{:else if sheet === 'rename'}
+  <Dialog title="Vault name" onclose={() => (sheet = null)}>
+    <div class="stack">
+      <Field bind:value={name} placeholder="Its name" autofocus onenter={rename} />
+      <p class="dim">Shown while it is open, never on the unlock screen. Each device keeps its own name for it.</p>
+      {#if error}<p class="danger-text">{error}</p>{/if}
+    </div>
+    {#snippet foot()}
+      <Btn label="Cancel" onclick={() => (sheet = null)} />
+      <Btn label="Rename" variant="primary" disabled={!name.trim()} onclick={rename} />
     {/snippet}
   </Dialog>
 {:else if sheet === 'decoy'}

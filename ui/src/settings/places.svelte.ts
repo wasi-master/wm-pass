@@ -5,7 +5,9 @@ import { bundleLooksRight } from '../engine/bundle';
 import { host, type PlaceFile } from '../engine/host';
 import { pass } from '../engine/pass.svelte';
 import { prefs } from '../engine/prefs.svelte';
+import { sentence } from '../engine/text';
 import { online } from './net.svelte';
+import { due, noted, type RunResult } from './schedule';
 
 export interface Place {
   id: string;
@@ -94,11 +96,6 @@ export function blankPlace(kind: string): Place {
   };
 }
 
-export interface RunResult {
-  at_ms: number;
-  problem: string | null;
-}
-
 const PREFIX = 'wmpass-backup-';
 const EXTENSION = '.wmbackup';
 const SYNC_EXTENSION = '.wmsync';
@@ -119,9 +116,9 @@ function stampOf(name: string) {
   return m ? Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6]) : 0;
 }
 
-/** Words for a failure at a place. The shell has already said what kind it was. */
+/** Words for a failure at a place. The shell has already said what kind it was; the desktop's comes as bare text. */
 export function placeProblem(failure: any): string {
-  return failure?.message || 'The connection failed. WM Pass will try again.';
+  return sentence(typeof failure === 'string' ? failure : (failure?.message ?? '')) || 'The connection failed.';
 }
 
 interface Saved {
@@ -162,6 +159,8 @@ class Places {
   private merged: Record<string, Record<string, string>> = {};
   /** Per place, a hash of this device's copy as last written there. */
   private written: Record<string, string> = {};
+  /** What a check learned about a place that is not saved yet, by the id it was checked under. */
+  private learned = new Map<string, Record<string, unknown>>();
 
   get available() {
     return !!host().places;
@@ -169,6 +168,8 @@ class Places {
 
   /** A token, session, host key or certificate that changed during a run, kept with its place. */
   private async absorbUpdate(id: string, extra: Record<string, unknown>) {
+    const learned = this.learned.get(id);
+    if (learned) Object.assign(learned, extra);
     const place = this.list.find((p) => p.id === id);
     if (!place) return;
     await this.put({ ...place, extra: { ...(place.extra ?? {}), ...extra } });
@@ -242,6 +243,30 @@ class Places {
     await this.persist();
   }
 
+  /**
+   * Whether a place answers with the details typed, before it is saved. Makes the folder there when
+   * it is missing. Hands back the place with anything the connection taught, such as an SFTP
+   * server's key, or throws with why it does not work.
+   */
+  async check(place: Place): Promise<Place> {
+    if (place.kind === 'folder') return place;
+    prefs.set('network_allowed', true);
+    const shell = host().places!;
+    // Under an id of its own: what it learns belongs to these details, not to the ones saved.
+    const id = crypto.randomUUID();
+    const learned: Record<string, unknown> = {};
+    this.learned.set(id, learned);
+    try {
+      const trial = { ...place, id };
+      // A key for S3 may be limited to the folder, which only the listing asks about.
+      if (place.kind === 's3') await shell.list(trial);
+      else await shell.ready(trial);
+    } finally {
+      this.learned.delete(id);
+    }
+    return { ...place, extra: { ...(place.extra ?? {}), ...learned } };
+  }
+
   async remove(id: string) {
     this.list = this.list.filter((p) => p.id !== id);
     delete this.runs[id];
@@ -273,9 +298,16 @@ class Places {
     if (place.kind !== 'folder' && !online()) throw new Error('Network features are turned off.');
   }
 
-  private note(id: string, problem: string | null) {
-    this.runs[id] = { at_ms: Date.now(), problem };
+  private note(id: string, problem: string | null, backup = false) {
+    this.runs[id] = noted(this.runs[id], problem, Date.now(), backup);
     this.persistState();
+  }
+
+  /** When a copy last arrived at a place, or null when that is not known. */
+  lastCopy(place: Place): number | null {
+    const run = this.runs[place.id];
+    // A run noted before backups kept their own time was one, unless the place syncs too.
+    return run?.ok_ms ?? (run && !run.problem && !place.sync ? run.at_ms : null);
   }
 
   /**
@@ -298,11 +330,11 @@ class Places {
       }
       const ours = listed.filter((f) => f.name.startsWith(PREFIX) && f.name.endsWith(EXTENSION)).sort((a, b) => (a.name > b.name ? -1 : 1));
       for (const old of ours.slice(this.keep)) if (old.name !== name) await shell.remove(place, old);
-      this.note(place.id, null);
+      this.note(place.id, null, true);
       return null;
     } catch (failure) {
       const problem = placeProblem(failure);
-      this.note(place.id, problem);
+      this.note(place.id, problem, true);
       return problem;
     }
   }
@@ -321,14 +353,24 @@ class Places {
     return host().places!.read(place, file);
   }
 
-  /** Scheduled copies run while the vault is locked too, since they only move ciphertext. */
+  /**
+   * Scheduled copies run while the vault is locked too, since they only move ciphertext. A place
+   * that fails comes up again on the next look, and one that already has its copy does not.
+   */
   private startClock() {
     if (this.clock) clearInterval(this.clock);
-    const check = () => {
-      if (this.everyDays <= 0 || Date.now() - this.lastMs < this.everyDays * 86_400_000) return;
-      this.lastMs = Date.now();
-      this.persistState();
-      for (const place of this.list.filter((p) => p.backup)) void this.backupTo(place);
+    let running = false;
+    const check = async () => {
+      if (running) return;
+      running = true;
+      try {
+        for (const place of due(this.list, this.runs, Date.now(), this.everyDays, this.lastMs)) {
+          // With network use off there is nothing to report: it goes once it is back on.
+          if (place.kind === 'folder' || online()) await this.backupTo(place);
+        }
+      } finally {
+        running = false;
+      }
     };
     this.clock = setInterval(check, 3_600_000);
     setTimeout(check, 60_000);
@@ -428,6 +470,12 @@ class Places {
 
   setPlace(file: string, place: Place) {
     this.shared[file] = place.id;
+    this.persistState();
+  }
+
+  /** Forgets where a shared vault lives, once it is left. What is kept there stays for the others. */
+  dropPlace(file: string) {
+    delete this.shared[file];
     this.persistState();
   }
 

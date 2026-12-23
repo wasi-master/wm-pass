@@ -10,18 +10,27 @@ import { prefs, type PrefKey } from './prefs.svelte';
 class SettingsSync {
   private running = false;
   private again = false;
+  /**
+   * Settings changed here that the vault has not taken yet, such as one changed while an account
+   * or a nested vault is open. They go in before anything the vault holds is taken from it, or an
+   * older value there would undo the change.
+   */
+  private waiting = new Set<PrefKey>();
 
   /** Hooks into the vault's reloads and the settings' writes. Call once, after both have loaded. */
   start() {
-    prefs.onSet = (key) => {
-      if (key === 'sync_settings' && prefs.v.sync_settings) void this.pull();
-      else if (prefs.syncs(key)) void this.push({ [key]: prefs.v[key] });
+    prefs.onSet = (keys) => {
+      for (const key of keys) if (prefs.syncs(key)) this.waiting.add(key);
+      // Turning it back on takes what the vault holds.
+      if (keys.includes('sync_settings') && !prefs.v.sync_settings) this.waiting.clear();
+      if (keys.includes('sync_settings') && prefs.v.sync_settings) void this.pull();
+      else void this.push();
     };
     pass.afterRefresh = () => void this.pull();
   }
 
   private get open() {
-    return pass.handle !== 0 && !!pass.file && pass.account === null && pass.child === null;
+    return pass.carriesSettings;
   }
 
   /**
@@ -38,13 +47,13 @@ class SettingsSync {
     try {
       do {
         this.again = false;
+        await this.push();
         const held = await pass.view<Record<string, unknown>>('prefs.synced');
-        prefs.applySynced(held);
-        const missing: Record<string, unknown> = {};
+        prefs.applySynced(Object.fromEntries(Object.entries(held).filter(([key]) => !this.waiting.has(key as PrefKey))));
         for (const key of prefs.syncable) {
-          if (prefs.syncs(key) && !(key in held) && prefs.v[key] !== prefs.defaultOf(key)) missing[key] = prefs.v[key];
+          if (prefs.syncs(key) && !(key in held) && prefs.v[key] !== prefs.defaultOf(key)) this.waiting.add(key);
         }
-        if (Object.keys(missing).length) await this.write(missing);
+        await this.push();
       } while (this.again && this.open);
     } catch {
       // A vault that cannot take them now gets them on the next change.
@@ -53,18 +62,28 @@ class SettingsSync {
     }
   }
 
-  private async push(values: Partial<Record<PrefKey, unknown>>) {
-    if (!this.open || !prefs.v.sync_settings) return;
-    try {
-      await this.write(values);
-    } catch {
-      // Read-only, or locked meanwhile. The next pull leaves it if it still differs.
-    }
+  /** Leaves what waits in the vault, in one write. */
+  private async push() {
+    const keys = [...this.waiting].filter((key) => prefs.syncs(key));
+    if (!this.open || !keys.length) return;
+    const problem = await this.leave(keys);
+    // One the vault will not take, such as themes too long to sync, must not hold back the rest.
+    if (problem !== 'invalid') return;
+    for (const key of keys) if ((await this.leave([key])) === 'invalid') this.waiting.delete(key);
   }
 
-  private async write(values: Record<string, unknown>) {
-    const reply = await pass.engine<{ changed: number }>('prefs.sync', { values }, { handle: pass.handle });
-    if (reply.json.changed > 0) pass.flushSoon();
+  /** Writes these settings into the vault. Answers what kind of refusal it met, or null. */
+  private async leave(keys: PrefKey[]): Promise<string | null> {
+    const values = Object.fromEntries(keys.map((key) => [key, prefs.v[key]]));
+    try {
+      await pass.syncSettings(values);
+      // Changed again meanwhile, it still waits.
+      for (const key of keys) if (prefs.v[key] === values[key]) this.waiting.delete(key);
+      return null;
+    } catch (failure: any) {
+      // Locked meanwhile, for one. The next pull tries again.
+      return failure?.code ?? 'failed';
+    }
   }
 }
 

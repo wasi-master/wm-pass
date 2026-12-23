@@ -37,6 +37,8 @@
   }
 
   function go(section: string) {
+    // Also when it is the one already showing, which changes nothing else.
+    ui.drawer = false;
     void ui.guard(() => ui.go(section));
   }
 

@@ -30,6 +30,7 @@ export const ROUTE_COLOURS: Record<string, string> = {
   navigation: '#3F51B5',
   add: '#00BFA5',
   editor: '#7CB342',
+  tags: '#7CB342',
   entry: '#26A69A',
   codes: '#5C6BC0',
   generator: '#AB47BC',

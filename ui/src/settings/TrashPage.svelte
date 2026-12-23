@@ -6,6 +6,7 @@
   import type { Summary } from '../engine/types';
   import { ui } from '../vault/ui.svelte';
   import Choice from './Choice.svelte';
+  import { withNoLimit } from './limits';
   import EntryLines from './EntryLines.svelte';
 
   let items = $state.raw<Summary[]>([]);
@@ -17,7 +18,7 @@
     void pass.info().then((info) => (days = info.trash_days));
   });
 
-  const options = $derived([...new Set([7, 30, 90, 365, days])].sort((a, b) => a - b).map((d) => [d, `${d} days`] as [number, string]));
+  const options = $derived(withNoLimit([7, 30, 90, 365], days).map((d) => [d, d === 0 ? 'Until I empty it' : `${d} days`] as [number, string]));
 
   async function empty() {
     const yes = await overlays.ask({ title: 'Empty the trash?', body: `These ${items.length} items and their attachments will be deleted for good.`, action: 'Delete them for good', danger: true });

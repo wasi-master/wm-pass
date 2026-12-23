@@ -21,6 +21,7 @@
   import BackupPage from './BackupPage.svelte';
   import BreachPage from './BreachPage.svelte';
   import BrowserPage from './BrowserPage.svelte';
+  import BulkTagsPage from './BulkTagsPage.svelte';
   import DesktopLinkPage from './DesktopLinkPage.svelte';
   import CodesSettingsPage from './CodesSettingsPage.svelte';
   import ComparePage from './ComparePage.svelte';
@@ -76,6 +77,7 @@
     navigation: NavigationPage,
     add: AddMenuPage,
     editor: EditorPage,
+    tags: BulkTagsPage,
     entry: EntryPage,
     codes: CodesSettingsPage,
     generator: GeneratorSettingsPage,
@@ -130,11 +132,19 @@
         return words.every((w) => text.includes(w));
       })
       .sort((a, b) => rank(a.title, q) - rank(b.title, q));
-    // A setting is already found as its row, which has its own "?". The rest of the guide (pages,
-    // screens, how things work) is listed after the rows.
+    const guide = help.search(q);
+    // The guide knows more words for a setting than its row does, so one found only there leads to
+    // the row too, which has its own "?".
+    const listed = new Set(rows.map((r) => `${r.route}:${r.title}`));
+    for (const t of guide) {
+      const page = t.kind === 'setting' && PAGES.find((p) => p.id === t.page);
+      if (!page || !available(page) || listed.has(`${page.id}:${t.title}`)) continue;
+      const found = { title: t.title, route: page.id };
+      rows.push({ ...found, where: whereOf(found) });
+    }
+    // The rest of the guide (pages, screens, how things work) is listed after the rows.
     const titles = new Set(rows.map((r) => r.title));
-    const extra: Hit[] = help
-      .search(q)
+    const extra: Hit[] = guide
       .filter((t) => t.kind !== 'setting' && !titles.has(t.title))
       .slice(0, 12)
       .map((t) => ({ title: t.title, where: `Guide, ${help.where(t)}`, route: t.page ?? '', topic: t.id }));
@@ -186,7 +196,7 @@
     {#if !ui.narrow}
       <div class="top" style="flex:none" data-tauri-drag-region></div>
       <div style="padding:0 8px 4px">
-        <button type="button" class="side-item" onclick={() => ui.go(prefs.v.last_tab || 'all')}>
+        <button type="button" class="side-item" onclick={() => ui.leaveSettings()}>
           <span class="ico"><Icon name="arrow_back" size={18} /></span>
           <span class="grow ell">Back to the vault</span>
         </button>
@@ -234,11 +244,13 @@
           <IconBtn icon="arrow_back" label="Back" onclick={() => (backTo ? go(backTo.id) : (ui.section = 'settings'))} />
         {/if}
         <h1 class="page-title">{page.title}</h1>
-        <HelpButton id="page.{page.id}" title={page.title} />
+        <HelpButton id={page.help ?? `page.${page.id}`} title={page.title} />
       </div>
       {#key pageId}
         {#if page.hub}
           <HubPage id={page.id} />
+        {:else if pass.desktop && page.inApp}
+          <p class="dim">This is the vault open in the desktop app. {page.inApp}</p>
         {:else}
           <Current />
         {/if}

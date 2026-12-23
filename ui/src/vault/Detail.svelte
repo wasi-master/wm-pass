@@ -38,7 +38,7 @@
   import Strength from '../parts/Strength.svelte';
   import TagChip from '../parts/TagChip.svelte';
   import Tile from '../parts/Tile.svelte';
-  import { bytesOf, consumeText, pass } from '../engine/pass.svelte';
+  import { bytesOf, pass } from '../engine/pass.svelte';
   import { prefs } from '../engine/prefs.svelte';
   import { host } from '../engine/host';
   import { kindName } from '../engine/face';
@@ -58,7 +58,6 @@
   let detail = $state<Detail | null>(start?.detail ?? null);
   let revealed = $state<Record<string, string>>({});
   let row = $state<OtpRow | null>(start?.row ?? null);
-  let hotp = $state<string | null>(null);
   let holds = $state<StrengthView | null>(null);
   let historyOpen = $state(false);
   let picker = $state<PickerKind | null>(null);
@@ -96,11 +95,15 @@
     if (id === shownId) return;
     shownId = id;
     revealed = {};
-    hotp = null;
     holds = null;
     historyOpen = false;
     suggested = [];
     wifiCode = false;
+  });
+
+  $effect(() => {
+    const current = id;
+    return () => ui.dropCode(current);
   });
 
   // Nothing stays on show by accident: after a while, all of it goes back.
@@ -209,15 +212,16 @@
       [
         { id: 'attach', label: 'Attach a file…' },
         { id: 'link', label: 'Link another item…' },
-        { id: 'reminder', label: 'Change reminder…' },
+        // Nothing to be reminded about without a password, unless one was already set.
+        ...(remindable ? [{ id: 'reminder', label: 'Change reminder…' }] : []),
         { id: 'destruct', label: 'Self-destruct…' },
         { id: 'folder', label: 'Move to folder…' },
         { id: 'tags', label: 'Tags…' },
         { id: 'colour', label: 'Color…' },
         { id: 'icon', label: 'Icon…' },
-        { id: 'send', label: 'Send to a device…' },
+        ...(host().lan ? [{ id: 'send', label: 'Send to a device…' }] : []),
         { separator: true },
-        ...entryMenu(detail).filter((i) => !['password', 'username', 'code', 'open_site', 'edit'].includes(i.id ?? 'x')),
+        ...entryMenu(detail).filter((i) => !['password', 'username', 'code', 'open_site', 'edit', 'select'].includes(i.id ?? 'x')),
       ].filter((item, index, list) => !(item.separator && list[index - 1]?.separator)),
       box.right - 180,
       box.bottom + 2,
@@ -271,11 +275,6 @@
     image = null;
   }
 
-  async function nextHotp() {
-    const reply = await pass.change('otp.hotp_next', { id });
-    hotp = consumeText(reply.secret);
-  }
-
   function fieldText(value: unknown, input: string) {
     if (input === 'date' && typeof value === 'number') return new Date(value).toLocaleDateString(undefined, { dateStyle: 'medium' });
     return String(value ?? '');
@@ -289,8 +288,9 @@
     if (r?.expires_ms) return `Expires ${whenText(r.expires_ms)}`;
     return null;
   });
+  const remindable = $derived(!!detail && (detail.has_password || !!detail.reminders.change_every_days || !!detail.reminders.expires_ms));
   const copyOnClick = $derived(prefs.v.tap_copies);
-  const currentCode = $derived(row?.code ?? hotp);
+  const currentCode = $derived(row?.code ?? ui.taken[id] ?? null);
 </script>
 
 {#snippet textField(label: string, value: string, copyAs: string = label, multiline = false)}
@@ -401,7 +401,7 @@
               {#if detail.otp.period && row?.seconds_left != null}
                 {#if prefs.v.code_ring}<Ring period={detail.otp.period} left={row.seconds_left} />{/if}
               {:else}
-                <Btn label="New code" variant="quiet" onclick={nextHotp} />
+                <Btn label="New code" variant="quiet" onclick={() => ui.nextCode(id)} />
               {/if}
               {#if currentCode}<IconBtn icon="content_copy" size={16} label="Copy code" onclick={() => ui.copyCode(id)} />{/if}
             </span>

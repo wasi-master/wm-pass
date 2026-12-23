@@ -103,11 +103,11 @@ phone, a laptop, a browser tab and a terminal.
 ### Under pressure
 
 - **Duress passwords** look like any other at the door, and open a decoy vault, wipe this
-  device's copy, or lock hard and alert you.
+  device's copy, or refuse every password for an hour.
 - **Hidden vaults and a hidden shelf.** Decoy files of the same shape sit beside the real one, and
   the shelf keeps chosen items out of every list, search and autofill until you open it.
-- **Emergency access** splits a recovery key into Shamir shares, such as any three of five, each
-  on a printable sheet with a QR code.
+- **Emergency access** splits a recovery key into Shamir shares, such as any three of five, saved
+  as text you can print and cut up.
 - **Hardware keys:** a FIDO2 security key, or a YubiKey's challenge-response slot.
 
 These help against a quick look, not forensics. The [threat model](https://wmpass.pages.dev/security/threat-model/)
@@ -154,6 +154,8 @@ it on:
 
 - Breach checks send the first five characters of each password's SHA-1 hash to Have I Been Pwned.
 - Email aliases send your API key and note to the forwarding service you chose.
+- Website icons, if you add them to the pictures, are fetched from each site you have a login for,
+  or from DuckDuckGo.
 - Backups and sync send the encrypted vault file to the place you picked, and nowhere else.
 - Accounts sign in to Bitwarden, Vaultwarden or your own server. Your master password is never sent.
 - Sync on your own network talks only to devices you paired.

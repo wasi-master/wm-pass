@@ -3,7 +3,8 @@
   import type { Rich } from '$help/schema.ts';
   import { help } from './help.svelte';
 
-  // The guide's text, drawn as paragraphs and lists. Links open another topic in the same sheet.
+  // The guide's text, drawn as paragraphs and lists. Links open another topic in the same sheet,
+  // and one to something this app does not have is only its words.
   let { text, lead = false, onlink }: { text: Rich | undefined; lead?: boolean; onlink?: (id: string) => void } = $props();
   const parts = $derived(blocks(text));
 
@@ -15,7 +16,7 @@
 
 {#snippet line(runs: readonly Run[])}
   {#each runs as run}
-    {#if run.t === 'text'}{run.s}{:else if run.t === 'strong'}<strong>{run.s}</strong>{:else if run.t === 'em'}<em>{run.s}</em>{:else if run.t === 'key'}{@const label = help.keyLabel(run.action)}{#if label}<kbd class="kbd">{label}</kbd>{:else}<span class="dim">no shortcut</span>{/if}{:else if run.t === 'link'}<button type="button" class="link" onclick={() => follow(run.id)}>{run.s ?? help.title(run.id) ?? run.id}</button>{/if}
+    {#if run.t === 'text'}{run.s}{:else if run.t === 'strong'}<strong>{run.s}</strong>{:else if run.t === 'em'}<em>{run.s}</em>{:else if run.t === 'key'}{@const label = help.keyLabel(run.action)}{#if label}<kbd class="kbd">{label}</kbd>{:else}<span class="dim">no shortcut</span>{/if}{:else if run.t === 'link'}{#if help.title(run.id) === undefined}{run.s ?? help.nameOf(run.id)}{:else}<button type="button" class="link" onclick={() => follow(run.id)}>{run.s ?? help.title(run.id)}</button>{/if}{/if}
   {/each}
 {/snippet}
 

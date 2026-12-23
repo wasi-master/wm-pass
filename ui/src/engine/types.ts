@@ -16,6 +16,8 @@ export interface Summary {
   trashed: boolean;
   has_password: boolean;
   has_otp: boolean;
+  /** Whether its code is counter-based, which is used up once taken. */
+  hotp: boolean;
   has_passkey: boolean;
   attachments: number;
   modified_ms: number;
@@ -128,8 +130,37 @@ export interface HealthView {
   missing_two_factor: string[];
   insecure_url: string[];
   duplicates: string[][];
+  /** Sets that share a password and look like one account saved twice. */
+  similar: string[][];
   expiring: string[];
   score: number;
+}
+
+/** A field the items in a merge fill differently, and how a value that loses can be kept. */
+export interface MergeQuestion {
+  key: string;
+  label: string;
+  secret: boolean;
+  both: 'none' | 'history' | 'field' | 'joined';
+  /** What the items hold. `shown` is null for a secret. */
+  values: { ids: string[]; shown: string | number | boolean | null }[];
+}
+
+export interface MergePlan {
+  kind: string;
+  items: { id: string; title: string; subtitle: string; changed_ms: number }[];
+  questions: MergeQuestion[];
+}
+
+/** What an item would be tagged, and how sure that is: `list`, `name` or `guess`. */
+export interface TagRow {
+  id: string;
+  title: string;
+  kind: string;
+  tags: string[];
+  site: string | null;
+  source: string | null;
+  by_kind: string | null;
 }
 
 export interface StrengthView {

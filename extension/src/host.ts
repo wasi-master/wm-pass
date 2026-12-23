@@ -3,6 +3,7 @@
 
 import type { HardwareHost, Host, PlacesHost, UsernameSite } from '../../ui/src/engine/host';
 import { decodeReply } from '../../ui/src/engine/frame';
+import { pass } from '../../ui/src/engine/pass.svelte';
 import { browserFiles, fileAccess } from '../../ui/src/hosts/folders';
 import { passkeyQuick, webHardware } from '../../ui/src/hosts/passkeys';
 import { webHost } from '../../ui/src/hosts/web';
@@ -34,6 +35,7 @@ function linkedPlaces(own: PlacesHost) {
     get kinds() {
       return [...own.kinds, ...desktop.filter((kind) => kind !== 'folder' && !own.kinds.includes(kind))];
     },
+    ready: async (place) => void (through(place) ? await run('readiness', place) : await own.ready(place)),
     list: (place) => (through(place) ? run('list', place) : own.list(place)),
     read: async (place, file) => (through(place) ? fromB64(await run('read', place, { file })) : own.read(place, file)),
     write: async (place, name, bytes) => void (through(place) ? await run('write', place, { name, data: toB64(bytes) }) : await own.write(place, name, bytes)),
@@ -133,6 +135,8 @@ export async function extensionHost(): Promise<Host> {
       linkKeys.refresh();
     }
   });
+  // The sites told Never here name where someone has been, so a wipe takes them too.
+  pass.onWipe.push(() => void chrome.storage.local.remove('neverSave'));
   const host: Host = {
     ...base,
     kind: 'extension',

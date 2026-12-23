@@ -1,11 +1,12 @@
 // What the window is showing, and what a click on any of it does.
 
 import { host } from '../engine/host';
-import { pass } from '../engine/pass.svelte';
-import { prefs } from '../engine/prefs.svelte';
-import { siteLine } from '../engine/text';
+import { consumeText, pass } from '../engine/pass.svelte';
+import { ALL_TABS, prefs } from '../engine/prefs.svelte';
+import { sentence, siteLine } from '../engine/text';
 import type { Summary } from '../engine/types';
 import { overlays } from '../parts/floating.svelte';
+import { searchHistory } from './searchHistory.svelte';
 
 export interface Editing {
   id: string | null;
@@ -19,9 +20,19 @@ export interface Editing {
 class Ui {
   /** all, favourites, trash, shelf, codes, generator, health, settings, kind:x, folder:x or tag:x. */
   section = $state('all');
+  /** The last section that was not Settings, for the way back. */
+  private lastPlace = 'all';
   selected = $state<string | null>(null);
   /** More than one row chosen with the keyboard held. */
   multi = $state<string[]>([]);
+  /** Choosing several without a keyboard: a plain click adds a row or takes it off. */
+  selecting = $state(false);
+  /** The sidebar, open over a narrow window. */
+  drawer = $state(false);
+  /** Items opened lately, newest first, only until the vault locks. */
+  recents = $state.raw<string[]>([]);
+  /** Counter-based codes on screen, by item. Each is used up already, so copying takes this one, not the next. */
+  taken = $state<Record<string, string>>({});
   editing = $state<Editing | null>(null);
   query = $state('');
   searchResults = $state.raw<Summary[] | null>(null);
@@ -38,19 +49,97 @@ class Ui {
     return this.width < 720;
   }
 
-  go(section: string) {
-    if (this.section === section) return;
-    this.section = section;
-    this.multi = [];
+  /** Whether the panel for several items is due, rather than one item's page. */
+  get picking() {
+    return this.selecting || this.multi.length > 1;
+  }
+
+  /** Starts choosing several, with one already chosen or none. */
+  pick(ids: string[] = []) {
+    this.selecting = true;
+    this.multi = ids;
     this.editing = null;
     this.showDetail = false;
-    if (!section.startsWith('settings')) prefs.set('last_tab', section);
+  }
+
+  pickAll(ids: string[]) {
+    this.multi = ids;
+    this.editing = null;
+    this.showDetail = false;
+  }
+
+  unpick() {
+    this.multi = [];
+    this.selecting = false;
+  }
+
+  /** The vault is closed: nothing of what was looked at stays. */
+  forget() {
+    this.unpick();
+    this.drawer = false;
+    this.recents = [];
+    this.taken = {};
+    searchHistory.reset();
+  }
+
+  go(section: string) {
+    this.drawer = false;
+    if (this.section === section) return;
+    this.section = section;
+    this.unpick();
+    this.editing = null;
+    this.showDetail = false;
+    if (section.startsWith('settings')) return;
+    this.lastPlace = section;
+    // Settings are not sealed, so a tag, which can name anything, is not written down there.
+    prefs.set('last_tab', section.startsWith('tag:') ? 'all' : section);
+  }
+
+  /** Back from Settings, to where that was. */
+  leaveSettings() {
+    this.go(this.lastPlace);
+  }
+
+  /** The first page of the sidebar. Never the shelf, which would ask for a password to begin with. */
+  private get firstPlace() {
+    return prefs.listOf('tabs').find((tab) => tab !== 'shelf' && ALL_TABS.includes(tab)) ?? 'all';
+  }
+
+  private isPlace(section: string) {
+    if (section.startsWith('kind:')) return pass.entries.some((e) => `kind:${e.kind}` === section);
+    if (section.startsWith('folder:')) return pass.folders.some((f) => `folder:${f.id}` === section);
+    return section !== 'shelf' && ALL_TABS.includes(section);
+  }
+
+  private startedOn: string | null = null;
+
+  /** Where the window opens, by Open on: the page in use last, or the first one. */
+  start() {
+    const last = prefs.v.start_tab === 'last' ? prefs.v.last_tab : '';
+    const place = /^(kind|folder):/.test(last) || this.isPlace(last) ? last : this.firstPlace;
+    this.startedOn = place;
+    this.lastPlace = place;
+    if (this.section === place) return;
+    this.section = place;
+    this.selected = null;
+    this.editing = null;
+    this.showDetail = false;
+  }
+
+  /** A type or folder that is gone gives way to the first page, once the lists can tell. */
+  settleStart() {
+    const place = this.startedOn;
+    this.startedOn = null;
+    if (place && this.section === place && !this.isPlace(place)) this.section = this.lastPlace = this.firstPlace;
   }
 
   open(id: string) {
     if (this.section !== 'all' && !this.isListSection(this.section)) this.section = 'all';
+    // A search counts once it led to something.
+    if (this.searchResults?.some((e) => e.id === id)) void searchHistory.remember(this.query);
+    this.recents = [id, ...this.recents.filter((r) => r !== id)].slice(0, 8);
     this.selected = id;
-    this.multi = [];
+    this.unpick();
     this.editing = null;
     this.showDetail = true;
   }
@@ -62,7 +151,7 @@ class Ui {
   add(kind: string, preset: Partial<Editing> = {}) {
     if (!this.isListSection(this.section)) this.section = 'all';
     this.selected = null;
-    this.multi = [];
+    this.unpick();
     this.editing = { id: null, kind, ...preset };
     this.showDetail = true;
   }
@@ -102,7 +191,7 @@ class Ui {
       await pass.copySecret(method, args, this.clearAfter);
       this.copied(what);
     } catch (failure: any) {
-      overlays.toast(failure.message ?? 'That could not be copied.');
+      overlays.toast(sentence(failure.message ?? 'That could not be copied.'));
     }
   }
 
@@ -115,8 +204,34 @@ class Ui {
     return this.copySecret('Password', 'entry.reveal', { id, field: 'password' });
   }
 
-  copyCode(id: string) {
-    return this.copySecret('Code', 'otp.code', { id });
+  /** The code on screen, or for a counter-based one that is not, the next: asking for it uses it up. */
+  async copyCode(id: string) {
+    const shown = this.taken[id];
+    const entry = pass.entries.find((e) => e.id === id);
+    if (!shown && entry && !entry.hotp) return this.copySecret('Code', 'otp.code', { id });
+    try {
+      if (shown) await host().copyText(shown, true, this.clearAfter);
+      else await pass.copyNextCode(id, this.clearAfter);
+      this.copied('Code');
+    } catch (failure: any) {
+      overlays.toast(sentence(failure.message ?? 'That could not be copied.'));
+    }
+  }
+
+  /** Makes the next counter-based code and puts it on screen. */
+  async nextCode(id: string) {
+    try {
+      const reply = await pass.change('otp.hotp_next', { id });
+      this.taken = { ...this.taken, [id]: consumeText(reply.secret) };
+    } catch (failure: any) {
+      overlays.toast(sentence(failure.message ?? 'That did not work.'));
+    }
+  }
+
+  /** Takes an item's counter-based code off the screen. */
+  dropCode(id: string) {
+    const { [id]: _, ...rest } = this.taken;
+    this.taken = rest;
   }
 
   async copyUsername(id: string) {

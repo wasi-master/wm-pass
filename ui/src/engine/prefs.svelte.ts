@@ -91,6 +91,7 @@ const DEFS = {
   editor_fold_details: { value: true },
   editor_generate: { value: false },
   auto_tag: { value: true },
+  auto_tag_guess: { value: false },
 
   // ---- entry page ----
   entry_actions: { value: true },
@@ -108,7 +109,7 @@ const DEFS = {
   code_sort: { value: 'default', allowed: ['default', 'name'] },
 
   // ---- generator ----
-  gen_mode: { value: 'password', allowed: ['password', 'passphrase', 'pronounceable', 'pin', 'pattern'] },
+  gen_mode: { value: 'password', allowed: ['password', 'passphrase', 'pronounceable', 'pin', 'pattern', 'lock'] },
   gen_length: { value: 20 },
   gen_words: { value: 4 },
   gen_symbols: { value: true },
@@ -177,6 +178,13 @@ const DEVICE_ONLY: ReadonlySet<string> = new Set(['tabs', 'last_tab', 'folds_ope
 type Widen<T> = T extends boolean ? boolean : T extends number ? number : string;
 type PrefValues = { [K in PrefKey]: Widen<(typeof DEFS)[K]['value']> };
 
+/** `next` in the places the entries of `known` had, with everything else in `stored` left where it is. */
+function mergeKnown(stored: string[], known: string[], next: string[]): string[] {
+  const left = [...next];
+  const out = stored.flatMap((item) => (known.includes(item) ? left.splice(0, 1) : [item]));
+  return [...out, ...left];
+}
+
 function defaults(): PrefValues {
   const out: Record<string, Value> = {};
   for (const [key, def] of Object.entries(DEFS)) out[key] = def.value;
@@ -234,13 +242,13 @@ class Prefs {
     void host().saveSettings(SETTINGS, JSON.stringify(this.v));
   }
 
-  /** Told about every setting someone changes, for the vault to carry it to other devices. */
-  onSet: ((key: PrefKey) => void) | null = null;
+  /** Told about every setting someone changes, for the vault to carry it to other devices. A settings file or a reset changes several at once. */
+  onSet: ((keys: PrefKey[]) => void) | null = null;
 
   set<K extends PrefKey>(key: K, value: PrefValues[K]) {
     (this.v as any)[key] = value;
     this.persist();
-    this.onSet?.(key);
+    this.onSet?.([key]);
   }
 
   // ---- settings that follow the vault ----
@@ -308,6 +316,14 @@ class Prefs {
 
   setList(key: PrefKey, list: string[]) {
     this.set(key, list.join(',') as never);
+  }
+
+  /**
+   * Stores a new order for the entries this app knows. Ones only another device uses, such as the
+   * phone's app icons, keep their places, so changing the list here does not take them out there.
+   */
+  setKnown(key: PrefKey, known: string[], next: string[]) {
+    this.setList(key, mergeKnown(this.listOf(key), known, next));
   }
 
   toggleInList(key: PrefKey, item: string, on: boolean) {
@@ -412,24 +428,31 @@ class Prefs {
     }
     if (renamed[json.theme_id]) json.theme_id = renamed[json.theme_id];
     if (json.theme_id === 'system') delete json.theme_id;
-    let changed = 0;
+    const incoming: Partial<Record<PrefKey, Value>> = {};
     for (const [key, def] of Object.entries(DEFS) as [PrefKey, Def][]) {
-      if (def.portable === false || !(key in json)) continue;
-      if (this.fits(def, json[key]) && json[key] !== this.v[key]) {
-        (this.v as any)[key] = json[key];
-        changed++;
-      }
+      if (def.portable !== false && key in json && this.fits(def, json[key])) incoming[key] = json[key];
     }
-    this.persist();
-    return changed;
+    return this.setMany(incoming);
+  }
+
+  /** Several settings in one go, told about once. Returns how many changed. */
+  private setMany(values: Partial<Record<PrefKey, Value>>) {
+    const changed = (Object.keys(values) as PrefKey[]).filter((key) => values[key] !== this.v[key]);
+    for (const key of changed) (this.v as any)[key] = values[key];
+    if (changed.length) {
+      this.persist();
+      this.onSet?.(changed);
+    }
+    return changed.length;
   }
 
   /** Puts every customisation back. Your own themes and protection settings stay. */
   resetCustomisations() {
+    const start: Partial<Record<PrefKey, Value>> = {};
     for (const [key, def] of Object.entries(DEFS) as [PrefKey, Def][]) {
-      if (def.portable !== false && key !== 'custom_themes') (this.v as any)[key] = def.value;
+      if (def.portable !== false && key !== 'custom_themes') start[key] = def.value;
     }
-    this.persist();
+    this.setMany(start);
   }
 }
 

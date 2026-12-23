@@ -1,4 +1,5 @@
 <script lang="ts">
+  import type { Snippet } from 'svelte';
   import Field from '../parts/Field.svelte';
   import Icon from '../parts/Icon.svelte';
   import IconBtn from '../parts/IconBtn.svelte';
@@ -12,8 +13,12 @@
   import { host } from '../engine/host';
   import { chordLabel } from '../engine/text';
   import { ui } from './ui.svelte';
+  import SearchStart from './SearchStart.svelte';
+  import { isName, ranks } from './search';
   import { TAB_INFO } from './tabs';
   import { entryMenu, runEntryMenu } from './entryMenu';
+
+  let { shelfDoor }: { /** What asks for the password that opens the shelf. */ shelfDoor?: Snippet } = $props();
 
   type Item =
     | { type: 'heading'; text: string }
@@ -26,6 +31,8 @@
   let shelfOpen = $state(false);
   let searchInput = $state<HTMLInputElement | HTMLTextAreaElement>();
   let searchTimer: ReturnType<typeof setTimeout>;
+  /** The empty search box is in use, so it offers what to look for. */
+  let starting = $state(false);
 
   $effect(() => {
     void pass.revision;
@@ -42,6 +49,8 @@
     if (ui.searchFocus && searchInput) {
       searchInput.focus();
       (searchInput as HTMLInputElement).select?.();
+      // Answered, so coming back to the list later does not take the focus again.
+      ui.searchFocus = 0;
     }
   });
 
@@ -50,11 +59,25 @@
     const query = ui.query.trim();
     if (!query) {
       ui.searchResults = null;
+      starting = document.activeElement === searchInput;
       return;
     }
     searchTimer = setTimeout(async () => {
-      ui.searchResults = await pass.search(query, prefs.v.sort === 'changed' ? 'modified' : 'title');
+      const found = await pass.search(query, ranks(query) ? 'relevance' : prefs.v.sort === 'changed' ? 'modified' : 'title');
+      if (ui.query.trim() === query) ui.searchResults = found;
     }, 60);
+  }
+
+  function clearSearch() {
+    ui.query = '';
+    ui.searchResults = null;
+    searchInput?.focus();
+  }
+
+  function searchFor(query: string) {
+    ui.query = query;
+    starting = false;
+    typed();
   }
 
   $effect(() => {
@@ -159,6 +182,8 @@
   });
 
   const flatEntries = $derived(items.flatMap((item) => (item.type === 'one' ? [item.entry] : [])));
+  /** Every item here, those inside a folded stack too. */
+  const everyId = $derived((ui.searchResults ?? base).map((e) => e.id));
 
   let anchor: string | null = null;
 
@@ -170,15 +195,15 @@
       if (from >= 0 && to >= 0) ui.multi = ids.slice(Math.min(from, to), Math.max(from, to) + 1);
       return;
     }
-    if (event.metaKey || event.ctrlKey) {
-      const current = ui.multi.length ? ui.multi : ui.selected ? [ui.selected] : [];
+    if (ui.selecting || event.metaKey || event.ctrlKey) {
+      const current = ui.multi.length || ui.selecting ? ui.multi : ui.selected ? [ui.selected] : [];
       ui.multi = current.includes(entry.id) ? current.filter((id) => id !== entry.id) : [...current, entry.id];
       anchor = entry.id;
       return;
     }
     anchor = entry.id;
     void ui.guard(() => {
-      ui.multi = [];
+      ui.unpick();
       const action = prefs.v.tap_action === 'open' ? null : ui.effective(prefs.v.tap_action, entry);
       if (action) void ui.perform(action, entry);
       ui.open(entry.id);
@@ -186,7 +211,7 @@
   }
 
   function isSelected(entry: Summary) {
-    return ui.multi.length ? ui.multi.includes(entry.id) : ui.selected === entry.id;
+    return ui.multi.length || ui.selecting ? ui.multi.includes(entry.id) : ui.selected === entry.id;
   }
 
   async function menu(event: MouseEvent, entry: Summary) {
@@ -224,11 +249,14 @@
         { id: 'group:smart', label: 'Group by site', checked: v.grouping === 'smart' },
         { id: 'group:folder', label: 'Group by folder', checked: v.grouping === 'folder' },
         { id: 'group:types', label: 'Group by type', checked: v.grouping === 'types' },
+        { separator: true },
+        { id: 'select', label: 'Select several' },
       ],
       box.left,
       box.bottom + 2,
     );
     if (!choice) return;
+    if (choice === 'select') return ui.guard(() => ui.pick());
     const [kind, value] = choice.split(':');
     if (kind === 'sort') prefs.set('sort', value as never);
     if (kind === 'layout') prefs.set('layout', value as never);
@@ -241,17 +269,29 @@
   }
 
   function keyed(event: KeyboardEvent) {
+    const inSearch = document.activeElement === searchInput;
+    if (event.key === 'Escape') starting = false;
+    if (event.key.toLowerCase() === 'a' && (event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey) {
+      // With words in the box, this selects those.
+      if (inSearch && ui.query) return;
+      event.preventDefault();
+      starting = false;
+      if (everyId.length > 1) void ui.guard(() => ui.pickAll(everyId));
+      return;
+    }
     const ids = flatEntries.map((e) => e.id);
     if (!ids.length) return;
     const at = ui.selected ? ids.indexOf(ui.selected) : -1;
     if (event.key === 'ArrowDown') {
       event.preventDefault();
+      starting = false;
       ui.open(ids[Math.min(ids.length - 1, at + 1)]);
     } else if (event.key === 'ArrowUp') {
       event.preventDefault();
       ui.open(ids[Math.max(0, at - 1)]);
-    } else if (event.key === 'Enter' && document.activeElement === searchInput && ids.length) {
+    } else if (event.key === 'Enter' && inSearch) {
       event.preventDefault();
+      starting = false;
       ui.open(ids[at >= 0 ? at : 0]);
     }
   }
@@ -281,9 +321,17 @@
   {/if}
 {/snippet}
 
+{#snippet copyButton(entry: Summary)}
+  {@const button = ui.effective(prefs.v.row_button, entry)}
+  {#if button && !entry.trashed}
+    <span class="hover-only">
+      <IconBtn icon="content_copy" size={16} label="Copy for {entry.title}" onclick={(e) => { e.stopPropagation(); void ui.perform(button, entry); }} />
+    </span>
+  {/if}
+{/snippet}
+
 {#snippet row(entry: Summary, inside = false)}
   {@const compact = prefs.v.layout === 'compact'}
-  {@const button = ui.effective(prefs.v.row_button, entry)}
   {@const sub = prefs.v.row_subtitle ? entry.subtitle : ''}
   <div
     class="row"
@@ -309,30 +357,37 @@
       </span>
       {#if !compact && sub}<span class="sub ell" style="display:block">{sub}</span>{/if}
     </span>
-    {#if button && !entry.trashed}
-      <span class="hover-only">
-        <IconBtn icon="content_copy" size={16} label="Copy for {entry.title}" onclick={(e) => { e.stopPropagation(); void ui.perform(button, entry); }} />
-      </span>
-    {/if}
+    {@render copyButton(entry)}
   </div>
 {/snippet}
 
 <section class="list-pane" style={ui.narrow ? 'flex:1' : `width:${prefs.v.list_width}px`} aria-label="Items">
   <div class="list-head" data-tauri-drag-region>
-    <div class="grow" data-help-anchor="list.search">
+    {#if ui.narrow}<span data-help-anchor="narrow.sections" style="display:flex"><IconBtn icon="left_panel_open" label="Sections" onclick={() => (ui.drawer = true)} /></span>{/if}
+    <div
+      class="grow"
+      role="search"
+      data-help-anchor="list.search"
+      onfocusin={() => (starting = true)}
+      onfocusout={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) starting = false; }}
+    >
       <Field bind:value={ui.query} bind:ref={searchInput} placeholder={searchHint} label="Search" oninput={typed} onkeydown={keyed}>
         {#snippet lead()}<Icon name="search" size={15} />{/snippet}
         {#snippet trail()}
           {#if ui.query}
-            <IconBtn icon="close" label="Clear search" size={14} onclick={() => { ui.query = ''; ui.searchResults = null; }} />
+            <IconBtn icon="close" label="Clear search" size={14} onclick={clearSearch} />
           {/if}
         {/snippet}
       </Field>
+      {#if starting && !ui.query && pass.entries.length > 0}
+        <SearchStart onsearch={searchFor} onopen={(id) => { starting = false; void ui.guard(() => ui.open(id)); }} />
+      {/if}
     </div>
     <IconBtn icon="sort" label="Sort and layout" onclick={sortMenu} />
     <span data-help-anchor="list.add" style="display:flex"><IconBtn icon="add" label="Add an item" onclick={addMenu} /></span>
   </div>
 
+  {#if ui.narrow && ui.section !== 'all' && !ui.query}<h1 class="list-title" style="font-size:inherit;font-weight:600">{heading}</h1>{/if}
   {#if ui.section === 'trash' && trashed.length > 0 && !ui.query}
     <div class="list-title"><span class="grow dim small">{trashed.length} in the trash</span><Btn label="Empty" variant="quiet" onclick={emptyTrash} /></div>
   {:else if ui.section === 'shelf' && shelfOpen && !ui.query}
@@ -356,6 +411,9 @@
           >
             <Tile title={entry.title} site={entry.site} kind={entry.kind} label={entry.color} icon={entry.icon} size={40} />
             <span class="title ell">{entry.title || 'Untitled'}</span>
+            {#if prefs.v.row_subtitle && entry.subtitle}<span class="sub ell">{entry.subtitle}</span>{/if}
+            {@render badges(entry)}
+            {@render copyButton(entry)}
           </div>
         {/each}
       </div>
@@ -397,10 +455,12 @@
       {#if ui.query.trim()}
         <div class="empty">
           <p>Nothing matches “{ui.query.trim()}”.</p>
-          <p style="padding-top:10px"><Btn label="Add it as a login" onclick={() => ui.add('login', { presetTitle: ui.query.trim() })} /></p>
+          {#if isName(ui.query)}<p style="padding-top:10px"><Btn label="Add it as a login" onclick={() => ui.add('login', { presetTitle: ui.query.trim() })} /></p>{/if}
         </div>
       {:else if ui.section === 'shelf' && !shelfOpen}
-        <div class="empty">Open the shelf from the right to see what is on it.</div>
+        <!-- One pane at a time: a narrow window has no page beside the list to ask on. -->
+        {#if ui.narrow}<div style="padding:24px 16px">{@render shelfDoor?.()}</div>
+        {:else}<div class="empty">Open the shelf from the right to see what is on it.</div>{/if}
       {:else if ui.section === 'trash'}
         <div class="empty">Nothing in the trash.</div>
       {:else if ui.section === 'shelf'}

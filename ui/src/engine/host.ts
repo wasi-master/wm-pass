@@ -149,6 +149,8 @@ export interface PlaceFile {
 /** Places outside this device. All that ever goes there is ciphertext. */
 export interface PlacesHost {
   kinds: string[];
+  /** Whether it answers with these details. Makes the folder there when it is missing. */
+  ready(place: unknown): Promise<void>;
   list(place: unknown): Promise<PlaceFile[]>;
   read(place: unknown, file: PlaceFile): Promise<Uint8Array>;
   write(place: unknown, name: string, bytes: Uint8Array): Promise<void>;
@@ -191,7 +193,8 @@ export interface QuickUnlock {
   available(): Promise<boolean>;
   enrolled(file: string): Promise<boolean>;
   enroll(handle: number, file: string): Promise<void>;
-  forget(file: string): Promise<void>;
+  /** `quietly` when nothing on screen may say it happened, as in a wipe. */
+  forget(file: string, quietly?: boolean): Promise<void>;
   /** Opens the vault with the kept key. The reply is the same as a password's. */
   open(file: string, sealed: Uint8Array): Promise<Uint8Array>;
 }
@@ -231,6 +234,8 @@ export interface DesktopHost {
   setShortcuts(shortcuts: Record<string, string>): Promise<void>;
   showMain(): Promise<void>;
   hidePalette(): Promise<void>;
+  /** The quick search changed the open vault: the main window, which holds the file, reloads and writes it. */
+  vaultChanged(): Promise<void>;
   currentHandle(): Promise<number>;
   checkUpdate(): Promise<{ version: string; notes: string } | null>;
   installUpdate(): Promise<void>;

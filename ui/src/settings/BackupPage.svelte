@@ -1,6 +1,5 @@
 <script lang="ts">
   import Btn from '../parts/Btn.svelte';
-  import Dialog from '../parts/Dialog.svelte';
   import Group from '../parts/Group.svelte';
   import IconBtn from '../parts/IconBtn.svelte';
   import Row from '../parts/Row.svelte';
@@ -11,11 +10,11 @@
   import Choice from './Choice.svelte';
   import CopiesDialog from './CopiesDialog.svelte';
   import PlaceDialog from './PlaceDialog.svelte';
+  import PlaceMenu from './PlaceMenu.svelte';
   import { kindOf } from './placeKinds';
   import { places, type Place } from './places.svelte';
 
   let adding = $state(false);
-  let editing = $state<Place | null>(null);
   let acting = $state<Place | null>(null);
   let restoring = $state<Place | null>(null);
   let busy = $state<string | null>(null);
@@ -26,9 +25,10 @@
   }
 
   function subOf(place: Place) {
-    const last = places.runs[place.id];
-    if (last?.problem) return last.problem;
-    if (last) return `Last copy ${whenShort(last.at_ms)}`;
+    const problem = places.runs[place.id]?.problem;
+    if (problem) return problem;
+    const last = places.lastCopy(place);
+    if (last) return `Last copy ${whenShort(last)}`;
     if (place.kind === 'folder') return shownName(place.path);
     if (place.kind === 'webdav') return place.url;
     if (place.kind === 's3') return place.bucket;
@@ -65,12 +65,6 @@
     message = mergedText(await pass.mergeIn(bytes));
     restoring = null;
   }
-
-  async function stopUsing(place: Place) {
-    acting = null;
-    const yes = await overlays.ask({ title: `Stop using ${place.label}?`, body: 'WM Pass forgets this place and its login. Copies already there stay where they are.', action: 'Stop using it', danger: true });
-    if (yes) await places.remove(place.id);
-  }
 </script>
 
 <p class="dim" style="padding-bottom:14px">A backup is the encrypted file itself, so it can sit anywhere and only your password opens it. It includes every vault on this computer, without showing how many there are.</p>
@@ -78,8 +72,8 @@
 {#if places.available}
   <Group title="Where they go" help="group.backup.places" anchor="group:backup.places">
     {#each places.list as place (place.id)}
-      <Row title={place.label} sub={subOf(place)} icon={place.kind === 'folder' ? 'folder' : place.kind === 'webdav' ? 'language' : 'database'} onclick={() => (acting = place)}>
-        <IconBtn icon="backup" label="Back up to {place.label} now" disabled={busy === place.id} onclick={(event) => { event.stopPropagation(); void backUp(place); }} />
+      <Row title={place.label} sub={subOf(place)} failed={!!places.runs[place.id]?.problem} icon={place.kind === 'folder' ? 'folder' : place.kind === 'webdav' ? 'language' : 'database'} onclick={() => (acting = place)}>
+        <IconBtn icon="backup" label="Back up to {place.label} now" disabled={busy === place.id} onclick={() => backUp(place)} />
       </Row>
     {/each}
     <Row title="Add a place" help="action.add_place" icon="add" chevron onclick={() => (adding = true)} />
@@ -101,17 +95,8 @@
 {#if adding}
   <PlaceDialog onclose={() => (adding = false)} onsaved={(place) => void backUp(place)} />
 {/if}
-{#if editing}
-  <PlaceDialog existing={editing} onclose={() => (editing = null)} />
-{/if}
 {#if acting}
   {@const place = acting}
-  <Dialog title={place.label} onclose={() => (acting = null)}>
-    <div style="border:1px solid var(--hair);border-radius:var(--r-m);overflow:hidden">
-      <Row title="Bring back a copy" help="action.restore_copy" sub="Merge an older copy into this vault" icon="history" chevron onclick={() => openCopies(place)} />
-      <Row title="Change the details" icon="edit" chevron onclick={() => { editing = place; acting = null; }} />
-      <Row title="Stop using it" help="action.place_stop" icon="delete" danger chevron onclick={() => stopUsing(place)} />
-    </div>
-  </Dialog>
+  <PlaceMenu {place} onclose={() => (acting = null)} onrestore={() => openCopies(place)} />
 {/if}
 {#if restoring}<CopiesDialog place={restoring} onclose={() => (restoring = null)} onchoose={bringBack} />{/if}

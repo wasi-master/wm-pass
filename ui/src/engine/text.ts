@@ -46,6 +46,12 @@ export function siteLine(element: Record<string, any>): { label: string; openabl
   }
 }
 
+/** An address saved with http, as https, or null for any other. */
+export function httpsOf(element: Record<string, any>): string | null {
+  const url = element.Url;
+  return typeof url === 'string' && /^http:\/\//i.test(url) ? `https://${url.slice(7)}` : null;
+}
+
 export function titleFromSite(url: string): string {
   try {
     const host = new URL(url.includes('://') ? url : `https://${url}`).hostname.replace(/^www\./, '');
@@ -55,6 +61,13 @@ export function titleFromSite(url: string): string {
   } catch {
     return '';
   }
+}
+
+/** The engine's own words for a failure, such as "the server refused this login", as a sentence. */
+export function sentence(text: string): string {
+  const said = text.trim();
+  if (!said) return '';
+  return said[0].toUpperCase() + said.slice(1) + (/[.?!]$/.test(said) ? '' : '.');
 }
 
 export function plural(count: number, one: string, many = `${one}s`) {
