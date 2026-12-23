@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import java.io.File
 import java.security.SecureRandom
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -26,9 +27,11 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonObjectBuilder
 import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.int
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.long
+import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.add
@@ -66,6 +69,9 @@ sealed interface UnlockResult {
 
 /** A backup holds another copy of something already on this phone, and putting it in place would write over it. */
 class AlreadyHere : IllegalStateException("A vault in this backup is already on this phone, and the two differ.")
+
+/** Another copy of the open vault, in [file] beside it. [newer] says it was saved more times. */
+data class VaultCopy(val file: String, val name: String, val newer: Boolean)
 
 data class NeededFactor(val kind: String, val credentialId: String? = null, val salt: String? = null, val challenge: String? = null, val slot: Int? = null)
 
@@ -135,6 +141,14 @@ object Pass {
     /** The name of the nested or shared vault in use, or null. */
     private val mutableChild = MutableStateFlow<String?>(null)
     val child: StateFlow<String?> = mutableChild.asStateFlow()
+
+    private val mutableCopy = MutableStateFlow<VaultCopy?>(null)
+
+    /**
+     * Another copy of the open vault on this phone, or null. A password both copies have opens
+     * only one of them, so the other could not be reached until someone hears of it.
+     */
+    val otherCopy: StateFlow<VaultCopy?> = mutableCopy.asStateFlow()
 
     private val vaultDir: File get() = File(context.filesDir, "vaults")
     private val linkedDir: File get() = File(context.filesDir, "linked")
@@ -287,13 +301,16 @@ object Pass {
     }
 
     /**
-     * The vault files in the order a password is tried on them. What was brought here last goes
-     * first: when an older copy opens with the same password, the one just asked for still opens.
+     * The vault files in the order a password is tried on them. What was brought here last, or
+     * picked from two copies, goes first: when another opens with the same password, the one asked
+     * for still opens.
      */
     private fun doorFiles(): List<File> {
-        val arrived = prefs.getStringSet("arrived", null).orEmpty()
+        val arrived = arrived()
         return vaultFiles().sortedBy { it.name !in arrived }
     }
+
+    private fun arrived(): Set<String> = prefs.getStringSet("arrived", null).orEmpty()
 
     private fun noteArrived(names: Set<String>) = prefs.edit().putStringSet("arrived", names).apply()
 
@@ -352,28 +369,107 @@ object Pass {
      */
     suspend fun unlockWithKey(key: ByteArray, fileName: String): UnlockResult {
         retryAt().takeIf { it != 0L }?.let { return UnlockResult.Waiting(it) }
+        return openWithKey(key, fileName)
+    }
+
+    private suspend fun openWithKey(key: ByteArray, fileName: String, lookForCopy: Boolean = true): UnlockResult {
         val target = File(vaultDir, fileName)
         val reply = Engine.call("vault.open_key", secret = key, blobs = listOf(target.readBytes()))
         noteSuccess()
         val obj = reply.obj
         adopt(obj["handle"]!!.jsonPrimitive.long, target)
-        afterOpen(target.name, obj["generation"]!!.jsonPrimitive.long)
+        afterOpen(target.name, obj["generation"]!!.jsonPrimitive.long, lookForCopy)
         showOpen(obj["name"]!!.jsonPrimitive.content, target, obj["read_only"]?.jsonPrimitive?.boolean == true)
         return UnlockResult.Opened
     }
 
-    private suspend fun afterOpen(name: String, generation: Long) {
+    private suspend fun afterOpen(name: String, generation: Long, lookForCopy: Boolean = true) {
         val seen = prefs.getLong("seen_$name", 0)
-        rollbackWarning.value = generation < seen
-        if (generation > seen) prefs.edit().putLong("seen_$name", generation).apply()
-        val swept = Engine.call("vault.sweep", handle).obj["delete_blobs"]?.jsonArray.orEmpty()
-        drop(swept.map { it.jsonPrimitive.content })
-        if (swept.isNotEmpty()) scheduleSave()
+        if (generation < seen) rollbackWarning.value = true
+        // An older one is noted too, so its owner hears of it once and not at every unlock.
+        if (generation != seen) prefs.edit().putLong("seen_$name", generation).apply()
+        val swept = Engine.call("vault.sweep", handle).obj
+        drop(swept["delete_blobs"]?.jsonArray.orEmpty().map { it.jsonPrimitive.content })
+        // An item with no files leaves none to delete, and still has to go from the file.
+        if ((swept["removed"]?.jsonPrimitive?.intOrNull ?: 0) > 0) scheduleSave()
         refresh()
+        mutableCopy.value = if (lookForCopy) findCopy(name, generation) else null
+    }
+
+    /**
+     * Another copy of the open vault, known by the key it opens with. Only a file brought here can
+     * be one. A different vault that happens to have the same password is never named: it may be a
+     * hidden one.
+     */
+    private suspend fun findCopy(open: String, generation: Long): VaultCopy? {
+        if (arrived().isEmpty()) return null
+        return keyForWrapping().consume { key ->
+            vaultFiles().filter { it.name != open }.firstNotNullOfOrNull { other ->
+                val found = try {
+                    Engine.call("vault.open_key", secret = key, blobs = listOf(other.readBytes())).obj
+                } catch (_: NativeFailure) {
+                    return@firstNotNullOfOrNull null
+                }
+                Engine.call("vault.lock", found["handle"]!!.jsonPrimitive.long)
+                VaultCopy(other.name, found["name"]!!.jsonPrimitive.content, found["generation"]!!.jsonPrimitive.long > generation)
+            }
+        }
+    }
+
+    /** Leaves both copies as they are, until the vault is next opened. */
+    fun keepBothCopies() {
+        mutableCopy.value = null
+    }
+
+    /**
+     * Merges [otherCopy] into the open vault, which leaves one file. A value that loses moves to
+     * history. The file that stays is the one fingerprint unlock is set up for, if either is.
+     */
+    suspend fun mergeCopies() = withContext(NonCancellable) {
+        val copy = mutableCopy.value ?: return@withContext
+        val open = file?.takeIf { carriesSettings } ?: return@withContext
+        val other = File(vaultDir, copy.file)
+        val stays = if (QuickUnlock.enrolledFile(context) == other.name) other else open
+        val goes = if (stays == open) other else open
+        Engine.call("vault.merge", handle, blobs = listOf(other.readBytes()))
+        // An older copy came with the name the vault had then.
+        if (copy.newer) Engine.call("vault.rename", handle, { put("name", copy.name) })
+        val name = if (copy.newer) copy.name else (mutableState.value as? LockState.Unlocked)?.name ?: copy.name
+        blobDir(goes.name).listFiles()?.filter { it.isFile && !it.name.startsWith(".") }?.forEach { sealed ->
+            File(blobDir(stays.name), sealed.name).let { if (!it.exists()) it.writeAtomically(sealed.readBytes()) }
+        }
+        file = stays
+        try {
+            flush()
+        } catch (failure: Throwable) {
+            // Both files are still there, and the open one goes on being the open one.
+            file = open
+            throw failure
+        }
+        goes.delete()
+        blobDir(goes.name).deleteRecursively()
+        prefs.edit().remove("seen_${goes.name}").apply()
+        noteArrived(arrived() - goes.name)
+        mutableCopy.value = null
+        refresh()
+        showOpen(name, stays, false)
+    }
+
+    /** Closes the open vault and opens [otherCopy], which from now on is the one its password opens. */
+    suspend fun openOtherCopy() = withContext(NonCancellable) {
+        val copy = mutableCopy.value ?: return@withContext
+        keyForWrapping().consume { key ->
+            lock()
+            noteArrived(setOf(copy.file))
+            openWithKey(key, copy.file, lookForCopy = false)
+        }
     }
 
     /** True when the file on disk is older than one this phone has already seen. */
     val rollbackWarning = MutableStateFlow(false)
+
+    /** True when a sync location handed back an older copy than it had before. */
+    val syncRollback = MutableStateFlow(false)
 
     /** Saves anything pending and forgets every key. */
     suspend fun lock() {
@@ -388,6 +484,8 @@ object Pass {
         mutableEntries.value = emptyList()
         mutableFolders.value = emptyList()
         mutableTagIcons.value = emptyMap()
+        mutableCopy.value = null
+        mutableSaveProblem.value = null
         mutableState.value = if (vaultFiles().isEmpty()) LockState.NoVault else LockState.Locked
         onLock.forEach { runCatching { it() } }
     }
@@ -427,16 +525,53 @@ object Pass {
         mutableAccount.value = null
         mutableEntries.value = emptyList()
         mutableTagIcons.value = emptyMap()
+        mutableCopy.value = null
+        mutableSaveProblem.value = null
         mutableState.value = LockState.NoVault
     }
 
     // ---- saving ----
 
-    private fun scheduleSave() {
+    private val mutableSaveProblem = MutableStateFlow<Exception?>(null)
+
+    /** Why the open vault's last save failed, or null once one has worked. Saving goes on being tried. */
+    val saveProblem: StateFlow<Exception?> = mutableSaveProblem.asStateFlow()
+
+    /** How long after a save that failed the next one is tried. */
+    internal var retrySaveMs = 30_000L
+
+    private fun scheduleSave(after: Long = 350) {
         saveJob?.cancel()
         saveJob = scope.launch {
-            delay(350)
-            writing.withLock { saveNow() }
+            var wait = after
+            while (true) {
+                delay(wait)
+                try {
+                    save()
+                    return@launch
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    // The place of a shared vault may be out of reach for now, or the disk full.
+                    if (!savable) return@launch
+                    wait = retrySaveMs
+                }
+            }
+        }
+    }
+
+    /** Whether another try at saving could work: a vault from a newer version is only for reading. */
+    private val savable: Boolean get() = (mutableState.value as? LockState.Unlocked)?.readOnly != true
+
+    private suspend fun save() = writing.withLock {
+        try {
+            saveNow()
+            mutableSaveProblem.value = null
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            if (savable) mutableSaveProblem.value = failure
+            throw failure
         }
     }
 
@@ -467,11 +602,16 @@ object Pass {
         afterSave?.invoke()
     }
 
-    /** Writes pending changes now, before the process may go away. */
+    /** Writes pending changes now, before the process may go away. If it fails they are tried again. */
     suspend fun flush() {
         saveJob?.cancel()
         saveJob = null
-        writing.withLock { saveNow() }
+        try {
+            save()
+        } catch (failure: Throwable) {
+            if (savable) scheduleSave(retrySaveMs)
+            throw failure
+        }
     }
 
     private suspend fun refresh() {
@@ -560,12 +700,17 @@ object Pass {
     /**
      * The code to hand out when a person asks for one. A counter-based code is used up by this, so
      * the counter is on disk before the code leaves: otherwise the same one could come out again.
-     * A read-only vault refuses.
+     * A save that fails does not keep the code back, as it is used up either way and asking again
+     * would use up another; [saveProblem] says so, and the save is tried again. A read-only vault
+     * refuses.
      */
     suspend fun takeCode(id: String): SecretBytes {
         if (!detail(id).hotp) return code(id)
         val code = change("otp.hotp_next") { put("id", id) }.secret!!
-        flush()
+        // A shared vault's place can take long to answer, or not answer at all, so its save goes
+        // on behind the code.
+        if (childBefore != null) return code
+        withContext(NonCancellable) { runCatching { flush() } }
         return code
     }
 
@@ -706,8 +851,18 @@ object Pass {
         return file!!.readBytes()
     }
 
-    suspend fun verify(password: ByteArray): Boolean =
-        Engine.call("vault.verify", handle, secret = password).obj["ok"]?.jsonPrimitive?.boolean == true
+    suspend fun verify(password: ByteArray): Boolean = slotOf(password) != null
+
+    /** Which way in a password is, or null for a wrong one. */
+    private suspend fun slotOf(password: ByteArray): Int? =
+        Engine.call("vault.verify", handle, secret = password).obj["index"]?.jsonPrimitive?.intOrNull
+
+    /** Puts a new password in the place of the one typed, and of no other. False when that one is wrong. */
+    suspend fun changePassword(current: ByteArray, next: ByteArray): Boolean {
+        val slot = slotOf(current) ?: return false
+        change("vault.change_password", secret = next) { put("index", slot) }
+        return true
+    }
 
     /** The key, right after an unlock, for wrapping in the phone's secure hardware. */
     suspend fun keyForWrapping(): SecretBytes = Engine.call("vault.key_for_wrapping", handle).secret!!
@@ -954,11 +1109,17 @@ object Pass {
         return merged
     }
 
-    /** Merges one saved copy of the open vault, as a sync brings it in. */
-    suspend fun mergeCopy(bytes: ByteArray): Boolean {
-        val seen = currentFileName?.let { prefs.getLong("seen_$it", 0) } ?: 0
-        val reply = Engine.call("vault.merge", handle, { put("seen_generation", seen) }, blobs = listOf(bytes))
-        if (reply.obj["rollback"]?.jsonPrimitive?.boolean == true) rollbackWarning.value = true
+    /**
+     * Merges one saved copy of the open vault, as a sync brings it in. [from] names that copy. Each
+     * device counts its own saves, so a copy can be called older only next to what it was before,
+     * never next to this phone's file.
+     */
+    suspend fun mergeCopy(bytes: ByteArray, from: String): Boolean {
+        val key = "seen_sync_$from"
+        val seen = prefs.getLong(key, 0)
+        val reply = Engine.call("vault.merge", handle, { put("seen_generation", seen) }, blobs = listOf(bytes)).obj
+        if (reply["rollback"]?.jsonPrimitive?.boolean == true) syncRollback.value = true
+        reply["generation"]?.jsonPrimitive?.longOrNull?.let { if (it != seen) prefs.edit().putLong(key, it).apply() }
         refresh()
         return true
     }
@@ -989,11 +1150,12 @@ object Pass {
         val obj = reply.obj
         val target = File(vaultDir, randomHex(16))
         adopt(obj["handle"]!!.jsonPrimitive.long, target)
-        Engine.call("vault.change_password", handle, { put("index", 0) }, secret = password)
+        Engine.call("emergency.set_password", handle, secret = password)
         saveNow()
         writeChaff(File(vaultDir, randomHex(16)), target.length())
         noteArrived(setOf(target.name))
         refresh()
+        mutableCopy.value = findCopy(target.name, obj["generation"]!!.jsonPrimitive.long)
         showOpen(obj["name"]!!.jsonPrimitive.content, target, false)
     }
 

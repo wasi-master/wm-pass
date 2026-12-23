@@ -452,6 +452,25 @@ private fun ReceiveIncoming() {
     }
 }
 
+/** Says once that changes are waiting to be saved, and why. Saving goes on being tried. */
+@Composable
+private fun SayUnsaved() {
+    val shell = LocalShell.current
+    val problem by Pass.saveProblem.collectAsStateWithLifecycle()
+    var said by remember { mutableStateOf<UndoOffer?>(null) }
+    LaunchedEffect(problem != null) {
+        val why = problem
+        if (why != null) {
+            shell.notice("Not saved yet. ${com.wasimaster.wmpass.system.sinkProblem(why)}")
+            said = shell.undo
+        } else {
+            // Saved before anyone saw it, as on a settings page: no longer true, so not said later.
+            if (said != null && shell.undo === said) shell.undo = null
+            said = null
+        }
+    }
+}
+
 val LocalShell = compositionLocalOf<Shell> { error("no shell") }
 
 /** The pages whose rows open items, and so get the item beside them on a wide window. */
@@ -558,10 +577,13 @@ fun VaultShell(prefs: Prefs) {
                     if (event.type != KeyEventType.KeyDown) return@onKeyEvent false
                     val chord = com.wasimaster.wmpass.ui.settings.chordOf(event) ?: return@onKeyEvent false
                     val action = prefs.shortcuts.entries.firstOrNull { it.value == chord }?.key
-                    action in com.wasimaster.wmpass.ui.settings.ItemShortcuts && shell.itemShortcut(action.orEmpty())
+                    if (action !in com.wasimaster.wmpass.ui.settings.ItemShortcuts) return@onKeyEvent false
+                    // Keys held down come again and again, and each copy of a counter-based code uses one up.
+                    event.nativeKeyEvent.repeatCount > 0 || shell.itemShortcut(action.orEmpty())
                 },
         ) {
             ReceiveIncoming()
+            SayUnsaved()
             KeepItemAcrossShapes(shell, LocalWindowShape.current.panes)
             BackdropSource(backdrop, Modifier.fillMaxSize()) {
             SharedTransitionLayout(Modifier.fillMaxSize()) {
@@ -646,6 +668,8 @@ fun VaultShell(prefs: Prefs) {
             ChildPill(Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 96.dp))
             // A paired device asking to merge while this phone waited for it in the background.
             com.wasimaster.wmpass.ui.settings.LanMergeAsk()
+            TwoCopies()
+            OlderCopy()
             shell.scanTarget?.let { target ->
                 ScanDialog(
                     onCode = { text ->

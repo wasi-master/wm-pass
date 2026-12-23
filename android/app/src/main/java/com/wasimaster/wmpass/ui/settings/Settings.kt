@@ -537,7 +537,7 @@ private fun SecurityScreen() {
             }
             SettingsGroup("Duress", modifier = Modifier.helpAnchor("group:security.duress")) {
                 item {
-                    NavRow("Wipe password", "Erases the vault on this device. Looks like a wrong password.", icon = PassIcons.Dangerous, info = Help.info("action.wipe_password")) { sheet = "duress:wipe" }
+                    NavRow("Wipe password", "Erases the vault on this device.", icon = PassIcons.Dangerous, info = Help.info("action.wipe_password")) { sheet = "duress:wipe" }
                 }
                 item {
                     NavRow("Lockout password", "Refuses every attempt for an hour.", icon = PassIcons.Lock, info = Help.info("action.lockout_password")) { sheet = "duress:lock" }
@@ -765,16 +765,12 @@ private fun ChangePasswordSheet(rekey: Boolean, onDismiss: () -> Unit) {
                 val current = old.text.toString().toByteArray()
                 val next = new.text.toString().toByteArray()
                 try {
-                    if (!Pass.verify(current)) {
+                    val right = if (rekey) Pass.verify(current) else Pass.changePassword(current, next)
+                    if (!right) {
                         wrongCurrent = true
                         shell.haptics.reject()
-                    } else if (rekey) {
-                        Pass.rekey(next)
-                        shell.haptics.confirm()
-                        onDismiss()
                     } else {
-                        val slot = Pass.slots().firstOrNull()?.index ?: 0
-                        Pass.change("vault.change_password", secret = next) { put("index", slot) }
+                        if (rekey) Pass.rekey(next)
                         shell.haptics.confirm()
                         onDismiss()
                     }

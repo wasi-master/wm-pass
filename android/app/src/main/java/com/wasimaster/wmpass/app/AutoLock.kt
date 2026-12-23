@@ -77,7 +77,8 @@ object AutoLock {
                 }
 
                 override fun onStop(owner: LifecycleOwner) {
-                    scope.launch { Pass.flush() }
+                    // A save that fails is tried again by itself, and must not take this timer with it.
+                    scope.launch { runCatching { Pass.flush() } }
                     val after = keyboardGrace(prefs.lockAfter)
                     if (after < 0) return
                     pending = scope.launch {

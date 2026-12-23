@@ -4,6 +4,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.add
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
@@ -97,6 +98,45 @@ class PassTest {
         aBackupAsksBeforeTakingTheVaultsPlace()
         mergedItemsKeepTheirAttachments()
         aRemovedNestedVaultLeavesNothing()
+        aFailedSaveLosesNoCode()
+        twoCopiesOfTheVaultBecomeOne(context)
+        aPlaceThatWentBackIsToldOf()
+        aNewPasswordTakesThePlaceOfTheOneTyped()
+    }
+
+    private suspend fun aPlaceThatWentBackIsToldOf() {
+        assertEquals(UnlockResult.Opened, Pass.unlock(password))
+        val older = Pass.sealedFile()
+        login("Made later")
+        val newer = Pass.sealedFile()
+        Pass.mergeCopy(newer, "cloud/phone")
+        Pass.mergeCopy(older, "cloud/laptop")
+        assertFalse("another device that saves less often is no warning", Pass.syncRollback.value)
+        Pass.mergeCopy(older, "cloud/phone")
+        assertTrue("the same file, from before", Pass.syncRollback.value)
+        Pass.syncRollback.value = false
+        Pass.mergeCopy(older, "cloud/phone")
+        assertFalse("told once", Pass.syncRollback.value)
+        Pass.lock()
+    }
+
+    private suspend fun aNewPasswordTakesThePlaceOfTheOneTyped() {
+        assertEquals(UnlockResult.Opened, Pass.unlock(password))
+        val second = "a second way in".toByteArray()
+        Pass.change("slot.add", secret = second) {
+            put("label", "Second")
+            put("action", "open")
+        }
+        val next = "its new password".toByteArray()
+        assertFalse(Pass.changePassword("not one of them".toByteArray(), next))
+        assertFalse("one in use already is refused", runCatching { Pass.changePassword(second, password) }.isSuccess)
+        assertTrue(Pass.changePassword(second, next))
+        Pass.lock()
+        assertEquals("the first is as it was", UnlockResult.Opened, Pass.unlock(password))
+        assertFalse(Pass.verify(second))
+        Pass.lock()
+        assertEquals(UnlockResult.Opened, Pass.unlock(next))
+        Pass.lock()
     }
 
     private suspend fun aWaitHoldsBackEveryWayIn(context: android.content.Context) {
@@ -190,6 +230,110 @@ class PassTest {
         assertEquals(UnlockResult.Opened, Pass.unlock(password))
         assertEquals("[]", Pass.plainCall("linked.list").json.toString())
         Pass.lock()
+    }
+
+    /** A vault whose place cannot be reached still gives each code once, and is saved when it can be. */
+    private suspend fun aFailedSaveLosesNoCode() {
+        assertEquals(UnlockResult.Opened, Pass.unlock(password))
+        val made = Pass.change("linked.create", secret = password) {
+            put("name", "Work")
+            putJsonObject("kdf") { put("m_kib", 64 * 1024) }
+        }
+        val file = made.obj["file"]!!.jsonPrimitive.content
+        var kept = made.blobs[0]
+        var reachable = true
+        suspend fun enter(elsewhere: Boolean) = Pass.enterChild(
+            file,
+            Pass.plainCall("linked.open", blobs = listOf(kept)) { put("file", file) },
+            before = if (elsewhere) ({ }) else null,
+        ) { bytes -> if (reachable) kept = bytes else throw java.io.IOException("no connection") }
+
+        Pass.retrySaveMs = 50
+        enter(elsewhere = false)
+        val counted = codeItem("otpauth://hotp/Bank?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&counter=0")
+        Pass.flush()
+        assertEquals(null, Pass.saveProblem.value)
+        reachable = false
+        assertEquals("755224", Pass.takeCode(counted).consumeText())
+        assertEquals("no connection", Pass.saveProblem.value?.message)
+        assertEquals("the next one, with none skipped", "287082", Pass.takeCode(counted).consumeText())
+        reachable = true
+        // Tried again without being asked.
+        withTimeout(10_000) { Pass.saveProblem.first { it == null } }
+        Pass.leaveChild()
+        enter(elsewhere = true)
+        reachable = false
+        assertEquals("359152", Pass.takeCode(counted).consumeText())
+        withTimeout(10_000) { Pass.saveProblem.first { it != null } }
+        reachable = true
+        withTimeout(10_000) { Pass.saveProblem.first { it == null } }
+        Pass.leaveChild()
+        enter(elsewhere = true)
+        assertEquals("969429", Pass.takeCode(counted).consumeText())
+        Pass.leaveChild()
+        Pass.forgetLinked(file)
+        Pass.lock()
+    }
+
+    /** An older file of the same vault opens first. The newer one can still be reached, and merged. */
+    private suspend fun twoCopiesOfTheVaultBecomeOne(context: android.content.Context) {
+        // One vault to start from: what the steps before this left beside it is merged as well.
+        assertEquals(UnlockResult.Opened, Pass.unlock(password))
+        while (Pass.otherCopy.value != null) {
+            Pass.mergeCopies()
+            Pass.lock()
+            assertEquals(UnlockResult.Opened, Pass.unlock(password))
+        }
+        val current = Pass.currentFileName!!
+        val older = Pass.sealedFile()
+        val since = login("Made since")
+        Pass.addAttachment(since, "card.txt", "text/plain", "the scan".toByteArray())
+        Pass.rename("Renamed since")
+        val blob = Pass.detail(since).attachmentList.single().blob
+        val items = Pass.entries.value.size
+        Pass.lock()
+
+        Pass.restore(older)
+        assertEquals(UnlockResult.Opened, Pass.unlock(password))
+        val brought = Pass.currentFileName!!
+        assertFalse(current == brought)
+        assertEquals(items - 1, Pass.entries.value.size)
+        assertEquals(VaultCopy(current, "Renamed since", newer = true), Pass.otherCopy.value)
+
+        // The other one is a choice away, and stays the one the password opens.
+        Pass.openOtherCopy()
+        assertEquals(current, Pass.currentFileName)
+        assertEquals(items, Pass.entries.value.size)
+        assertEquals("not asked twice in a row", null, Pass.otherCopy.value)
+        Pass.lock()
+        assertEquals(UnlockResult.Opened, Pass.unlock(password))
+        assertEquals(current, Pass.currentFileName)
+        assertEquals(VaultCopy(brought, "Family", newer = false), Pass.otherCopy.value)
+
+        // Merged from the older one, with fingerprint unlock set up for the newer.
+        Pass.openOtherCopy()
+        assertEquals(brought, Pass.currentFileName)
+        login("Made in the older one")
+        Pass.lock()
+        assertEquals(UnlockResult.Opened, Pass.unlock(password))
+        val enrolled = java.io.File(context.filesDir, "quick/$current")
+        enrolled.parentFile!!.mkdirs()
+        enrolled.writeText("sealed")
+        Pass.mergeCopies()
+        assertEquals("fingerprint unlock still has its file", current, Pass.currentFileName)
+        assertEquals(current, (Pass.state.value as LockState.Unlocked).file)
+        assertEquals("Renamed since", (Pass.state.value as LockState.Unlocked).name)
+        assertEquals(null, Pass.otherCopy.value)
+        assertFalse(java.io.File(context.filesDir, "vaults/$brought").exists())
+        Pass.lock()
+        assertEquals(UnlockResult.Opened, Pass.unlock(password))
+        assertEquals(current, Pass.currentFileName)
+        assertEquals("Renamed since", (Pass.state.value as LockState.Unlocked).name)
+        assertEquals(null, Pass.otherCopy.value)
+        assertEquals(items + 1, Pass.entries.value.size)
+        assertEquals("the scan", Pass.openAttachment(since, blob).consumeText())
+        Pass.lock()
+        enrolled.delete()
     }
 
     private suspend fun login(title: String): String = Pass.change("entry.create") {

@@ -345,12 +345,8 @@ private fun Unlock(hasLocal: Boolean, accounts: List<AccountRef>, prefs: Prefs, 
     val retryAt by Pass.waitUntil.collectAsStateWithLifecycle()
     var remaining by remember { mutableStateOf((retryAt - System.currentTimeMillis()).coerceAtLeast(0)) }
     var needed by remember { mutableStateOf<List<NeededFactor>?>(null) }
-    // An account just added comes chosen, with its password asked for straight away. Otherwise the
-    // door starts on what was opened last.
-    var source by remember {
-        fun account(id: String?) = accounts.firstOrNull { it.id == id }
-        mutableStateOf(account(Accounts.takeSignInNext()) ?: account(Accounts.lastOpened(context)) ?: if (hasLocal) null else accounts.firstOrNull())
-    }
+    // An account just added comes chosen, with its password asked for straight away.
+    var source by remember { mutableStateOf(Accounts.startsOn(accounts, Accounts.takeSignInNext(), hasLocal, Accounts.lastOpened(context))) }
     var editingAccount by remember { mutableStateOf<AccountRef?>(null) }
     editingAccount?.let { ref -> com.wasimaster.wmpass.ui.settings.AddAccountSheet(existing = ref) { editingAccount = null } }
 
@@ -1159,7 +1155,7 @@ private fun ComingBack(besideVault: Boolean = false, onVault: () -> Unit = {}, o
         "menu" -> PassSheet(onDismiss, "Existing vault") {
             if (besideVault) {
                 Text(
-                    "The vault already on this phone stays. The password you type decides which one opens. If both have the same one, the vault you bring in now opens.",
+                    "The vault already on this phone stays. The password you type decides which one opens. If both have the same one, the vault you bring in now opens. When it turns out to be a copy of the vault here, WM Pass offers to merge the two.",
                     color = palette.textMid,
                     style = MaterialTheme.typography.bodyMedium,
                     modifier = Modifier.padding(start = 4.dp, end = 4.dp, bottom = 6.dp),

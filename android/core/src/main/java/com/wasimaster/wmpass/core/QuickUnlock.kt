@@ -23,10 +23,10 @@ import javax.crypto.spec.GCMParameterSpec
  */
 class QuickUnlock(private val context: Context) {
     private val keyStore: KeyStore = KeyStore.getInstance(STORE).apply { load(null) }
-    private val folder get() = File(context.filesDir, "quick")
+    private val folder get() = folder(context)
 
     /** The vault file quick unlock is set up for, or null. */
-    fun enrolledFile(): String? = folder.listFiles()?.firstOrNull()?.name
+    fun enrolledFile(): String? = enrolledFile(context)
 
     private fun alias(file: String) = "wmpass.quick.$file"
 
@@ -104,9 +104,14 @@ class QuickUnlock(private val context: Context) {
         }
     }
 
-    private companion object {
-        const val STORE = "AndroidKeyStore"
-        const val TRANSFORM = "AES/GCM/NoPadding"
-        const val IV = 12
+    companion object {
+        private const val STORE = "AndroidKeyStore"
+        private const val TRANSFORM = "AES/GCM/NoPadding"
+        private const val IV = 12
+
+        private fun folder(context: Context) = File(context.filesDir, "quick")
+
+        /** As the other, without asking for the phone's key store. */
+        fun enrolledFile(context: Context): String? = folder(context).listFiles()?.firstOrNull()?.name
     }
 }

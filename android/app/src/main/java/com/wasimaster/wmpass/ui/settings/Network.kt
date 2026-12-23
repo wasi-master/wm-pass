@@ -350,6 +350,8 @@ fun AliasScreen() {
     var aliases by remember { mutableStateOf<List<JsonObject>>(emptyList()) }
     var problem by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
+    // The alias the service last refused to change, by id, and why. It shows under that alias's row.
+    var refused by remember(service) { mutableStateOf<Pair<String, String>?>(null) }
     val entries by Pass.entries.collectAsStateWithLifecycle()
     suspend fun refresh() {
         problem = null
@@ -411,7 +413,11 @@ fun AliasScreen() {
                         GroupCard {
                             aliases.forEachIndexed { index, alias ->
                                 if (index > 0) Hairline()
-                                AliasRow(alias, service.id) { scope.launch { refresh() } }
+                                val id = alias["id"]!!.jsonPrimitive.content
+                                AliasRow(alias, service.id, refused?.takeIf { it.first == id }?.second) { why ->
+                                    refused = why?.let { id to it }
+                                    scope.launch { refresh() }
+                                }
                             }
                         }
                     }
@@ -423,7 +429,7 @@ fun AliasScreen() {
 }
 
 @Composable
-private fun AliasRow(alias: JsonObject, provider: String, onChange: () -> Unit) {
+private fun AliasRow(alias: JsonObject, provider: String, refused: String?, onChange: (refused: String?) -> Unit) {
     val colors = palette
     val shell = LocalShell.current
     val context = LocalContext.current
@@ -433,17 +439,21 @@ private fun AliasRow(alias: JsonObject, provider: String, onChange: () -> Unit) 
     val id = alias["id"]!!.jsonPrimitive.content
     val enabled = alias["enabled"]!!.jsonPrimitive.content == "true"
     var asking by remember(id) { mutableStateOf(false) }
-    /** Asks the service, says why if it refused, and lists the aliases again either way. */
+    /** Asks the service, and passes on why if it refused, for the aliases to be listed again either way. */
     fun ask(method: String, args: JsonObjectBuilder.() -> Unit = {}) {
         scope.launch {
-            shell.orSay {
+            val why = try {
                 Engine.net(method, online = NetAccess.allowed(context), secret = serviceKey(title).orEmpty().toByteArray()) {
                     put("provider", provider)
                     put("id", id)
                     args()
                 }
+                null
+            } catch (failure: NativeFailure) {
+                shell.haptics.reject()
+                failure.message?.replaceFirstChar { it.uppercase() } ?: "The service did not do that."
             }
-            onChange()
+            onChange(why)
         }
     }
     Row(Modifier.fillMaxWidth().padding(start = 18.dp, end = 10.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -456,6 +466,9 @@ private fun AliasRow(alias: JsonObject, provider: String, onChange: () -> Unit) 
         RowIconButton(PassIcons.Delete, "Delete $address") { asking = true }
         Spacer(Modifier.width(6.dp))
         com.wasimaster.wmpass.ui.vault.PassSwitch(enabled) { on -> ask("alias.set_enabled") { put("enabled", on) } }
+    }
+    if (refused != null) {
+        Text(refused, color = colors.danger, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(start = 18.dp, end = 18.dp, bottom = 10.dp))
     }
     if (asking) {
         com.wasimaster.wmpass.ui.vault.ConfirmSheet(

@@ -551,7 +551,7 @@ object FileSync {
             val stamp = "${other.sizeBytes}:${other.modifiedAtMs}"
             if (other.modifiedAtMs != 0L && seen[other.name] == stamp) return@forEach
             val bytes = sink.read(other).getOrThrow().use { it.readBytes() }
-            runCatching { Pass.mergeCopy(bytes) }
+            runCatching { Pass.mergeCopy(bytes, "${place.id}/${other.name}") }
             seen[other.name] = stamp
         }
         ownSave = true
@@ -679,7 +679,7 @@ object SharedVaults {
 
     /** Takes in what others have written since, then leaves the merged copy there. */
     suspend fun refresh(context: Context, place: Destination, file: String) = withContext(Dispatchers.IO) {
-        Pass.mergeCopy(read(context, place, vaultName(file)))
+        Pass.mergeCopy(read(context, place, vaultName(file)), "${place.id}/${vaultName(file)}")
         Pass.flush()
     }
 }

@@ -70,8 +70,19 @@ object Accounts {
 
     fun takeSignInNext(): String? = signInNext.also { signInNext = null }
 
-    /** The account opened last, or null when that was this phone's own vault. The door starts on it. */
+    /** The account opened last, or null when that was this phone's own vault. */
     fun lastOpened(context: Context): String? = store(context).getString("last", null)
+
+    /**
+     * What the door starts on, or null for this phone's own vault. An account comes first only when
+     * it was [justAdded], or when there is no vault here, and then it is the one opened [last]. With
+     * a vault here, whatever is typed without looking has to reach it: a password that wipes or
+     * locks would do nothing at an account, and would go to its server.
+     */
+    fun startsOn(accounts: List<AccountRef>, justAdded: String?, hasLocal: Boolean, last: String?): AccountRef? {
+        fun account(id: String?) = accounts.firstOrNull { it.id == id }
+        return account(justAdded) ?: if (hasLocal) null else account(last) ?: accounts.firstOrNull()
+    }
 
     /** Notes which vault or account opens, whichever way it does. */
     fun follow(context: Context) {

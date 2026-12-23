@@ -860,3 +860,80 @@ fun BulkActions() {
         }
     }
 }
+
+/**
+ * Another copy of the open vault turned up beside it, as after an older file was restored next to
+ * it. The password both have opens only one, so this is where the other can be reached.
+ */
+@Composable
+internal fun TwoCopies() {
+    val copy by Pass.otherCopy.collectAsStateWithLifecycle()
+    if (copy == null) return
+    val colors = palette
+    val shell = LocalShell.current
+    var busy by remember { mutableStateOf(false) }
+    var problem by remember { mutableStateOf<String?>(null) }
+    fun run(what: suspend () -> Unit) {
+        busy = true
+        problem = null
+        shell.launch {
+            try {
+                what()
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                shell.haptics.reject()
+                problem = failure.message?.replaceFirstChar { it.uppercase() } ?: "That did not work."
+            }
+            busy = false
+        }
+    }
+    PassSheet({ Pass.keepBothCopies() }, "Two copies of this vault") {
+        Text(
+            "This phone also holds another copy of this vault, brought in from a file, a backup or another device. What changes in one is not in the other, and a password they share opens only one of them.",
+            color = colors.textMid,
+            style = MaterialTheme.typography.bodyLarge,
+        )
+        Spacer(Modifier.height(10.dp))
+        Text(
+            "Merging keeps what is in both and leaves one copy. Where they differ, the newer value stays and the older one moves to the item's history.",
+            color = colors.textMid,
+            style = MaterialTheme.typography.bodyLarge,
+        )
+        problem?.let {
+            Spacer(Modifier.height(10.dp))
+            Text(it, color = colors.danger, style = MaterialTheme.typography.bodyMedium)
+        }
+        Spacer(Modifier.height(20.dp))
+        PrimaryButton("Merge them", Modifier.fillMaxWidth(), enabled = !busy) { run { Pass.mergeCopies() } }
+        Spacer(Modifier.height(10.dp))
+        QuietButton("Open the other copy", Modifier.fillMaxWidth(), enabled = !busy) { run { Pass.openOtherCopy() } }
+        Spacer(Modifier.height(10.dp))
+        QuietButton("Not now", Modifier.fillMaxWidth(), enabled = !busy) { Pass.keepBothCopies() }
+    }
+}
+
+/** An older copy came back, as a place replaying what it once held would hand over. */
+@Composable
+internal fun OlderCopy() {
+    val file by Pass.rollbackWarning.collectAsStateWithLifecycle()
+    val sync by Pass.syncRollback.collectAsStateWithLifecycle()
+    if (!file && !sync) return
+    fun done() {
+        Pass.rollbackWarning.value = false
+        Pass.syncRollback.value = false
+    }
+    PassSheet({ done() }, if (file) "This vault is an older copy" else "A sync location sent an older copy") {
+        Text(
+            if (file) {
+                "The vault file on this phone is older than one WM Pass has opened here. If you did not put an older copy back yourself, something else did, and recent changes may be missing. Check your latest items."
+            } else {
+                "One of your sync locations handed back an older copy than it had before. Nothing was lost here, since newer values stay. If you did not put it there, check who else can change the files in that place."
+            },
+            color = palette.textMid,
+            style = MaterialTheme.typography.bodyLarge,
+        )
+        Spacer(Modifier.height(20.dp))
+        PrimaryButton("OK", Modifier.fillMaxWidth()) { done() }
+    }
+}
