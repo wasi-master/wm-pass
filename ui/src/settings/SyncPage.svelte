@@ -146,12 +146,9 @@
   <Row title="Nested and shared vaults" sub="Separate spaces, and vaults you share with family" icon="family_restroom" chevron onclick={() => ui.go('settings/vaults')} />
 </Group>
 
-{#if host().lan}
-  <!-- The browser's engine has none of the calls between two devices, this one included. -->
-  <Group title="Hand over one item">
-    <Row title="Receive an item" sub="Show a code to the other device" icon="qr_code_scanner" chevron onclick={() => ui.go('settings/receive')} />
-  </Group>
-{/if}
+<Group title="Hand over one item">
+  <Row title="Receive an item" sub="Show a code to the other device" icon="qr_code_scanner" chevron onclick={() => ui.go('settings/receive')} />
+</Group>
 
 {#if addingAccount}<AddAccount onclose={() => (addingAccount = false)} />{/if}
 {#if editing}<AddAccount existing={editing} onclose={() => (editing = null)} />{/if}

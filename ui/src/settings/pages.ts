@@ -46,7 +46,7 @@ export const PAGES: PageInfo[] = [
   { id: 'backup', title: 'Backups', group: 'Backup and sync', icon: 'backup', inApp: 'Back it up there.' },
   { id: 'sync', title: 'Sync and accounts', group: 'Backup and sync', icon: 'sync' },
   { id: 'vaults', title: 'Nested and shared vaults', group: 'Backup and sync', icon: 'family_restroom', parent: 'sync', inApp: 'Open and manage the vaults inside it there.' },
-  { id: 'receive', title: 'Receive an item', group: 'Backup and sync', icon: 'qr_code_scanner', parent: 'sync', desktop: true },
+  { id: 'receive', title: 'Receive an item', group: 'Backup and sync', icon: 'qr_code_scanner', parent: 'sync', inApp: 'Receive it there.' },
   { id: 'tools', title: 'Tools', group: 'Tools and customizing', icon: 'widgets', hub: true, sub: 'Email aliases, a throwaway inbox, names and comparing' },
   { id: 'aliases', title: 'Email aliases', group: 'Tools and customizing', icon: 'alternate_email', parent: 'tools', section: 'Addresses and names', sub: 'SimpleLogin, addy.io, Firefox Relay, DuckDuckGo' },
   { id: 'inbox', title: 'Disposable inbox', group: 'Tools and customizing', icon: 'inbox', parent: 'tools', section: 'Addresses and names', sub: 'A throwaway address for one sign-up', needsNetwork: true },

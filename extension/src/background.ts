@@ -552,9 +552,12 @@ async function fromPage(message: any) {
     }
     case 'link.vault.call':
       return linkVaultCall(message.frame);
-    case 'link.lock':
-      if (linkReady()) await ask({ method: 'lock' });
-      return {};
+    case 'link.panic': {
+      if (!(await ask({ method: 'panic' })).error) return true;
+      // An app from before this knew only how to lock.
+      await ask({ method: 'lock' });
+      return false;
+    }
     case 'link.fill.settings':
       return chrome.storage.local.get(['offerSave', 'passkeys']);
     case 'confirm.get': {

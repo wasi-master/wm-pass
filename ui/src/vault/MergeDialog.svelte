@@ -7,6 +7,7 @@
   import Switch from '../parts/Switch.svelte';
   import { overlays } from '../parts/floating.svelte';
   import { pass } from '../engine/pass.svelte';
+  import { prefs } from '../engine/prefs.svelte';
   import { whenText } from '../engine/text';
   import type { MergePlan, MergeQuestion } from '../engine/types';
   import { ui } from './ui.svelte';
@@ -34,6 +35,15 @@
         keep ??= [...found.items].sort((a, b) => b.changed_ms - a.changed_ms)[0]?.id ?? null;
       })
       .catch((failure) => (problem = failure.message));
+  });
+
+  // As on an item's page: after a while, all of it goes back.
+  $effect(() => {
+    if (Object.keys(revealed).length === 0) return;
+    const seconds = prefs.v.reveal_seconds;
+    if (seconds <= 0) return;
+    const timer = setTimeout(() => (revealed = {}), seconds * 1000);
+    return () => clearTimeout(timer);
   });
 
   const names = $derived(Object.fromEntries((plan?.items ?? []).map((i) => [i.id, i.title || 'Untitled'])));

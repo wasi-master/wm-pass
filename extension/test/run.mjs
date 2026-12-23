@@ -149,6 +149,16 @@ check('a network call runs from the extension', Array.isArray(mail) && mail[0]?.
 const offline = await call(vault, 'inbox.list', { id: inbox.id }, '', false);
 check('with network features off it reaches nothing', offline?.error?.code === 'network', JSON.stringify(offline).slice(0, 160));
 await call(vault, 'inbox.close', { id: inbox.id });
+
+// Handing one item over, to itself: the codes are made and opened in the background, offline.
+const offer = await call(vault, 'share.offer', {});
+const sealed = await call(vault, 'share.seal', { id: made.id, text: offer.text });
+const arrived = await call(vault, 'share.open', { token: offer.token, text: sealed.text });
+const copy = arrived.id ? await call(vault, 'entry.get', { id: arrived.id }) : {};
+check('an item is handed over by two codes', offer.text?.startsWith('wmpass-offer:1:') && sealed.text?.startsWith('wmpass-share:1:') && arrived.id !== made.id && copy.title === 'Fixture', JSON.stringify([offer.error, sealed.error, arrived.error]));
+const reopened = await call(vault, 'share.open', { token: offer.token, text: sealed.text });
+check('and a code opens only once', !!reopened.error, JSON.stringify(reopened).slice(0, 160));
+if (arrived.id) await call(vault, 'entry.purge', { id: arrived.id });
 if (shots) await vault.screenshot({ path: join(shots, 'vault.png') });
 
 async function menuClick(page, field = '#user', wait = 600) {
@@ -397,7 +407,14 @@ await vault.evaluate(() => chrome.runtime.sendMessage({ type: 'closed' }));
 await vault.waitForSelector('input[type=password]', { timeout: 5000 });
 await vault.getByRole('button', { name: 'Unlock with a passkey' }).click();
 check('a passkey opens the vault', await vault.waitForFunction(() => !document.querySelector('.door-card'), null, { timeout: 15_000 }).then(() => true, () => false));
+// A popup left open must not keep what it found once the vault locks somewhere else.
+const openPopup = await context.newPage();
+await openPopup.goto(`chrome-extension://${id}/popup.html`);
+await openPopup.locator('input').first().fill('fixture');
+await openPopup.locator('.row.chosen', { hasText: 'Fixture' }).waitFor({ timeout: 5000 });
 await vault.evaluate(() => chrome.runtime.sendMessage({ type: 'closed' }));
+check('a popup goes back to the door when the vault locks', await openPopup.locator('input[type=password]').waitFor({ timeout: 5000 }).then(() => true, () => false) && (await openPopup.getByText('Fixture').count()) === 0);
+await openPopup.close();
 await vault.waitForSelector('input[type=password]', { timeout: 5000 });
 await vault.locator('input[type=password]').first().fill(keyPassword);
 await vault.keyboard.press('Enter');

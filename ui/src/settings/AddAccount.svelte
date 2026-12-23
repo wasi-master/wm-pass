@@ -7,7 +7,7 @@
   import { host } from '../engine/host';
   import { pass } from '../engine/pass.svelte';
   import { prefs } from '../engine/prefs.svelte';
-  import { accountHost, accounts, sameAccount, type AccountRef } from './accounts.svelte';
+  import { accountHost, accounts, sameAccount, serverAddress, type AccountRef } from './accounts.svelte';
 
   // Adding an account stores only where it is. Signing in happens at the door, since an account
   // opens in place of the vault: added from Settings, it offers to lock this vault and go there.
@@ -36,6 +36,11 @@
   let problem = $state<string | null>(null);
   let chosenName = $state('');
   let chosenBytes = $state<Uint8Array | null>(null);
+  // Closed while a server is being asked: whatever it answers, nothing is kept.
+  let closed = false;
+  $effect(() => () => {
+    closed = true;
+  });
 
   const servers: [Kind, string][] = [['bitwarden', 'Bitwarden'], ['eu', 'Bitwarden EU'], ['server', 'Own server']];
   // The kind stays what it was: a KeePass file turned Bitwarden account is a new account.
@@ -70,7 +75,7 @@
       id: was?.id ?? '',
       kind: kind === 'kdbx' ? 'kdbx' : 'bitwarden',
       label: label.trim(),
-      server: kind === 'server' ? server.trim().replace(/\/+$/, '') : '',
+      server: kind === 'server' ? serverAddress(server) : '',
       region: kind === 'eu' ? 'eu' : '',
       email: email.trim(),
       uri: path,
@@ -90,11 +95,12 @@
     const ref = draft();
     problem = null;
     if (kind !== 'kdbx' && !(was && sameAccount(was, ref))) {
-      prefs.set('network_allowed', true);
       checking = true;
       problem = await accounts.checkServer(ref.server, ref.region, ref.email);
       checking = false;
-      if (problem) return;
+      if (problem || closed) return;
+      // Keeping one is the owner's yes to reaching it.
+      prefs.set('network_allowed', true);
     }
     if (was) {
       await accounts.update(ref);

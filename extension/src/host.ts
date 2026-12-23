@@ -35,8 +35,8 @@ function linkedPlaces(own: PlacesHost) {
     get kinds() {
       return [...own.kinds, ...desktop.filter((kind) => kind !== 'folder' && !own.kinds.includes(kind))];
     },
-    ready: async (place) => void (through(place) ? await run('readiness', place) : await own.ready(place)),
-    list: (place) => (through(place) ? run('list', place) : own.list(place)),
+    ready: async (place, asked) => void (through(place) ? await run('readiness', place) : await own.ready(place, asked)),
+    list: (place, asked) => (through(place) ? run('list', place) : own.list(place, asked)),
     read: async (place, file) => (through(place) ? fromB64(await run('read', place, { file })) : own.read(place, file)),
     write: async (place, name, bytes) => void (through(place) ? await run('write', place, { name, data: toB64(bytes) }) : await own.write(place, name, bytes)),
     remove: async (place, file) => void (through(place) ? await run('delete', place, { file }) : await own.remove(place, file)),
@@ -201,7 +201,7 @@ export async function extensionHost(): Promise<Host> {
       detachVault() {
         desktopHandle = 0;
       },
-      lockDesktop: () => send({ type: 'link.lock' }),
+      panicDesktop: () => send({ type: 'link.panic' }),
     },
   };
   return host;

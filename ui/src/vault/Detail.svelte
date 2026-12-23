@@ -219,7 +219,8 @@
         { id: 'tags', label: 'Tags…' },
         { id: 'colour', label: 'Color…' },
         { id: 'icon', label: 'Icon…' },
-        ...(host().lan ? [{ id: 'send', label: 'Send to a device…' }] : []),
+        // The app does not take this over its link to the extension.
+        ...(pass.desktop ? [] : [{ id: 'send', label: 'Send to a device…' }]),
         { separator: true },
         ...entryMenu(detail).filter((i) => !['password', 'username', 'code', 'open_site', 'edit', 'select'].includes(i.id ?? 'x')),
       ].filter((item, index, list) => !(item.separator && list[index - 1]?.separator)),

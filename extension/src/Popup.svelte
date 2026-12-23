@@ -71,6 +71,7 @@
   let searching = 0;
   $effect(() => {
     const words = query.trim();
+    void pass.revision;
     const run = ++searching;
     if (!words || !unlocked) {
       found = [];
@@ -89,14 +90,17 @@
         hotp: e.hotp,
         login: e.kind === 'login',
       }));
-    });
+    }, () => undefined);
   });
 
   const rows = $derived<(SiteRow & { login?: boolean })[]>(query.trim() ? found : (site?.rows ?? []));
   const isOnSite = (row: SiteRow) => site?.rows.some((r) => r.id === row.id) ?? false;
   $effect(() => {
-    void rows;
+    void query;
     chosen = 0;
+  });
+  $effect(() => {
+    if (chosen >= rows.length) chosen = Math.max(0, rows.length - 1);
   });
 
   /** Enter fills a login for this page, or copies the password or code. Mod+Enter copies the username. */

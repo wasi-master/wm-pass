@@ -8,6 +8,7 @@
   import Btn from '../parts/Btn.svelte';
   import Dialog from '../parts/Dialog.svelte';
   import Field from '../parts/Field.svelte';
+  import { overlays } from '../parts/floating.svelte';
   import PasswordField from '../parts/PasswordField.svelte';
   import Strength from '../parts/Strength.svelte';
   import Shield from './Shield.svelte';
@@ -116,6 +117,19 @@
     busy = false;
   }
 
+  /** Shows a wait another program began: the terminal app, or another tab, uses the same door. */
+  async function lookForWait() {
+    retryAt = await pass.checkWait();
+    if (retryAt) now = Date.now();
+    return retryAt > 0;
+  }
+
+  $effect(() => {
+    void lookForWait();
+    const timer = setInterval(() => void lookForWait(), 3000);
+    return () => clearInterval(timer);
+  });
+
   $effect(() => {
     if (retryAt <= Date.now()) return;
     const timer = setInterval(() => (now = Date.now()), 250);
@@ -197,6 +211,10 @@
     if (busy || (!password && !keyFileOnly) || remaining > 0) return;
     busy = true;
     message = null;
+    if (await lookForWait()) {
+      busy = false;
+      return;
+    }
     const bytes = bytesOf(password);
     try {
       await accounts.open(ref, bytes, { keyFile: accountKeyFile, slot: accountSlot, code: code.trim() || null, deviceCode: emailedCode });
@@ -297,12 +315,30 @@
     if (file) await submit([{ kind: 'key_file', bytes: file.bytes }]);
   }
 
+  /** Puts a vault file or a backup in place, and says whether it did: over a vault that is here it asks first. */
+  async function bringBack(bytes: Uint8Array) {
+    try {
+      await pass.restore(bytes);
+    } catch (failure: any) {
+      if (failure.code !== 'already_here') throw failure;
+      const yes = await overlays.ask({
+        title: 'Replace the vault on this device?',
+        body: 'This backup holds another copy of the vault that is here now. Restoring it puts that copy in its place, and anything changed since the backup is lost. To keep both, unlock the vault and use Merge a file, under Settings, Backups.',
+        action: 'Replace it',
+        danger: true,
+      });
+      if (!yes) return false;
+      await pass.restore(bytes, true);
+    }
+    return true;
+  }
+
   async function restoreFile() {
     problem = null;
     const file = await host().pickFile('Choose a vault file or backup', ['wmvault', 'wmbackup']);
     if (!file) return;
     try {
-      await pass.restore(file.bytes);
+      if (!(await bringBack(file.bytes))) return;
       creating = false;
       returning = false;
     } catch (failure: any) {
@@ -324,7 +360,7 @@
   }
 
   async function restorePlaceCopy(bytes: Uint8Array) {
-    await pass.restore(bytes);
+    if (!(await bringBack(bytes))) return;
     sheet = null;
     fromPlace = null;
     creating = false;

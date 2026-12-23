@@ -69,12 +69,12 @@
     const current = bytesOf(oldPassword);
     const next = bytesOf(newPassword);
     try {
-      if (!(await pass.verify(current))) {
+      const right = rekey ? await pass.verify(current) : await pass.changePassword(current, next);
+      if (!right) {
         error = 'That is not the current password.';
         return;
       }
       if (rekey) await pass.rekey(next);
-      else await pass.change('vault.change_password', { index: (await pass.slots())[0]?.index ?? 0 }, { secret: next });
       overlays.toast('Password changed.');
       sheet = null;
     } catch (failure: any) {
@@ -172,7 +172,7 @@
 
   async function panicNow() {
     const yes = await overlays.ask({ title: 'Lock and refuse passwords for an hour?', body: 'Nothing is lost. Every password is refused for an hour, the right one included.', action: 'Lock it', danger: true });
-    if (yes) await pass.panic();
+    if (yes && !(await pass.panic())) overlays.toast('The desktop app may still take passwords. Check it there, or update it.', { ms: 12000 });
   }
 
   const LOCK_OPTIONS: [number, string][] = [
@@ -248,7 +248,7 @@
   <Group title="Duress" anchor="group:security.duress" help="feature.duress">
     <Row
       title="Wipe password" help="action.wipe_password"
-      sub="Erases the vault on this device. Looks like a wrong password."
+      sub="Erases the vault on this device."
       icon="dangerous"
       chevron
       onclick={() => openSheet({ action: 'wipe', title: 'Wipe password', body: 'Entering this erases the vault on this device. Disks may keep traces, and backups and synced copies are not affected.' })}

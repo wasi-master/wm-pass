@@ -129,8 +129,11 @@ export interface DesktopLink {
   attachVault(): Promise<{ handle: number; name: string } | null>;
   /** Stops sending calls to the app. Its vault stays as it was. */
   detachVault(): void;
-  /** Locks the vault in the desktop app. */
-  lockDesktop(): Promise<void>;
+  /**
+   * Locks the desktop app and has it refuse every password for an hour. False when it was not told
+   * the second: it has gone away, or is too old to know how and only locked.
+   */
+  panicDesktop(): Promise<boolean>;
 }
 
 export interface LockGuard {
@@ -149,9 +152,12 @@ export interface PlaceFile {
 /** Places outside this device. All that ever goes there is ciphertext. */
 export interface PlacesHost {
   kinds: string[];
-  /** Whether it answers with these details. Makes the folder there when it is missing. */
-  ready(place: unknown): Promise<void>;
-  list(place: unknown): Promise<PlaceFile[]>;
+  /**
+   * Whether it answers with these details. Makes the folder there when it is missing. `asked` is
+   * for a check the person asked for, which may use the network whatever the setting for it says.
+   */
+  ready(place: unknown, asked?: boolean): Promise<void>;
+  list(place: unknown, asked?: boolean): Promise<PlaceFile[]>;
   read(place: unknown, file: PlaceFile): Promise<Uint8Array>;
   write(place: unknown, name: string, bytes: Uint8Array): Promise<void>;
   remove(place: unknown, file: PlaceFile): Promise<void>;

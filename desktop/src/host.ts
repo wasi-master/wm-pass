@@ -159,8 +159,8 @@ async function collected<T>(run: Promise<T>): Promise<T> {
 
 const places: PlacesHost = {
   kinds: ['folder', 'webdav', 's3'],
-  ready: (place) => collected(invoke('places_ready', { place, online: prefs.v.network_allowed })),
-  list: (place) => collected(invoke('places_list', { place, online: prefs.v.network_allowed })),
+  ready: (place, asked = false) => collected(invoke('places_ready', { place, online: asked || prefs.v.network_allowed })),
+  list: (place, asked = false) => collected(invoke('places_list', { place, online: asked || prefs.v.network_allowed })),
   read: (place, file: PlaceFile) => collected(rawCall('places_read', { place, online: prefs.v.network_allowed, file })),
   write: (place, name, bytes) => collected(invoke('places_write', packed({ place, online: prefs.v.network_allowed, name }, bytes))),
   remove: (place, file) => collected(invoke('places_remove', { place, online: prefs.v.network_allowed, file })),

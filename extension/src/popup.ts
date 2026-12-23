@@ -18,6 +18,12 @@ void extensionHost().then(async (host) => {
   await prefs.load();
   settingsSync.start();
   await pass.init();
+  // The vault can lock while this is open, here or in the desktop app: then nothing found stays on show.
+  host.onCommand?.((name) => {
+    if (!pass.handle) return;
+    if (name === 'lock') void pass.lock();
+    if (name === 'reload') void pass.reload();
+  });
   // The door below offers these, and a KeePass file or server account means there is a vault to open.
   await Promise.all([accounts.load(), places.load()]);
   void brands.load();

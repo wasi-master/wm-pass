@@ -488,8 +488,11 @@ impl Conversation {
         let handle = self.engine.current.load(Ordering::SeqCst);
         match request.method.as_str() {
             "status" => Ok(reply_bytes(&json!({"id": id, "unlocked": handle != 0}))),
-            "lock" => {
+            // Locked here at once; the window then shows its door, and for a panic it also refuses
+            // every password for an hour, as a widget's panic lock does.
+            "lock" | "panic" => {
                 self.engine.lock_all();
+                self.app.emit("command", request.method.as_str()).map_err(|e| e.to_string())?;
                 Ok(reply_bytes(&json!({"id": id})))
             }
             "match" => {

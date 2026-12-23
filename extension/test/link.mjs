@@ -1,8 +1,8 @@
 // The extension, the relay program and a running debug build of the app, all real. Run the app's
 // self-test build first, with WMPASS_TEST_ANSWER=yes for its questions, and pass its run folder,
 // then this fills a login from the app's vault.
-//   WMPASS_RUN_DIR=<folder> node extension/test/link.mjs <relay program> <page address>
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+//   WMPASS_RUN_DIR=<folder> WMPASS_DATA_DIR=<folder> node extension/test/link.mjs <relay program> <page address>
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -140,6 +140,23 @@ try {
   await sleep(300);
   say('export of the app vault', { inApp: (await screen.locator('.settings-pane').innerText()).includes('This is the vault open in the desktop app') });
   if (process.env.WMPASS_SHOTS) await screen.screenshot({ path: join(process.env.WMPASS_SHOTS, 'linked-export.png') });
+
+  // Last, since it locks the app: a panic here is one there too, and an open popup goes back to the door.
+  const open = await context.newPage();
+  await open.goto(`chrome-extension://${ID}/popup.html`);
+  await open.locator('input').first().fill('github', { timeout: 8000 });
+  await open.locator('.row.chosen', { hasText: 'GitHub' }).waitFor({ timeout: 5000 });
+  await go('Security');
+  await screen.locator('.settings-pane .set-row', { hasText: 'Lock and refuse passwords now' }).locator('.hit').click();
+  await screen.getByRole('button', { name: 'Lock it', exact: true }).click();
+  await sleep(4000);
+  const door = process.env.WMPASS_DATA_DIR && JSON.parse(readFileSync(join(process.env.WMPASS_DATA_DIR, 'settings/door.json'), 'utf8'));
+  say('after a panic', {
+    appUnlocked: (await send({ type: 'link.vault.attach' })).ok?.locked !== true,
+    appRefusesMinutes: door ? Math.round((door.retry_at - Date.now()) / 60_000) : 'not looked at',
+    popupKeepsRows: (await open.getByText('GitHub').count()) > 0,
+    doubted: (await screen.getByText('The desktop app may still take passwords').count()) > 0,
+  });
 } catch (failure) {
   say('FAILED', failure.message.slice(0, 300));
 } finally {

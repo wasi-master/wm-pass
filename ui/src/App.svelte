@@ -1,5 +1,7 @@
 <script lang="ts">
   import Overlays from './parts/Overlays.svelte';
+  import Dialog from './parts/Dialog.svelte';
+  import Btn from './parts/Btn.svelte';
   import HelpSheet from './help/HelpSheet.svelte';
   import Coach from './help/Coach.svelte';
   import Welcome from './help/Welcome.svelte';
@@ -181,5 +183,17 @@
 {#if pass.state.kind === 'unlocked'}
   <Coach />
   {#if help.welcome}<Welcome />{/if}
+{/if}
+{#if pass.rollback && pass.state.kind === 'unlocked'}
+  <Dialog title={pass.rollback === 'file' ? 'This vault is an older copy' : 'A sync location sent an older copy'} onclose={() => (pass.rollback = null)}>
+    {#if pass.rollback === 'file'}
+      <p>The vault file on this device is older than one WM Pass has opened here. If you did not put an older copy back yourself, something else did, and recent changes may be missing. Check your latest items.</p>
+    {:else}
+      <p>One of your sync locations handed back an older copy than it had before. Nothing was lost here, since newer values stay. If you did not put it there, check who else can change the files in that place.</p>
+    {/if}
+    {#snippet foot()}
+      <Btn label="OK" variant="primary" onclick={() => (pass.rollback = null)} />
+    {/snippet}
+  </Dialog>
 {/if}
 <Overlays />

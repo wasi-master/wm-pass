@@ -8,7 +8,7 @@ import { join, dirname, extname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { items } from './items.mjs';
-import { duress, moving, schedule } from './moving.mjs';
+import { duress, moving, rotation, schedule } from './moving.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const dist = join(here, '../dist');
@@ -195,6 +195,7 @@ await items({ page, check, password, shots }).catch(async (error) => {
 });
 
 schedule({ check });
+rotation({ check });
 /** Every key and value the site stores, by store. */
 const stored = () =>
   page.evaluate(async () => {

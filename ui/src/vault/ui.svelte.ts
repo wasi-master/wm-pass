@@ -223,6 +223,7 @@ class Ui {
     try {
       const reply = await pass.change('otp.hotp_next', { id });
       this.taken = { ...this.taken, [id]: consumeText(reply.secret) };
+      await pass.saveCounter('This code is good');
     } catch (failure: any) {
       overlays.toast(sentence(failure.message ?? 'That did not work.'));
     }

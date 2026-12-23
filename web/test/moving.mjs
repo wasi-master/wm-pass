@@ -1,5 +1,7 @@
 // Backups, sync, accounts, handing items over and the vault's own settings, in the open web vault.
 // The servers are made up here: requests to them never leave the browser.
+import { readFile } from 'node:fs/promises';
+import { copyName, madeAt, newestFirst, outdated } from '../../ui/src/settings/copies.ts';
 import { due, noted } from '../../ui/src/settings/schedule.ts';
 
 const HOUR = 3_600_000;
@@ -26,13 +28,31 @@ export function schedule({ check }) {
   check('a clock set back does not hold backups up', ids(due([a], { a: noted(undefined, null, now + 30 * DAY, true) }, now, 1, 0)) === 'a');
 }
 
+/** Which copies at a place are the old ones, with no browser needed. */
+export function rotation({ check }) {
+  const at = (day) => copyName(new Date(Date.UTC(2026, 0, day, 9, 30, 5)));
+  const file = (day, modified_ms = 0) => ({ name: at(day), modified_ms });
+  const names = (list) => list.map((f) => f.name).join();
+  check('a copy is called by the time it was made', at(4) === 'wmpass-backup-20260104-093005.wmbackup' && madeAt(at(4)) === Date.UTC(2026, 0, 4, 9, 30, 5));
+  const shuffled = [file(2), file(4), file(1), file(3)];
+  check('where a place gives no times, as Git does not, the oldest copies go', names(outdated(shuffled, at(4), 2)) === names([file(2), file(1)]));
+  // Copied over by hand in the wrong order: the place's own times say the opposite.
+  const moved = [file(1, 900), file(2, 800), file(3, 700), file(4, 600)];
+  check('a place’s own times do not decide it either', names(outdated(moved, at(4), 3)) === at(1) && names(newestFirst(moved)) === names([file(4), file(3), file(2), file(1)]));
+  check('the copy just made stays, whatever the clock says', names(outdated([file(1), file(8), file(9)], at(1), 1)) === at(8));
+  const others = [...shuffled, { name: 'wmpass-backup-mine.wmbackup', modified_ms: 0 }, { name: 'notes.txt', modified_ms: 0 }, { name: 'a.wmsync', modified_ms: 0 }];
+  check('nothing else at the place is counted or removed', names(outdated(others, at(4), 3)) === at(1));
+  check('0 keeps every copy', outdated(shuffled, at(4), 0).length === 0);
+}
+
 const CORS = { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*, authorization', 'access-control-allow-methods': 'GET, PUT, DELETE, POST, PROPFIND, MKCOL, MOVE', 'access-control-expose-headers': '*' };
 
 /** A WebDAV server with nothing in it, not even the folder. */
 function webdav() {
-  const server = { files: new Map(), folder: false, full: false, asked: [] };
-  server.answer = (route) => {
+  const server = { files: new Map(), folder: false, full: false, asked: [], hold: null };
+  server.answer = async (route) => {
     const request = route.request();
+    await server.hold;
     const method = request.method();
     const path = new URL(request.url()).pathname;
     server.asked.push(method);
@@ -86,6 +106,24 @@ export async function moving({ page, context, check, unlock, stored, shots }) {
   const row = (name) => page.locator('.settings-pane .set-row', { hasText: name }).first();
   const open = (name) => row(name).locator('.hit').click();
   const saved = async (key) => JSON.parse((await stored()).settings.find((s) => s.key === key)?.text || 'null');
+  const networkOn = async () => (await saved('prefs')).network_allowed === true;
+  /** Something to wait on, and what ends the wait. */
+  const held = () => {
+    let release;
+    const wait = new Promise((done) => (release = done));
+    return { wait, release };
+  };
+  /** While it is on, a vault file cannot be written, as on a full disk. */
+  const fullDisk = (on) =>
+    page.evaluate((on) => {
+      const put = (IDBObjectStore.prototype.realPut ??= IDBObjectStore.prototype.put);
+      IDBObjectStore.prototype.put = on
+        ? function (value, key) {
+            if (String(key).startsWith('vaults/')) throw new DOMException('no space is left.', 'QuotaExceededError');
+            return put.call(this, value, key);
+          }
+        : put;
+    }, on);
 
   // ---- the vault's name ----
 
@@ -177,11 +215,31 @@ export async function moving({ page, context, check, unlock, stored, shots }) {
   const said = await until(async () => (await dialog.locator('.danger-text').allTextContents()).join(' '));
   check('a server that does not answer keeps the dialog open and says why', /^[A-Z].*\.$/.test(said), said);
   check('and nothing is kept', (await row('Test server').count()) === 0);
+  check('nor are network features turned on', !(await networkOn()));
   await shot('place-refused');
   await dialog.getByPlaceholder('https://example.com/remote.php/dav/files/you/').fill('https://dav.test/files/');
+  const slow = held();
+  dav.hold = slow.wait;
+  const call = page.waitForRequest('https://dav.test/**');
+  await dialog.getByRole('button', { name: 'Save', exact: true }).click();
+  await call;
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  slow.release();
+  await until(() => dav.folder);
+  await page.waitForTimeout(1000);
+  check('one cancelled while it is checked is not kept either', (await row('Test server').count()) === 0 && dav.files.size === 0 && !(await networkOn()), `${dav.files.size} files`);
+  dav.hold = null;
+  dav.folder = false;
+  await open('Add a place');
+  await dialog.getByLabel('Kind of place').selectOption({ label: await dialog.locator('option', { hasText: 'WebDAV' }).evaluate((option) => option.label) });
+  await dialog.getByPlaceholder('A name for it').fill('Test server');
+  await dialog.getByPlaceholder('https://example.com/remote.php/dav/files/you/').fill('https://dav.test/files/');
+  await dialog.getByPlaceholder('User name').fill('sample');
+  await dialog.getByPlaceholder('Password', { exact: true }).fill(secret());
   await dialog.getByRole('button', { name: 'Save', exact: true }).click();
   check('one that answers is kept', await seen(row('Test server')));
   check('its missing folder is made', dav.folder);
+  check('keeping it turns network features on', await networkOn());
   check('the first backup reaches it', !!(await until(async () => [...dav.files.keys()].some((name) => name.endsWith('.wmbackup')))), [...dav.files.keys()].join());
   check('its row says when', await seen(row('Test server').getByText(/^Last copy /)));
   dav.full = true;
@@ -208,8 +266,10 @@ export async function moving({ page, context, check, unlock, stored, shots }) {
   // ---- accounts ----
 
   let bitwarden = false;
-  await context.route('https://vw.test/**', (route) => {
+  let answering = null;
+  await context.route('https://vw.test/**', async (route) => {
     const request = route.request();
+    await answering;
     const json = (status, body) => route.fulfill({ status, headers: { ...CORS, 'content-type': 'application/json' }, body: JSON.stringify(body) });
     if (request.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: CORS });
     if (!bitwarden) return route.fulfill({ status: 200, headers: CORS, body: '<html>Not that</html>' });
@@ -233,6 +293,78 @@ export async function moving({ page, context, check, unlock, stored, shots }) {
   await dialog.getByPlaceholder('A name for the door, such as Work').fill('Work');
   await dialog.getByRole('button', { name: 'Save', exact: true }).click();
   check('its details can be changed', await seen(row('Work')));
+  // An address kept by an earlier version could end in a slash. Another name does not make it another account.
+  const list = async () => (await saved('accounts')).list;
+  const change = async (label) => {
+    await open('Work');
+    await dialog.locator('.set-row', { hasText: 'Change the details' }).locator('.hit').click();
+    await dialog.getByPlaceholder('A name for the door, such as Work').fill(label);
+  };
+  await page.waitForTimeout(2500);
+  await page.evaluate(
+    (id) =>
+      new Promise((resolve) => {
+        const request = indexedDB.open('wmpass', 1);
+        request.onsuccess = () => {
+          const change = request.result.transaction(['settings', 'files'], 'readwrite');
+          const settings = change.objectStore('settings');
+          settings.get('accounts').onsuccess = (event) => {
+            const kept = JSON.parse(event.target.result);
+            kept.list[0].server += '/';
+            kept.list[0].opened = true;
+            settings.put(JSON.stringify(kept), 'accounts');
+            change.objectStore('files').put(new Uint8Array([1, 2, 3]), `accounts/${id}.cache`);
+          };
+          change.oncomplete = () => {
+            request.result.close();
+            resolve();
+          };
+        };
+      }),
+    (await list())[0].id,
+  );
+  await page.reload();
+  await unlock();
+  await settings('Sync and accounts');
+  const offline = async () => (await stored()).files.some((file) => file.key.endsWith('.cache'));
+  const stuck = held();
+  answering = stuck.wait;
+  await change('Office');
+  await dialog.getByRole('button', { name: 'Save', exact: true }).click();
+  check('an account is renamed without asking its server', await seen(row('Office')));
+  check('and its offline copy stays', (await offline()) && (await list())[0].server === 'https://vw.test');
+  await open('Office');
+  await dialog.locator('.set-row', { hasText: 'Change the details' }).locator('.hit').click();
+  await dialog.getByPlaceholder('Email').fill('other@example.com');
+  const asked = page.waitForRequest('https://vw.test/**');
+  await dialog.getByRole('button', { name: 'Save', exact: true }).click();
+  await asked;
+  await page.keyboard.press('Escape');
+  await dialog.first().waitFor({ state: 'detached' });
+  stuck.release();
+  answering = null;
+  await page.waitForTimeout(1000);
+  check('a change given up while the server is asked is not made', (await list())[0].email === 'sample@example.com' && (await offline()));
+  await page.evaluate(
+    () =>
+      new Promise((resolve) => {
+        const request = indexedDB.open('wmpass', 1);
+        request.onsuccess = () => {
+          const settings = request.result.transaction('settings', 'readwrite').objectStore('settings');
+          settings.get('accounts').onsuccess = (event) => {
+            const kept = JSON.parse(event.target.result);
+            Object.assign(kept.list[0], { label: 'Work', opened: false });
+            settings.put(JSON.stringify(kept), 'accounts').onsuccess = () => {
+              request.result.close();
+              resolve();
+            };
+          };
+        };
+      }),
+  );
+  await page.reload();
+  await unlock();
+  await settings('Sync and accounts');
   await open('Work');
   await shot('account-menu');
   await dialog.locator('.set-row', { hasText: 'Open it now' }).locator('.hit').click();
@@ -256,11 +388,45 @@ export async function moving({ page, context, check, unlock, stored, shots }) {
   await dialog.getByPlaceholder('Its own password').fill(secret());
   await dialog.getByRole('button', { name: 'Make it' }).click();
   check('a nested vault is made', (await seen(row('Inner'), 30_000)) && (await linked()) === 1);
+
+  // A file inside it goes from the disk with the attachment.
+  const attached = async () => (await stored()).files.filter((file) => file.key.startsWith('blobs/')).length;
+  const before = await attached();
+  await open('Inner');
+  await button('Add an item').click();
+  await page.getByRole('menuitem', { name: 'Login', exact: true }).click();
+  await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'Name');
+  await page.getByLabel('Name', { exact: true }).fill('Inside');
+  const fold = page.locator('button[aria-expanded]', { hasText: 'Files, links and reminder' }).first();
+  if ((await fold.getAttribute('aria-expanded')) === 'false') await fold.click();
+  const picking = page.waitForEvent('filechooser');
+  await button('Attach a file').click();
+  await (await picking).setFiles({ name: 'inside.txt', mimeType: 'text/plain', buffer: Buffer.from('one two') });
+  await button('Save').click();
+  const inside = page.locator('.detail-body').getByRole('button', { name: 'inside.txt' });
+  check('a file can be kept inside it', (await seen(inside)) && (await attached()) === before + 1, `${await attached()} files, ${before} before`);
+  await inside.click();
+  await page.getByRole('menuitem', { name: /^Remove/ }).click();
+  await dialog.getByRole('button', { name: /^(Remove|Delete)/ }).click();
+  check('and goes from the disk when it is removed', !!(await until(async () => (await attached()) === before)), `${await attached()} files, ${before} before`);
+  await settings('Sync and accounts');
+  await open('Nested and shared vaults');
+  await page.locator('.settings-pane .set-row', { hasText: 'Back to the vault it lives in' }).locator('.hit').click();
   await button('Remove Inner').click();
   check('removing it names it and says what goes', (await seen(page.getByText('Remove Inner?'))) && (await seen(page.getByText(/deleted for good/))));
   await shot('nested-remove');
   await button('Remove it').click();
   check('its row and its file go', !!(await until(async () => (await row('Inner').count()) === 0 && (await linked()) === 0)));
+  await open('A nested vault');
+  await dialog.getByPlaceholder('Its name, such as Work').fill('Kept');
+  await dialog.getByPlaceholder('Its own password').fill(secret());
+  await dialog.getByRole('button', { name: 'Make it' }).click();
+  await seen(row('Kept'), 30_000);
+  await fullDisk(true);
+  await button('Remove Kept').click();
+  await button('Remove it').click();
+  check('one stays on the disk while the vault around it cannot be saved, and that is said', (await seen(page.getByText('The vault could not be saved. No space is left.'))) && (await linked()) === 1);
+  await fullDisk(false);
   await open('Join someone’s shared vault');
   await dialog.getByPlaceholder('Your name, as the others will see it').fill('Sample');
   await dialog.getByRole('button', { name: 'Make my code' }).click();
@@ -268,6 +434,7 @@ export async function moving({ page, context, check, unlock, stored, shots }) {
   await button('Stop waiting for this invitation').click();
   await button('Stop waiting').click();
   check('a join still waiting can be given up', !!(await until(async () => (await button('Stop waiting for this invitation').count()) === 0)));
+  check('the next save that works takes the file with it', !!(await until(async () => (await linked()) === 0)));
 
   // ---- a shared vault, with the code for it scanned ----
 
@@ -300,11 +467,98 @@ export async function moving({ page, context, check, unlock, stored, shots }) {
   await button('Leave it').click();
   check('a shared vault can be left', !!(await until(async () => (await row('Circle').count()) === 0)));
 
-  // ---- what only the desktop app and the phone can do ----
+  // ---- one item handed over, from one tab to another by pictures of the two codes ----
 
-  await settings('Sync and accounts');
-  check('handing over an item is not offered in a browser', (await row('Receive an item').count()) === 0);
   await button('Back to the vault').click();
+  const handed = secret();
+  await button('Add an item').click();
+  await page.getByRole('menuitem', { name: 'Login', exact: true }).click();
+  await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'Name');
+  await page.getByLabel('Name', { exact: true }).fill('Handed over');
+  await page.getByLabel('Password', { exact: true }).first().fill(handed);
+  await button('Save').click();
+  await page.locator('.detail-body').getByText('Handed over', { exact: true }).first().waitFor({ timeout: 8000 });
+  await page.waitForTimeout(2500);
+
+  const other = await context.newPage();
+  await other.goto(page.url());
+  await other.waitForSelector('.door-card');
+  await unlock(other);
+  await other.getByRole('button', { name: 'Settings', exact: true }).click();
+  await other.getByRole('button', { name: 'Sync and accounts', exact: true }).first().click();
+  const receive = other.locator('.settings-pane .set-row', { hasText: 'Receive an item' }).first();
+  check('receiving an item is offered in a browser', await seen(receive));
+  await receive.locator('.hit').click();
+  const offer = other.locator('.settings-pane svg[aria-label="QR code"]');
+  check('and shows a code to take it by', await seen(offer), (await other.locator('.danger-text').allTextContents()).join(' '));
+
+  await page.bringToFront();
+  await button('More').click();
+  await page.getByRole('menuitem', { name: 'Send to a device' }).click();
+  await dialog.getByRole('button', { name: 'Scan it' }).click();
+  const offered = page.waitForEvent('filechooser');
+  await button('Choose a picture').click();
+  await (await offered).setFiles({ name: 'offer.png', mimeType: 'image/png', buffer: await offer.screenshot({ scale: 'css' }) });
+  const answer = dialog.locator('svg[aria-label="QR code"]');
+  check('the item is sealed to that code', await seen(answer), (await dialog.locator('.danger-text').allTextContents()).join(' '));
+  await shot('handover-sealed');
+  const sealed = await dialog.getByLabel('Sealed item').inputValue();
+  check('what is shown does not hold the password', sealed.startsWith('wmpass-share:1:') && !sealed.includes(handed));
+  const answered = await answer.screenshot({ scale: 'css' });
+  await dialog.getByRole('button', { name: 'Close' }).last().click();
+
+  await other.bringToFront();
+  await other.getByRole('button', { name: 'Scan it' }).click();
+  const taken = other.waitForEvent('filechooser');
+  await other.getByRole('button', { name: 'Choose a picture' }).click();
+  await (await taken).setFiles({ name: 'answer.png', mimeType: 'image/png', buffer: answered });
+  check('the other side opens it', await seen(other.locator('.detail-body').getByText('Handed over', { exact: true }), 8000), (await other.locator('.danger-text').allTextContents()).join(' '));
+  await other.waitForTimeout(2500);
+  await other.close();
+  await page.reload();
+  await unlock();
+  const same = page.locator('[role=listbox] [role=option]', { hasText: 'Handed over' });
+  check('and keeps it, as an item of its own', !!(await until(async () => (await same.count()) === 2)), `${await same.count()} items`);
+  let whole = 0;
+  for (const i of [0, 1]) {
+    await same.nth(i).click();
+    await page.locator('.detail-body').getByRole('button', { name: 'Show Password' }).first().click();
+    if (await seen(page.locator('.detail-body').getByText(handed))) whole++;
+  }
+  check('with its password', whole === 2, `${whole} of 2`);
+
+  // ---- a backup brought back over the vault it was made from ----
+
+  await settings('Backups');
+  const kept = page.waitForEvent('download');
+  await button('Save a file').click();
+  const backup = await (await kept).path();
+  await button('Back to the vault').click();
+  await same.first().click();
+  await button('More').click();
+  await page.getByRole('menuitem', { name: 'Move to trash' }).click();
+  await until(async () => (await same.count()) === 1);
+  await page.waitForTimeout(2500);
+  const bringBack = async () => {
+    await page.reload();
+    await page.waitForSelector('.door-card');
+    await button('Add another vault or account').click();
+    const chosen = page.waitForEvent('filechooser');
+    await dialog.getByRole('button', { name: /^Restore from a file/ }).click();
+    await (await chosen).setFiles({ name: 'wm-pass.wmbackup', mimeType: 'application/octet-stream', buffer: await readFile(backup) });
+    return seen(dialog.getByText('Replace the vault on this device?'));
+  };
+  check('a backup of the vault that is here asks before taking its place', await bringBack());
+  await shot('restore-asks');
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  await dialog.getByRole('button', { name: 'Close' }).click();
+  await unlock();
+  check('saying no leaves the vault as it was', !!(await until(async () => (await same.count()) === 1)), `${await same.count()} items`);
+  await bringBack();
+  await button('Replace it').click();
+  await dialog.first().waitFor({ state: 'detached' });
+  await unlock();
+  check('saying yes brings the backup back', !!(await until(async () => (await same.count()) === 2)), `${await same.count()} items`);
 }
 
 /** Last, since it ends with the vault erased: the door's wait and a wipe, with quick unlock set up. */
@@ -329,6 +583,52 @@ export async function duress({ page, check, unlock, stored }) {
   await dialog.waitFor({ state: 'detached' });
   await page.waitForTimeout(2500);
 
+  // The terminal app shares the door's file: a wait it begins holds here at once, and stays.
+  const door = (retry_at, seen) =>
+    page.evaluate(
+      ([retry_at, seen]) =>
+        new Promise((resolve) => {
+          const request = indexedDB.open('wmpass', 1);
+          request.onsuccess = () => {
+            const settings = request.result.transaction('settings', 'readwrite').objectStore('settings');
+            settings.get('door').onsuccess = (event) => {
+              const now = JSON.parse(event.target.result);
+              // As if a later save of every vault here had been opened before.
+              if (seen) for (const name of Object.keys(now.seen)) now.seen[name] += seen;
+              if (retry_at || seen) settings.put(JSON.stringify({ ...now, retry_at: retry_at || now.retry_at }), 'door');
+              request.result.close();
+              resolve(now.retry_at);
+            };
+          };
+        }),
+      [retry_at, seen],
+    );
+  await page.reload();
+  await shut();
+  await door(0, 100);
+  await page.reload();
+  await unlock();
+  const older = page.getByText('This vault is an older copy');
+  check('a vault file that went back in time is told of', await older.waitFor({ timeout: 8000 }).then(() => true, () => false));
+  await dialog.getByRole('button', { name: 'OK', exact: true }).click();
+  await page.reload();
+  await unlock();
+  await page.waitForTimeout(1000);
+  check('once, not at every unlock', (await older.count()) === 0);
+  await page.reload();
+  await shut();
+  await quick.waitFor();
+  const until = Date.now() + HOUR;
+  await door(until);
+  await quick.click();
+  check('a wait begun by another program holds at a door already open', (await page.getByText('Too many attempts').first().waitFor({ timeout: 8000 }).then(() => true, () => false)) && (await quick.isDisabled()));
+  check('and is not written over', (await door()) === until);
+  await page.clock.install({ time: Date.now() + 2 * HOUR });
+  await page.reload();
+  await unlock();
+  await button('Settings').click();
+  await button('Security').first().click();
+
   await row('Lock and refuse passwords now').locator('.hit').click();
   await button('Lock it').click();
   await shut();
@@ -338,7 +638,7 @@ export async function duress({ page, check, unlock, stored }) {
   await quick.waitFor();
   check('a reload does not end the wait', (await quick.isDisabled()) && (await page.getByText('Too many attempts').count()) === 1);
   // The hour passes.
-  await page.clock.install({ time: Date.now() + 2 * HOUR });
+  await page.clock.setSystemTime(Date.now() + 4 * HOUR);
   await page.reload();
   await shut();
   await quick.click();

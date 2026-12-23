@@ -28,9 +28,14 @@ export function accountHost(ref: AccountRef): string {
   return ref.region === 'eu' ? 'bitwarden.eu' : 'bitwarden.com';
 }
 
+/** A server's address as it is kept. Accounts added by earlier versions can end in a slash. */
+export function serverAddress(typed: string): string {
+  return typed.trim().replace(/\/+$/, '');
+}
+
 /** Whether two setups reach the same account, whatever each is called. */
 export function sameAccount(a: AccountRef, b: AccountRef): boolean {
-  return a.server === b.server && a.region === b.region && a.email === b.email && a.uri === b.uri;
+  return serverAddress(a.server) === serverAddress(b.server) && a.region === b.region && a.email === b.email && a.uri === b.uri;
 }
 
 const SETTINGS = 'accounts';
@@ -64,9 +69,9 @@ function platform() {
 }
 
 /** Words for a server that did not answer. A page can reach only servers that allow it, and the browser does not say when that is why. */
-export function serverProblem(failure: any): string {
+export function serverProblem(failure: any, tried = online()): string {
   const said = sentence(failure?.message ?? '') || 'The server could not be reached.';
-  return failure?.code === 'network' && online() && host().kind === 'web' ? `${said} A server has to allow requests from this page before it can be used here.` : said;
+  return failure?.code === 'network' && tried && host().kind === 'web' ? `${said} A server has to allow requests from this page before it can be used here.` : said;
 }
 
 class Accounts {
@@ -135,14 +140,15 @@ class Accounts {
 
   /**
    * Whether a Bitwarden-compatible server answers at this address, before the account is kept.
-   * Null when it does, or the words to show. It cannot tell whether the email has an account.
+   * Null when it does, or the words to show. It cannot tell whether the email has an account. The
+   * person asked for it, so it runs with network features off too, and leaves them off.
    */
   async checkServer(server: string, region: string, email: string): Promise<string | null> {
     try {
-      await pass.engine('bitwarden.check', { server, region, email }, { online: online() });
+      await pass.engine('bitwarden.check', { server, region, email }, { online: true });
       return null;
     } catch (failure: any) {
-      return serverProblem(failure);
+      return serverProblem(failure, true);
     }
   }
 

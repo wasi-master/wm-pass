@@ -33,6 +33,11 @@
   let mailbox = $state('');
   let needs = $state<string | null>(null);
   let pending = $state<string | undefined>(undefined);
+  // Closed while a place is being asked: whatever it answers, nothing is kept.
+  let closed = false;
+  $effect(() => () => {
+    closed = true;
+  });
 
   const kind = $derived(kindOf(place.kind));
   const webdav = $derived(WEBDAV_PRESETS.find((p) => p.id === x.preset));
@@ -87,6 +92,7 @@
   });
 
   async function finish(saved: Place) {
+    if (closed) return;
     await places.put(saved);
     onsaved?.(saved);
     onclose();

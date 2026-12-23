@@ -242,8 +242,33 @@ export async function items({ page, check, password, shots }) {
   check('the code is off the screen once the page is left', await seen(code.getByRole('button', { name: 'Show the next code' })));
   await code.getByRole('button', { name: 'Show the next code' }).click();
   const after = (await code.locator('.code-value').first().textContent({ timeout: 5000 })).replace(/\s/g, '');
-  const series = ['755224', '287082', '359152', '969429'];
+  const series = ['755224', '287082', '359152', '969429', '338314', '254676'];
   check('the next one follows it', series.includes(shownCode) && after === series[series.indexOf(shownCode) + 1], `${shownCode}, ${after}`);
+  // With a click that copies, a double-click asks three times over. It is one code all the same.
+  const clicks = async (choice) => {
+    await settings('Appearance', /^Vault list/);
+    await page.getByRole('combobox', { name: 'Click', exact: true }).selectOption({ label: choice });
+    await back();
+    await place('All items');
+  };
+  await clicks('Copy password');
+  await rows.filter({ hasText: 'Counter' }).dblclick();
+  const doubled = await until(clipboard, (t) => series.includes(t) && t !== shownCode);
+  await page.waitForTimeout(1200);
+  check('a double-click uses up one code', doubled === series[series.indexOf(after) + 1] && (await clipboard()) === doubled, `${after}, ${doubled}, ${await clipboard()}`);
+  // On a full disk the counter cannot be kept, so the code is not simply called copied.
+  await page.evaluate(() => {
+    const put = (IDBObjectStore.prototype.realPut = IDBObjectStore.prototype.put);
+    IDBObjectStore.prototype.put = function (value, key) {
+      if (String(key).startsWith('vaults/')) throw new DOMException('no space is left.', 'QuotaExceededError');
+      return put.call(this, value, key);
+    };
+  });
+  await rows.filter({ hasText: 'Counter' }).click();
+  check('a counter that could not be saved is told', await seen(page.getByText('The code is copied, but it may come up again: the vault could not be saved. No space is left.')));
+  await page.evaluate(() => (IDBObjectStore.prototype.put = IDBObjectStore.prototype.realPut));
+  await clicks('Open');
+  await place('Codes');
 
   // ---- where the app opens ----
 
@@ -291,6 +316,22 @@ export async function items({ page, check, password, shots }) {
   await dialog.getByRole('button', { name: 'Save', exact: true }).click();
   check('a new password is saved from Health', await seen(page.getByText(/^New password saved/)));
   check('so the two no longer share one', (await until(() => pane.getByRole('button', { name: /^Used more than once/ }).count(), (n) => n === 0)) === 0);
+  // Shown to choose between them, their passwords hide themselves again, sooner here than the 45 seconds.
+  await page.evaluate(() => {
+    const real = window.setTimeout;
+    window.setTimeout = (run, ms, ...rest) => real(run, ms === 45_000 ? 800 : ms, ...rest);
+  });
+  await place('All items');
+  await page.locator('button.row[aria-expanded]', { hasText: '2 accounts' }).filter({ hasText: /shop/i }).click();
+  const shops = rows.filter({ hasText: 'Shop' });
+  await shops.first().click();
+  await shops.last().click({ modifiers: ['ControlOrMeta'] });
+  await button('Merge into one').click();
+  await dialog.getByRole('button', { name: 'Show', exact: true }).first().click();
+  check('a password shown while merging can be read', await seen(dialog.getByRole('button', { name: 'Hide', exact: true })));
+  check('and hides itself after a while', (await until(() => dialog.getByRole('button', { name: 'Hide', exact: true }).count(), (n) => n === 0)) === 0);
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  await rows.first().click();
 
   // ---- the generator ----
 

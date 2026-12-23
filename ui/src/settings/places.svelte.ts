@@ -6,6 +6,7 @@ import { host, type PlaceFile } from '../engine/host';
 import { pass } from '../engine/pass.svelte';
 import { prefs } from '../engine/prefs.svelte';
 import { sentence } from '../engine/text';
+import { copyName, newestFirst, outdated } from './copies';
 import { online } from './net.svelte';
 import { due, noted, type RunResult } from './schedule';
 
@@ -96,25 +97,11 @@ export function blankPlace(kind: string): Place {
   };
 }
 
-const PREFIX = 'wmpass-backup-';
-const EXTENSION = '.wmbackup';
 const SYNC_EXTENSION = '.wmsync';
 const BLOB_EXTENSION = '.wmblob';
 const SHARED_EXTENSION = '.wmshared';
 const MANIFEST_EXTENSION = '.wmmanifest';
 const STATE = 'places';
-
-function stamp() {
-  const d = new Date();
-  const two = (n: number) => String(n).padStart(2, '0');
-  return `${d.getUTCFullYear()}${two(d.getUTCMonth() + 1)}${two(d.getUTCDate())}-${two(d.getUTCHours())}${two(d.getUTCMinutes())}${two(d.getUTCSeconds())}`;
-}
-
-/** When a copy was made, from its name. */
-function stampOf(name: string) {
-  const m = /(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})/.exec(name);
-  return m ? Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6]) : 0;
-}
 
 /** Words for a failure at a place. The shell has already said what kind it was; the desktop's comes as bare text. */
 export function placeProblem(failure: any): string {
@@ -246,11 +233,11 @@ class Places {
   /**
    * Whether a place answers with the details typed, before it is saved. Makes the folder there when
    * it is missing. Hands back the place with anything the connection taught, such as an SFTP
-   * server's key, or throws with why it does not work.
+   * server's key, or throws with why it does not work. Network features stay as they are: only a
+   * place that is saved turns them on.
    */
   async check(place: Place): Promise<Place> {
     if (place.kind === 'folder') return place;
-    prefs.set('network_allowed', true);
     const shell = host().places!;
     // Under an id of its own: what it learns belongs to these details, not to the ones saved.
     const id = crypto.randomUUID();
@@ -259,8 +246,8 @@ class Places {
     try {
       const trial = { ...place, id };
       // A key for S3 may be limited to the folder, which only the listing asks about.
-      if (place.kind === 's3') await shell.list(trial);
-      else await shell.ready(trial);
+      if (place.kind === 's3') await shell.list(trial, true);
+      else await shell.ready(trial, true);
     } finally {
       this.learned.delete(id);
     }
@@ -319,7 +306,7 @@ class Places {
     try {
       this.guard(place);
       const payload = await pass.bundle();
-      const name = `${PREFIX}${stamp()}${EXTENSION}`;
+      const name = copyName(new Date());
       await shell.write(place, name, payload);
       const listed = await shell.list(place);
       const stored = listed.find((f) => f.name === name);
@@ -328,8 +315,7 @@ class Places {
       if (back.length !== payload.length || !back.every((b, i) => b === payload[i]) || !(await bundleLooksRight(back))) {
         throw new Error('The copy could not be read back.');
       }
-      const ours = listed.filter((f) => f.name.startsWith(PREFIX) && f.name.endsWith(EXTENSION)).sort((a, b) => (a.name > b.name ? -1 : 1));
-      for (const old of ours.slice(this.keep)) if (old.name !== name) await shell.remove(place, old);
+      for (const old of outdated(listed, name, this.keep)) await shell.remove(place, old);
       this.note(place.id, null, true);
       return null;
     } catch (failure) {
@@ -342,11 +328,7 @@ class Places {
   /** The copies at a place, newest first. */
   async copies(place: Place): Promise<PlaceFile[]> {
     this.guard(place);
-    const all = await host().places!.list(place);
-    return all
-      .filter((f) => f.name.startsWith(PREFIX) && f.name.endsWith(EXTENSION))
-      .sort((a, b) => (a.name > b.name ? -1 : 1))
-      .map((f) => ({ ...f, modified_ms: f.modified_ms || stampOf(f.name) }));
+    return newestFirst(await host().places!.list(place));
   }
 
   read(place: Place, file: PlaceFile) {
@@ -433,7 +415,7 @@ class Places {
       const stamp = `${other.size}:${other.modified_ms}`;
       if (other.modified_ms && merged[other.name] === stamp) continue;
       try {
-        await pass.mergeCopy(await shell.read(place, other));
+        await pass.mergeCopy(await shell.read(place, other), `${place.id}/${other.name}`);
       } catch {
         // Some other vault's file.
       }
