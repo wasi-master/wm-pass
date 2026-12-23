@@ -697,3 +697,24 @@ fn common_values_ride_with_the_fields() {
     assert!(field("card", "issuer")["suggestions"].as_array().unwrap().contains(&json!("Visa")));
     assert!(field("login", "username").get("suggestions").is_none(), "a field without any leaves them out");
 }
+
+/// Android's `Base64` pads and uses `+` and `/`; the browser extension sends neither. A hash is
+/// 32 bytes, which always pads, so a strict reader would refuse every sign-in from one of them.
+#[test]
+fn a_passkey_signs_whichever_base64_the_shell_speaks() {
+    let mut s = Service::new(1);
+    let h = new_vault(&mut s);
+    for (handle, hash) in [
+        ("-_-_-_-_-_-_-_-_-_-_-w", "-_v7-_v7-_v7-_v7-_v7-_v7-_v7-_v7-_v7-_v7-_s"),
+        ("+/+/+/+/+/+/+/+/+/+/+w==", "+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/s="),
+    ] {
+        let made = json_of(&call(&mut s, "passkey.create", h, json!({
+            "rp_id": "example.com", "rp_name": "Example", "user_handle": handle, "user_name": "me", "origin_host": "example.com",
+        })));
+        let signed = json_of(&call(&mut s, "passkey.sign", h, json!({
+            "id": made["id"], "credential_id": made["credential_id"], "client_data_hash": hash, "origin_host": "example.com",
+        })));
+        assert_eq!(signed["user_handle"], "-_-_-_-_-_-_-_-_-_-_-w");
+        assert_eq!(signed["credential_id"], made["credential_id"]);
+    }
+}

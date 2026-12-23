@@ -350,8 +350,12 @@ private fun SecurityScreen() {
     var refresh by remember { mutableStateOf(0) }
     // Read again each time this page comes back, as from a browser's own settings.
     var browsers by remember { mutableStateOf<List<com.wasimaster.wmpass.system.BrowserAutofill.Browser>>(emptyList()) }
+    var passkeysChosen by remember { mutableStateOf<Boolean?>(null) }
     val browserScope = androidx.compose.runtime.rememberCoroutineScope()
     androidx.lifecycle.compose.LifecycleResumeEffect(Unit) {
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            passkeysChosen = com.wasimaster.wmpass.system.PasskeyService.chosen(context)
+        }
         browserScope.launch { browsers = com.wasimaster.wmpass.system.BrowserAutofill.browsers(context) }
         onPauseOrDispose { }
     }
@@ -535,6 +539,20 @@ private fun SecurityScreen() {
                                 .setData(android.net.Uri.parse("package:${context.packageName}")),
                         )
                     }
+                }
+            }
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                item {
+                    NavRow(
+                        "Passkeys",
+                        when (passkeysChosen) {
+                            true -> "Apps and browsers can save and use passkeys here"
+                            false -> "Off. Turn WM Pass on as a passkey provider"
+                            null -> "Choose WM Pass as a passkey provider"
+                        },
+                        icon = PassIcons.KeyVertical,
+                        info = Help.info("action.passkey_provider"),
+                    ) { com.wasimaster.wmpass.system.PasskeyService.openSetting(context) }
                 }
             }
             // Chrome and the browsers built on it fill from their own password manager until told

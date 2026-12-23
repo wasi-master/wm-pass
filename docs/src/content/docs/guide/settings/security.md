@@ -617,7 +617,7 @@ Autofill, WM Keyboard and the watch get nothing while the vault is locked. Autof
 
 A panic app can lock or wipe the vault at any time.
 
-See also [Autofill service](/guide/settings/security/#action-autofill-service), [Let WM Keyboard fill](/guide/settings/security/#setting-keyboard-access), [Show on my watch](/guide/settings/security/#setting-wear-access), [When a panic app signals](/guide/settings/security/#setting-panic-action).
+See also [Autofill service](/guide/settings/security/#action-autofill-service), [Passkeys](/guide/settings/security/#action-passkey-provider), [Let WM Keyboard fill](/guide/settings/security/#setting-keyboard-access), [Show on my watch](/guide/settings/security/#setting-wear-access), [When a panic app signals](/guide/settings/security/#setting-panic-action).
 
 <a id="setting-autofill-inline"></a>
 
@@ -796,7 +796,7 @@ Opens Android's prompt to make WM Pass this phone's autofill service, so it can 
 
 Tap a username or password field in another app and WM Pass offers up to six matching logins, and **Search WM Pass** for any other. While the vault is locked it offers **Unlock WM Pass** instead.
 
-With fingerprint unlock set up, tapping **Unlock WM Pass** brings up only the fingerprint prompt, over the app you are in. **Use password** opens the door instead. The same goes for a passkey, and the fingerprint that opened the vault also approves the sign-in.
+With fingerprint unlock set up, tapping **Unlock WM Pass** brings up only the fingerprint prompt, over the app you are in. **Use password** opens the door instead. The same goes for a passkey.
 
 Nothing leaves the vault until you tap a suggestion. WM Pass then fills the username, the password and a one-time code if the screen has a box for it. A time-based code with no box on the screen is copied to the clipboard, for a site that asks on the next one.
 
@@ -807,6 +807,28 @@ Apps are matched by package name and signing certificate, not by name. Sites are
 Only a browser WM Pass knows can vouch for the web address it shows. When any other app reports one, such as a page inside its own window, WM Pass names that app and asks **Fill it** or **Do not fill**.
 
 See also [Inline suggestions](/guide/settings/security/#setting-autofill-inline), [Offer to save passwords](/guide/settings/security/#setting-autofill-save), [Filling logins](/guide/how-it-works/#feature-autofill), [Passkeys](/guide/how-it-works/#feature-passkeys), [Let WM Keyboard fill](/guide/settings/security/#setting-keyboard-access), [Browsers](/guide/settings/security/#action-browser-autofill).
+
+<a id="action-passkey-provider"></a>
+
+## Passkeys
+
+*Only in Android.*
+
+Says whether this phone offers WM Pass when an app or a browser asks for a passkey, and opens the phone's own page for turning it on.
+
+#### How it works
+
+On that page, turn WM Pass on. Android calls it the passwords, passkeys and accounts page, or something close to that, and it lets you keep more than one provider on.
+
+After that, a site that offers to make a passkey shows WM Pass as a place to save it, and signing in shows the passkeys this vault has for that site.
+
+While the vault is locked the phone offers **Unlock WM Pass**, and your passkeys for the site follow once it is open.
+
+#### Limits
+
+The row is there on Android 14 and later only, since older versions let no app but Google's keep passkeys.
+
+See also [Autofill service](/guide/settings/security/#action-autofill-service).
 
 <a id="action-browser-autofill"></a>
 

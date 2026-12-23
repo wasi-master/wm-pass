@@ -859,6 +859,7 @@ internal val SearchIndex = listOf(
     Found("Decoy vault", "Security", "settings/security", "duress hidden"),
     Found("Emergency kit", "Security", "settings/security", "shamir trusted"),
     Found("Autofill service", "Security", "settings/security"),
+    Found("Passkeys", "Security", "settings/security", "webauthn fido passwordless provider"),
     Found("Inline suggestions", "Security", "settings/security", "autofill keyboard chips"),
     Found("Offer to save passwords", "Security", "settings/security", "autofill"),
     Found("Backups", "Backups", "settings/backup", "webdav s3 sftp restore schedule"),

@@ -2494,9 +2494,7 @@ impl Service {
                 if !passkey::rp_id_allowed(&a.origin_host, &a.rp_id) {
                     return Err(invalid("this site may not use that passkey domain"));
                 }
-                let handle = B64
-                    .decode(&a.user_handle)
-                    .map_err(|_| invalid("bad user handle"))?;
+                let handle = base64_decode(&a.user_handle)?;
                 let created = passkey::create(
                     &a.rp_id,
                     &a.rp_name,
@@ -2565,7 +2563,7 @@ impl Service {
                         out.push(json!({
                             "id": entry.id,
                             "title": entry.common.title.v,
-                            "credential_id": key.credential_id,
+                            "credential_id": passkey::credential_id_from_bitwarden(&key.credential_id),
                             "user_name": key.user_name,
                             "rp_id": key.rp_id,
                         }));
@@ -2584,15 +2582,13 @@ impl Service {
                     origin_host: String,
                 }
                 let a: A = parse(call.args)?;
-                let hash: [u8; 32] = B64
-                    .decode(&a.client_data_hash)
-                    .map_err(|_| invalid("bad hash"))?
+                let hash: [u8; 32] = base64_decode(&a.client_data_hash)?
                     .try_into()
                     .map_err(|_| invalid("bad hash"))?;
                 let key = session
                     .entry(&a.id)?
                     .login()
-                    .and_then(|l| l.passkeys.v.iter().find(|k| k.credential_id == a.credential_id))
+                    .and_then(|l| l.passkeys.v.iter().find(|k| passkey::credential_id_from_bitwarden(&k.credential_id) == a.credential_id))
                     .ok_or_else(|| invalid("no such passkey"))?
                     .clone();
                 if !passkey::rp_id_allowed(&a.origin_host, &key.rp_id) {

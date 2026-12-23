@@ -38,7 +38,7 @@ export const android = [
       'Autofill, WM Keyboard and the watch get nothing while the vault is locked. Autofill can ask for your fingerprint over the app you are in, or bring up the door; the keyboard and the watch cannot.',
       'A panic app can lock or wipe the vault at any time.',
     ],
-    related: ['action.autofill_service', 'setting.keyboard_access', 'setting.wear_access', 'setting.panic_action'],
+    related: ['action.autofill_service', 'action.passkey_provider', 'setting.keyboard_access', 'setting.wear_access', 'setting.panic_action'],
   },
   {
     id: 'setting.autofill_inline',
@@ -202,7 +202,7 @@ export const android = [
     what: 'Opens Android\'s prompt to make WM Pass this phone\'s autofill service, so it can fill logins in other apps and in browsers.',
     how: [
       'Tap a username or password field in another app and WM Pass offers up to six matching logins, and **Search WM Pass** for any other. While the vault is locked it offers **Unlock WM Pass** instead.',
-      'With fingerprint unlock set up, tapping **Unlock WM Pass** brings up only the fingerprint prompt, over the app you are in. **Use password** opens the door instead. The same goes for a passkey, and the fingerprint that opened the vault also approves the sign-in.',
+      'With fingerprint unlock set up, tapping **Unlock WM Pass** brings up only the fingerprint prompt, over the app you are in. **Use password** opens the door instead. The same goes for a passkey.',
       'Nothing leaves the vault until you tap a suggestion. WM Pass then fills the username, the password and a one-time code if the screen has a box for it. A time-based code with no box on the screen is copied to the clipboard, for a site that asks on the next one.',
       'Apps are matched by package name and signing certificate, not by name. Sites are matched by web address.',
     ],
@@ -210,6 +210,23 @@ export const android = [
     related: ['setting.autofill_inline', 'setting.autofill_save', 'feature.autofill', 'feature.passkeys', 'setting.keyboard_access', 'action.browser_autofill'],
     docs: '/apps/android/',
     words: 'autofill fill service password manager default provider',
+  },
+  {
+    id: 'action.passkey_provider',
+    kind: 'action',
+    title: 'Passkeys',
+    page: 'security',
+    shells: ['android'],
+    what: 'Says whether this phone offers WM Pass when an app or a browser asks for a passkey, and opens the phone\'s own page for turning it on.',
+    how: [
+      'On that page, turn WM Pass on. Android calls it the passwords, passkeys and accounts page, or something close to that, and it lets you keep more than one provider on.',
+      'After that, a site that offers to make a passkey shows WM Pass as a place to save it, and signing in shows the passkeys this vault has for that site.',
+      'While the vault is locked the phone offers **Unlock WM Pass**, and your passkeys for the site follow once it is open.',
+    ],
+    caveats: 'The row is there on Android 14 and later only, since older versions let no app but Google\'s keep passkeys.',
+    related: ['feature.passkeys', 'action.autofill_service'],
+    docs: '/apps/android/',
+    words: 'passkey provider webauthn fido passwordless credential manager',
   },
   {
     id: 'action.browser_autofill',

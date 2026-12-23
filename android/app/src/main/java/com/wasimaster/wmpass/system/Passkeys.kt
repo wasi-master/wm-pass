@@ -1,13 +1,14 @@
 package com.wasimaster.wmpass.system
 
 import android.app.PendingIntent
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.CancellationSignal
 import android.os.OutcomeReceiver
-import android.util.Base64
 import androidx.annotation.RequiresApi
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
@@ -42,6 +43,8 @@ import androidx.credentials.exceptions.CreateCredentialCancellationException
 import androidx.credentials.exceptions.CreateCredentialException
 import androidx.credentials.exceptions.GetCredentialCancellationException
 import androidx.credentials.exceptions.GetCredentialException
+import androidx.credentials.exceptions.domerrors.InvalidStateError
+import androidx.credentials.exceptions.publickeycredential.CreatePublicKeyCredentialDomException
 import androidx.credentials.provider.AuthenticationAction
 import androidx.credentials.provider.BeginCreateCredentialRequest
 import androidx.credentials.provider.BeginCreateCredentialResponse
@@ -63,29 +66,12 @@ import com.wasimaster.wmpass.ui.parts.PrimaryButton
 import com.wasimaster.wmpass.ui.parts.QuietButton
 import com.wasimaster.wmpass.ui.theme.palette
 import java.net.URI
-import java.security.MessageDigest
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.add
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
-import kotlinx.serialization.json.put
-import kotlinx.serialization.json.putJsonArray
-import kotlinx.serialization.json.putJsonObject
-
-private fun b64url(bytes: ByteArray) = Base64.encodeToString(bytes, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
-private fun fromB64url(text: String) = Base64.decode(text, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
-private fun std(bytes: ByteArray) = Base64.encodeToString(bytes, Base64.NO_WRAP)
-private fun fromStd(text: String) = Base64.decode(text, Base64.DEFAULT)
-
-/** Where a request says it comes from, and whether that can be believed. */
-private class Origin(val origin: String, val host: String?, val verified: Boolean)
 
 @RequiresApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
 private fun originOf(context: Context, info: CallingAppInfo): Origin {
@@ -97,7 +83,35 @@ private fun originOf(context: Context, info: CallingAppInfo): Origin {
     // Anything else speaks for itself only, as the platform's own origin format does.
     val cert = Trust.certOf(context, info.packageName).orEmpty()
     val raw = cert.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
-    return Origin("android:apk-key-hash:${b64url(raw)}", null, false)
+    return Origin("android:apk-key-hash:${PasskeyCalls.b64url(raw)}", null, false)
+}
+
+/** Request codes for the intents handed out, so two answers never share one. */
+private val codes = AtomicInteger(500)
+
+@RequiresApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
+private fun Context.passkeyIntent(action: String, extras: Bundle = Bundle()): PendingIntent = PendingIntent.getActivity(
+    this,
+    codes.getAndIncrement(),
+    Intent(this, PasskeyActivity::class.java).setAction(action).putExtras(extras).setPackage(packageName),
+    PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+)
+
+/** The passkeys an open vault has for a request, as rows for the system's sheet. */
+@RequiresApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
+private suspend fun Context.passkeyRows(request: BeginGetCredentialRequest): List<CredentialEntry> {
+    val origin = request.callingAppInfo?.let { originOf(this, it) }
+    return request.beginGetCredentialOptions.filterIsInstance<BeginGetPublicKeyCredentialOption>().flatMap { option ->
+        val ask = PasskeyCalls.parseGet(option.requestJson, origin?.host) ?: return@flatMap emptyList()
+        PasskeyCalls.matching(ask, origin).map { key ->
+            val extras = Bundle().apply {
+                putString(PasskeyService.EXTRA_ENTRY, key.entry)
+                putString(PasskeyService.EXTRA_CREDENTIAL, key.credential)
+            }
+            // The row refuses an empty name.
+            PublicKeyCredentialEntry(this, key.name.ifEmpty { ask.rpId }, passkeyIntent(PasskeyService.ACTION_GET, extras), option)
+        }
+    }
 }
 
 /**
@@ -107,27 +121,23 @@ private fun originOf(context: Context, info: CallingAppInfo): Origin {
 @RequiresApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
 class PasskeyService : CredentialProviderService() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private var code = 500
 
-    private fun pending(action: String, extras: Bundle = Bundle()): PendingIntent = PendingIntent.getActivity(
-        this,
-        code++,
-        Intent(this, PasskeyActivity::class.java).setAction(action).putExtras(extras).setPackage(packageName),
-        PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-    )
+    override fun onDestroy() {
+        scope.cancel()
+        super.onDestroy()
+    }
 
     override fun onBeginCreateCredentialRequest(
         request: BeginCreateCredentialRequest,
         cancellationSignal: CancellationSignal,
         callback: OutcomeReceiver<BeginCreateCredentialResponse, CreateCredentialException>,
     ) {
-        if (request !is BeginCreatePublicKeyCredentialRequest) {
-            callback.onResult(BeginCreateCredentialResponse())
-            return
+        // A site that takes no key of the kind WM Pass makes is left to the other providers.
+        val ask = (request as? BeginCreatePublicKeyCredentialRequest)?.let { create ->
+            PasskeyCalls.parseCreate(create.requestJson, create.callingAppInfo?.let { originOf(this, it) }?.host)
         }
-        callback.onResult(
-            BeginCreateCredentialResponse(listOf(CreateEntry("WM Pass", pending(ACTION_CREATE)))),
-        )
+        val entries = if (ask?.takesEs256 == true) listOf(CreateEntry("WM Pass", passkeyIntent(ACTION_CREATE))) else emptyList()
+        callback.onResult(BeginCreateCredentialResponse(entries))
     }
 
     override fun onBeginGetCredentialRequest(
@@ -137,39 +147,11 @@ class PasskeyService : CredentialProviderService() {
     ) {
         if (Pass.state.value !is LockState.Unlocked) {
             callback.onResult(
-                BeginGetCredentialResponse(authenticationActions = listOf(AuthenticationAction("Unlock WM Pass", pending(ACTION_UNLOCK)))),
+                BeginGetCredentialResponse(authenticationActions = listOf(AuthenticationAction("Unlock WM Pass", passkeyIntent(ACTION_UNLOCK)))),
             )
             return
         }
-        scope.launch {
-            val entries = mutableListOf<CredentialEntry>()
-            val info = request.callingAppInfo
-            for (option in request.beginGetCredentialOptions) {
-                if (option !is BeginGetPublicKeyCredentialOption) continue
-                val rp = runCatching { Json.parseToJsonElement(option.requestJson).jsonObject["rpId"]?.jsonPrimitive?.content }.getOrNull() ?: continue
-                val origin = info?.let { originOf(this@PasskeyService, it) }
-                val rows = runCatching {
-                    Pass.plainCall("passkey.list") {
-                        put("rp_id", rp)
-                        put("origin_host", origin?.host ?: rp)
-                    }.json.jsonArray
-                }.getOrNull().orEmpty()
-                rows.forEach { row ->
-                    val fields = row.jsonObject
-                    val extras = Bundle().apply {
-                        putString(EXTRA_ENTRY, fields["id"]!!.jsonPrimitive.content)
-                        putString(EXTRA_CREDENTIAL, fields["credential_id"]!!.jsonPrimitive.content)
-                    }
-                    entries += PublicKeyCredentialEntry(
-                        this@PasskeyService,
-                        fields["user_name"]?.jsonPrimitive?.contentOrNull.orEmpty().ifEmpty { fields["title"]!!.jsonPrimitive.content },
-                        pending(ACTION_GET, extras),
-                        option,
-                    )
-                }
-            }
-            callback.onResult(BeginGetCredentialResponse(entries))
-        }
+        scope.launch { callback.onResult(BeginGetCredentialResponse(passkeyRows(request))) }
     }
 
     override fun onClearCredentialStateRequest(
@@ -186,6 +168,19 @@ class PasskeyService : CredentialProviderService() {
         const val ACTION_UNLOCK = "com.wasimaster.wmpass.PASSKEY_UNLOCK"
         const val EXTRA_ENTRY = "entry"
         const val EXTRA_CREDENTIAL = "credential"
+
+        /** Whether the phone asks WM Pass for passkeys. Null when the phone will not say. */
+        fun chosen(context: Context): Boolean? = runCatching {
+            context.getSystemService(android.credentials.CredentialManager::class.java)
+                .isEnabledCredentialProviderService(ComponentName(context, PasskeyService::class.java))
+        }.getOrNull()
+
+        /** Opens the phone's own page for choosing passkey providers. False when it has none to open. */
+        fun openSetting(context: Context): Boolean = runCatching {
+            // Settings.ACTION_CREDENTIAL_PROVIDER, which got its public name only in Android 15.
+            context.startActivity(Intent("android.settings.CREDENTIAL_PROVIDER").setData(Uri.parse("package:${context.packageName}")))
+            true
+        }.getOrDefault(false)
     }
 }
 
@@ -203,8 +198,10 @@ class PasskeyActivity : SecureActivity() {
             when (intent.action) {
                 PasskeyService.ACTION_CREATE -> CreateStep()
                 PasskeyService.ACTION_GET -> GetStep()
+                // The vault is open now, so the sheet that asked gets the passkeys it could not have before.
                 else -> LaunchedEffect(Unit) {
-                    val response = BeginGetCredentialResponse()
+                    val request = PendingIntentHandler.retrieveBeginGetCredentialRequest(intent)
+                    val response = BeginGetCredentialResponse(request?.let { passkeyRows(it) }.orEmpty())
                     val out = Intent()
                     PendingIntentHandler.setBeginGetCredentialResponse(out, response)
                     setResult(RESULT_OK, out)
@@ -214,8 +211,12 @@ class PasskeyActivity : SecureActivity() {
         }
     }
 
-    /** Asks the phone to confirm the person, then runs [then] with whether it did. */
-    private fun verifyPerson(title: String, then: (Boolean) -> Unit) {
+    /**
+     * Asks the phone to confirm the person, then runs [then] with whether it could. A phone with
+     * no lock set up has nothing to ask with, and the site is told so. Someone who waves the
+     * check away has said no, which is [refused] and never a sign-in without it.
+     */
+    private fun verifyPerson(title: String, refused: () -> Unit, then: (Boolean) -> Unit) {
         // The fingerprint that opened the vault for this very request was the check.
         if (justVerified) return then(true)
         val can = BiometricManager.from(this).canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG or BiometricManager.Authenticators.DEVICE_CREDENTIAL)
@@ -225,7 +226,7 @@ class PasskeyActivity : SecureActivity() {
             mainExecutor,
             object : BiometricPrompt.AuthenticationCallback() {
                 override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) = then(true)
-                override fun onAuthenticationError(errorCode: Int, errString: CharSequence) = then(false)
+                override fun onAuthenticationError(errorCode: Int, errString: CharSequence) = refused()
             },
         ).authenticate(
             BiometricPrompt.PromptInfo.Builder()
@@ -235,17 +236,17 @@ class PasskeyActivity : SecureActivity() {
         )
     }
 
-    private fun clientData(kind: String, challenge: String, origin: String): ByteArray =
-        buildJsonObject {
-            put("type", kind)
-            put("challenge", challenge)
-            put("origin", origin)
-            put("crossOrigin", false)
-        }.toString().toByteArray()
-
     private fun cancelCreate() {
         val out = Intent()
         PendingIntentHandler.setCreateCredentialException(out, CreateCredentialCancellationException("Not approved"))
+        setResult(RESULT_OK, out)
+        finish()
+    }
+
+    /** Tells the site this account has a passkey here already, which it asked not to double. */
+    private fun answerAlreadyHeld() {
+        val out = Intent()
+        PendingIntentHandler.setCreateCredentialException(out, CreatePublicKeyCredentialDomException(InvalidStateError(), "A passkey for this account is already here"))
         setResult(RESULT_OK, out)
         finish()
     }
@@ -263,22 +264,35 @@ class PasskeyActivity : SecureActivity() {
         val scope = rememberCoroutineScope()
         val request = remember { PendingIntentHandler.retrieveProviderCreateCredentialRequest(intent) }
         val call = request?.callingRequest as? CreatePublicKeyCredentialRequest
-        if (request == null || call == null) {
+        val origin = remember { request?.let { originOf(this, it.callingAppInfo) } }
+        val ask = remember { call?.let { PasskeyCalls.parseCreate(it.requestJson, origin?.host) } }
+        if (request == null || origin == null || ask == null) {
             LaunchedEffect(Unit) { cancelCreate() }
             return
         }
-        val json = remember { Json.parseToJsonElement(call.requestJson).jsonObject }
-        val rp = json["rp"]!!.jsonObject
-        val rpId = rp["id"]?.jsonPrimitive?.content.orEmpty()
-        val user = json["user"]!!.jsonObject
-        val origin = remember { originOf(this, request.callingAppInfo) }
+        val rpId = ask.rpId
         val app = remember { Trust.labelOf(this, request.callingAppInfo.packageName) }
         var error by remember { mutableStateOf<String?>(null) }
+        var held by remember { mutableStateOf<Boolean?>(null) }
+        LaunchedEffect(Unit) { held = PasskeyCalls.alreadyHeld(ask, origin) }
+        // A moment's look in the vault, before the sheet says which of the two it is.
+        if (held == null) return
+        if (held == true) {
+            Sheet {
+                Text("You already have a passkey for $rpId", color = colors.text, style = MaterialTheme.typography.titleLarge)
+                Spacer(Modifier.height(6.dp))
+                Text("It is in this vault, and $rpId asked not to be given a second one. Sign in with the one you have.", color = colors.textMid, style = MaterialTheme.typography.bodyMedium)
+                Spacer(Modifier.height(18.dp))
+                PrimaryButton("OK", Modifier.fillMaxWidth()) { answerAlreadyHeld() }
+            }
+            return
+        }
         Sheet {
             Text("Save a passkey for $rpId?", color = colors.text, style = MaterialTheme.typography.titleLarge)
             Spacer(Modifier.height(6.dp))
             Text(
-                listOf(user["name"]?.jsonPrimitive?.content.orEmpty(), if (origin.verified) "Asked by $app" else "$app is asking, and only it can say it belongs to $rpId").joinToString("\n"),
+                listOf(ask.userName, if (origin.verified) "Asked by $app" else "$app is asking, and only it can say it belongs to $rpId")
+                    .filter { it.isNotEmpty() }.joinToString("\n"),
                 color = colors.textMid,
                 style = MaterialTheme.typography.bodyMedium,
             )
@@ -288,38 +302,13 @@ class PasskeyActivity : SecureActivity() {
             }
             Spacer(Modifier.height(18.dp))
             PrimaryButton("Save passkey", Modifier.fillMaxWidth()) {
-                verifyPerson("Save a passkey for $rpId") { verified ->
+                // Waving the check away leaves the sheet up, to try again or say no.
+                verifyPerson("Save a passkey for $rpId", refused = {}) { verified ->
                     scope.launch {
                         try {
-                            val reply = Pass.plainCall("passkey.create") {
-                                put("rp_id", rpId)
-                                put("rp_name", rp["name"]?.jsonPrimitive?.content.orEmpty())
-                                put("user_handle", std(fromB64url(user["id"]!!.jsonPrimitive.content)))
-                                put("user_name", user["name"]?.jsonPrimitive?.content.orEmpty())
-                                put("user_verified", verified)
-                                put("origin_host", origin.host ?: rpId)
-                            }.obj
-                            Pass.flush()
-                            val challenge = json["challenge"]!!.jsonPrimitive.content
-                            val data = clientData("webauthn.create", challenge, origin.origin)
-                            val credential = b64url(fromStd(reply["credential_id"]!!.jsonPrimitive.content))
-                            val response = buildJsonObject {
-                                put("id", credential)
-                                put("rawId", credential)
-                                put("type", "public-key")
-                                put("authenticatorAttachment", "platform")
-                                putJsonObject("clientExtensionResults") {}
-                                putJsonObject("response") {
-                                    put("clientDataJSON", b64url(data))
-                                    put("attestationObject", b64url(fromStd(reply["attestation_object"]!!.jsonPrimitive.content)))
-                                    put("authenticatorData", b64url(fromStd(reply["authenticator_data"]!!.jsonPrimitive.content)))
-                                    put("publicKey", b64url(fromStd(reply["public_key_der"]!!.jsonPrimitive.content)))
-                                    put("publicKeyAlgorithm", -7)
-                                    putJsonArray("transports") { add("internal") }
-                                }
-                            }
+                            val response = PasskeyCalls.create(ask, origin, verified)
                             val out = Intent()
-                            PendingIntentHandler.setCreateCredentialResponse(out, CreatePublicKeyCredentialResponse(response.toString()))
+                            PendingIntentHandler.setCreateCredentialResponse(out, CreatePublicKeyCredentialResponse(response))
                             setResult(RESULT_OK, out)
                             finish()
                         } catch (failure: NativeFailure) {
@@ -339,48 +328,24 @@ class PasskeyActivity : SecureActivity() {
         val scope = rememberCoroutineScope()
         val request = remember { PendingIntentHandler.retrieveProviderGetCredentialRequest(intent) }
         val option = request?.credentialOptions?.filterIsInstance<GetPublicKeyCredentialOption>()?.firstOrNull()
+        val origin = remember { request?.let { originOf(this, it.callingAppInfo) } }
+        val ask = remember { option?.let { PasskeyCalls.parseGet(it.requestJson, origin?.host) } }
         val entry = intent.getStringExtra(PasskeyService.EXTRA_ENTRY)
         val credential = intent.getStringExtra(PasskeyService.EXTRA_CREDENTIAL)
-        if (request == null || option == null || entry == null || credential == null) {
+        if (request == null || option == null || origin == null || ask == null || entry == null || credential == null) {
             LaunchedEffect(Unit) { cancelGet() }
             return
         }
-        val json = remember { Json.parseToJsonElement(option.requestJson).jsonObject }
-        val rpId = json["rpId"]?.jsonPrimitive?.content.orEmpty()
-        val origin = remember { originOf(this, request.callingAppInfo) }
+        val rpId = ask.rpId
         val app = remember { Trust.labelOf(this, request.callingAppInfo.packageName) }
         var error by remember { mutableStateOf<String?>(null) }
-        fun sign() {
-            verifyPerson("Sign in to $rpId") { verified ->
+        fun sign(refused: () -> Unit) {
+            verifyPerson("Sign in to $rpId", refused) { verified ->
                 scope.launch {
                     try {
-                        val challenge = json["challenge"]!!.jsonPrimitive.content
-                        val data = clientData("webauthn.get", challenge, origin.origin)
-                        val hash = option.clientDataHash ?: MessageDigest.getInstance("SHA-256").digest(data)
-                        val reply = Pass.plainCall("passkey.sign") {
-                            put("id", entry)
-                            put("credential_id", credential)
-                            put("client_data_hash", std(hash))
-                            put("user_verified", verified)
-                            put("origin_host", origin.host ?: rpId)
-                        }.obj
-                        Pass.flush()
-                        val id = b64url(fromStd(reply["credential_id"]!!.jsonPrimitive.content))
-                        val response = buildJsonObject {
-                            put("id", id)
-                            put("rawId", id)
-                            put("type", "public-key")
-                            put("authenticatorAttachment", "platform")
-                            putJsonObject("clientExtensionResults") {}
-                            putJsonObject("response") {
-                                put("clientDataJSON", b64url(data))
-                                put("authenticatorData", b64url(fromStd(reply["authenticator_data"]!!.jsonPrimitive.content)))
-                                put("signature", b64url(fromStd(reply["signature"]!!.jsonPrimitive.content)))
-                                put("userHandle", b64url(fromStd(reply["user_handle"]!!.jsonPrimitive.content)))
-                            }
-                        }
+                        val response = PasskeyCalls.sign(ask, entry, credential, origin, option.clientDataHash, verified)
                         val out = Intent()
-                        PendingIntentHandler.setGetCredentialResponse(out, GetCredentialResponse(PublicKeyCredential(response.toString())))
+                        PendingIntentHandler.setGetCredentialResponse(out, GetCredentialResponse(PublicKeyCredential(response)))
                         setResult(RESULT_OK, out)
                         finish()
                     } catch (failure: NativeFailure) {
@@ -391,20 +356,22 @@ class PasskeyActivity : SecureActivity() {
         }
         // A browser vouches for the site, so the system's own sheet was approval enough to ask
         // for the check. An app vouching only for itself has to be named first.
-        if (origin.verified) {
-            LaunchedEffect(Unit) { sign() }
+        if (origin.verified && error == null) {
+            LaunchedEffect(Unit) { sign(refused = ::cancelGet) }
             return
         }
         Sheet {
-            Text("Sign in to $rpId from $app?", color = colors.text, style = MaterialTheme.typography.titleLarge)
-            Spacer(Modifier.height(6.dp))
-            Text("Only $app can say it belongs to $rpId. Go on only if you trust it.", color = colors.textMid, style = MaterialTheme.typography.bodyMedium)
+            Text(if (origin.verified) "Could not sign in to $rpId" else "Sign in to $rpId from $app?", color = colors.text, style = MaterialTheme.typography.titleLarge)
+            if (!origin.verified) {
+                Spacer(Modifier.height(6.dp))
+                Text("Only $app can say it belongs to $rpId. Go on only if you trust it.", color = colors.textMid, style = MaterialTheme.typography.bodyMedium)
+            }
             error?.let {
                 Spacer(Modifier.height(8.dp))
                 Text(it, color = colors.danger, style = MaterialTheme.typography.bodyMedium)
             }
             Spacer(Modifier.height(18.dp))
-            PrimaryButton("Sign in", Modifier.fillMaxWidth()) { sign() }
+            PrimaryButton(if (origin.verified) "Try again" else "Sign in", Modifier.fillMaxWidth()) { sign(refused = {}) }
             Spacer(Modifier.height(10.dp))
             QuietButton("Not now", Modifier.fillMaxWidth()) { cancelGet() }
         }
