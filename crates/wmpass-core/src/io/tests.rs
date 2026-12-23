@@ -152,7 +152,7 @@ fn bitwarden_json_all_kinds() {
        "passwordHistory":[{"lastUsedDate":"2020","password":"older"}],
        "login":{"username":"me","password":"pw","totp":"otpauth://totp/x?secret=JBSWY3DPEHPK3PXP",
          "uris":[{"uri":"https://a.example"}],
-         "fido2Credentials":[{"credentialId":"cid","rpId":"a.example","rpName":"A","userHandle":"uh","userName":"me","keyValue":"pk","counter":"3"}]}},
+         "fido2Credentials":[{"credentialId":"a36f3d35-5dae-4d07-8b24-f89e11082090","rpId":"a.example","rpName":"A","userHandle":"uh","userName":"me","keyValue":"pk","counter":"3"}]}},
       {"type":2,"name":"Plan","notes":"body","secureNote":{"type":0}},
       {"type":3,"name":"Visa","card":{"cardholderName":"Me","brand":"Visa","number":"4111","expMonth":"1","expYear":"2030","code":"123"}},
       {"type":4,"name":"Me","identity":{"firstName":"A","lastName":"B","passportNumber":"P1","city":"Dhaka"}},
@@ -165,6 +165,7 @@ fn bitwarden_json_all_kinds() {
     assert_eq!(mail.folder.as_deref(), Some("Work"));
     let login = mail.entry.login().unwrap();
     assert_eq!(login.passkeys.v[0].rp_id, "a.example");
+    assert_eq!(login.passkeys.v[0].credential_id, "o289NV2uTQeLJPieEQggkA");
     assert_eq!(login.passkeys.v[0].counter, 3);
     assert_eq!(mail.entry.history[0].value.expose(), "older");
     assert!(matches!(
