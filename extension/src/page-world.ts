@@ -35,7 +35,7 @@ export {};
       window.postMessage({ wmpassAsk: id, op, options }, location.origin);
     });
 
-  const makeCredential = (idText: string, response: object) => {
+  const makeCredential = (idText: string, response: object, responseJson: object) => {
     const rawId = fromB64Url(idText);
     const credential: any = {
       id: idText,
@@ -44,7 +44,8 @@ export {};
       authenticatorAttachment: 'platform',
       response,
       getClientExtensionResults: () => ({}),
-      toJSON: () => ({ id: idText, rawId: idText, type: 'public-key', authenticatorAttachment: 'platform', clientExtensionResults: {} }),
+      // Many sites send this to their server as it is, so the response has to be in it.
+      toJSON: () => ({ id: idText, rawId: idText, type: 'public-key', authenticatorAttachment: 'platform', clientExtensionResults: {}, response: responseJson }),
     };
     if (typeof PublicKeyCredential !== 'undefined') Object.setPrototypeOf(credential, PublicKeyCredential.prototype);
     return credential;
@@ -68,6 +69,11 @@ export {};
       authenticatorData: fromB64Url(answer.authenticator_data),
       signature: fromB64Url(answer.signature),
       userHandle: answer.user_handle ? fromB64Url(answer.user_handle) : null,
+    }, {
+      clientDataJSON: answer.clientData,
+      authenticatorData: answer.authenticator_data,
+      signature: answer.signature,
+      ...(answer.user_handle ? { userHandle: answer.user_handle } : {}),
     });
   };
 
@@ -79,6 +85,7 @@ export {};
       rp: key.rp,
       user: { id: toB64Url(key.user.id as ArrayBuffer), name: key.user.name, displayName: key.user.displayName },
       pubKeyCredParams: key.pubKeyCredParams,
+      excludeCredentials: (key.excludeCredentials ?? []).map((c) => ({ id: toB64Url(c.id) })),
     });
     if (!answer || answer.fallback) return originalCreate(options);
     if (answer.cancelled) throw cancelled();
@@ -91,6 +98,13 @@ export {};
       getPublicKey: () => fromB64Url(answer.public_key_der),
       getPublicKeyAlgorithm: () => -7,
       getTransports: () => ['internal', 'hybrid'],
+    }, {
+      clientDataJSON: answer.clientData,
+      attestationObject: answer.attestation_object,
+      authenticatorData: answer.authenticator_data,
+      publicKey: answer.public_key_der,
+      publicKeyAlgorithm: -7,
+      transports: ['internal', 'hybrid'],
     });
   };
 })();

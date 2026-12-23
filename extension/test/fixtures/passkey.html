@@ -1,5 +1,5 @@
 <!doctype html><title>Passkey fixture</title>
-<button id="create">Create</button><button id="get">Sign in</button><pre id="out"></pre>
+<button id="create">Create</button><button id="get">Sign in</button><button id="again">Create a second</button><pre id="out"></pre>
 <script>
 const b = (n) => crypto.getRandomValues(new Uint8Array(n));
 let made = null, publicKey = null;
@@ -16,7 +16,15 @@ document.querySelector('#create').onclick = async () => {
     made = c.rawId;
     publicKey = c.response.getPublicKey();
     const client = JSON.parse(new TextDecoder().decode(c.response.clientDataJSON));
-    out.textContent = JSON.stringify({ created: true, type: client.type, origin: client.origin === location.origin, id: c.id.length });
+    const sent = JSON.parse(JSON.stringify(c)).response ?? {};
+    out.textContent = JSON.stringify({ created: true, type: client.type, origin: client.origin === location.origin, id: c.id.length, json: !!sent.clientDataJSON && !!sent.attestationObject });
+  } catch (e) { out.textContent = JSON.stringify({ error: e.name }); }
+};
+// The site names the passkey it has, so the request goes on to the browser, which this one aborts.
+document.querySelector('#again').onclick = async () => {
+  try {
+    await navigator.credentials.create({ signal: AbortSignal.timeout(1500), publicKey: { challenge: b(32), rp: { name: 'Fixture' }, user: { id: b(16), name: 'sample@example.com', displayName: 'Sample' }, pubKeyCredParams: [{ type: 'public-key', alg: -7 }], excludeCredentials: [{ type: 'public-key', id: made }] } });
+    out.textContent = JSON.stringify({ created: true });
   } catch (e) { out.textContent = JSON.stringify({ error: e.name }); }
 };
 document.querySelector('#get').onclick = async () => {
@@ -32,7 +40,7 @@ document.querySelector('#get').onclick = async () => {
     const good = await crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, key, raw(new Uint8Array(c.response.signature)), signed);
     const expected = btoa(String.fromCharCode(...challenge)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
     const rpHash = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(location.hostname)));
-    out.textContent = JSON.stringify({ signed: good, challenge: parsed.challenge === expected, origin: parsed.origin === location.origin, rp: rpHash.every((v, i) => v === auth[i]), uv: (auth[32] & 4) !== 0 });
+    out.textContent = JSON.stringify({ signed: good, challenge: parsed.challenge === expected, origin: parsed.origin === location.origin, rp: rpHash.every((v, i) => v === auth[i]), uv: (auth[32] & 4) !== 0, json: !!JSON.parse(JSON.stringify(c)).response?.signature });
   } catch (e) { out.textContent = JSON.stringify({ error: e.name, message: e.message }); }
 };
 </script>

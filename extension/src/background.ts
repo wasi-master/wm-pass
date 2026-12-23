@@ -315,7 +315,20 @@ async function passkey(sender: any, op: 'get' | 'create', options: any) {
   }
 
   const rpId = options.rp?.id ?? host;
-  if (!(options.pubKeyCredParams ?? []).some((p: any) => p.alg === -7)) return { fallback: true };
+  // An empty list asks for the defaults, and ES256 is one.
+  const kinds: any[] = options.pubKeyCredParams ?? [];
+  if (kinds.length && !kinds.some((p: any) => p.alg === -7)) return { fallback: true };
+  // The site names the passkeys this account has. With one of them here it wants no second from
+  // this vault, so the browser takes over and can still offer a security key or a phone.
+  const excluded: string[] = (options.excludeCredentials ?? []).map((c: any) => c.id);
+  if (excluded.length) {
+    try {
+      const held: any[] = engine('passkey.list', { rp_id: rpId, origin_host: host }).json;
+      if (held.some((k) => excluded.includes(k.credential_id))) return { fallback: true };
+    } catch {
+      return { fallback: true };
+    }
+  }
   const answer = await askInWindow({ op, site: host, rp: rpId, user: options.user?.name ?? '', choices: [] });
   if (!answer || !open) return { cancelled: true };
   const made = engine('passkey.create', {

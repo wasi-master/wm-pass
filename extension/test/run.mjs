@@ -274,6 +274,12 @@ const signedIn = await confirmed('Sign in', '#get');
 check('its signature verifies, without claiming verification', signedIn.signed === true && signedIn.challenge === true && signedIn.origin === true && signedIn.rp === true && signedIn.uv === false, JSON.stringify(signedIn));
 const verified = await confirmed('Sign in', '#get', true);
 check('the password makes it a verified signature', verified.signed === true && verified.uv === true, JSON.stringify(verified));
+check('what a site sends its server carries the response', created.json === true && signedIn.json === true, JSON.stringify([created.json, signedIn.json]));
+const pagesBefore = context.pages().length;
+await keyPage.click('#again');
+await keyPage.waitForFunction(() => document.querySelector('#out').textContent.length > 0, null, { timeout: 20_000 });
+const second = JSON.parse(await keyPage.locator('#out').textContent());
+check('a site that has this passkey gets no second one', !!second.error && context.pages().length === pagesBefore, JSON.stringify(second));
 await keyPage.close();
 
 // The popup as a page, for a look.
