@@ -37,7 +37,7 @@ export const tools = [
     what: 'Makes email addresses to give to sites instead of your real one. You can see which site passed an address on, and with a forwarding service, stop its mail without touching your inbox.',
     how: [
       'The first group works from the address you already have. It needs no service and no network.',
-      'The second group uses a forwarding service you have an account with. Each alias it makes is a new address that forwards to your real one, and you can switch any of them off.',
+      'The second group uses a forwarding service you have an account with. Each alias it makes is a new address that forwards to your real one, and you can switch any of them off, or delete it for good.',
     ],
     when: 'A plus tag is enough to see which site leaked or sold your address. A forwarding service is for when a site should never learn your real address at all.',
     figure: 'fig.alias',
@@ -191,8 +191,20 @@ export const tools = [
     what: 'The switch beside each alias. Off stops its mail reaching you; on starts it again.',
     how: 'The list reloads after each change, so it always shows what the service says.',
     caveats: 'SimpleLogin only offers a switch that flips the alias. If it was changed somewhere else since the page loaded, it can end up the other way: check the list after it reloads.',
-    related: ['group.aliases.services'],
+    related: ['group.aliases.services', 'action.alias_delete'],
     words: 'disable alias stop mail',
+  },
+  {
+    id: 'action.alias_delete',
+    kind: 'action',
+    title: 'Delete an alias',
+    page: 'aliases',
+    what: 'The bin beside each alias. It deletes the alias at the service, once you confirm, and mail to it stops.',
+    how: 'The service receives your API key and which alias to delete. The list reloads afterwards.',
+    when: 'For an alias nothing uses any more. If you may want its mail again, switch [[action.alias_forwarding|forwarding]] off instead.',
+    caveats: 'It cannot be undone here. A site that still has the address can no longer reach you through it, so change it there first.',
+    related: ['action.alias_forwarding', 'group.aliases.services'],
+    words: 'remove alias bin for good',
   },
   {
     id: 'action.use_alias',
@@ -217,7 +229,6 @@ export const tools = [
     kind: 'page',
     title: 'Disposable inbox',
     page: 'inbox',
-    shells: ['desktop', 'android'],
     what: 'Makes throwaway addresses on a mail service and keeps each one, with its mail, until you close it. For sign-ups that only need a confirmation mail.',
     why: 'Some sites want an address before they show you anything. A throwaway one keeps your own address, and your aliases, out of their lists.',
     how: [
@@ -255,7 +266,6 @@ export const tools = [
     kind: 'concept',
     title: 'mail.tm',
     page: 'inbox',
-    shells: ['desktop', 'android'],
     what: 'A free mailbox service. WM Pass makes a new account there for each address.',
     how: [
       'WM Pass asks api.mail.tm which domains it offers, then creates a mailbox with a random name and a random password, and signs in to it. Nothing about you is in either.',
@@ -269,7 +279,6 @@ export const tools = [
     kind: 'concept',
     title: 'Guerrilla Mail',
     page: 'inbox',
-    shells: ['desktop', 'android'],
     what: 'A free throwaway mail service that hands out an address with no account.',
     how: [
       'WM Pass asks api.guerrillamail.com for an address and gets a session key with it, which it sends with each check for new mail.',
@@ -284,7 +293,6 @@ export const tools = [
     kind: 'concept',
     title: 'Arrived',
     page: 'inbox',
-    shells: ['desktop', 'android'],
     what: 'The mail sent to this address, newest first. A dot marks what came in since you opened the page. Click one to read it.',
     how: [
       'The page asks the service for new mail every 8 seconds while it is open, and the refresh button asks now.',
@@ -309,13 +317,14 @@ export const tools = [
     kind: 'page',
     title: 'Username checker',
     page: 'usernames',
-    what: 'Asks a list of sites, all at once, whether a username is taken there.',
+    what: 'Asks a list of sites whether a username is taken there.',
     why: 'If you want the same name everywhere, this saves trying it on each site by hand.',
     how: [
       'For most sites, WM Pass asks for that name\'s public profile and reads whether one comes back.',
       'TikTok and Instagram only answer a browser. Their pages load in a hidden, private browser view that runs their scripts, may only load pages on that site, and keeps no cookies or storage afterwards. WM Pass reads only the text the page shows. They take turns, so their rows can be the last to fill in.',
       'X, Threads, Reddit and a few others refuse, or give the same answer for every name. They are listed under **Look for yourself**, with a link to the profile.',
-      'Each site you check learns the name you looked up. Nothing from your vault goes with it.',
+      'Several names, with spaces or commas between them, are checked in one go, up to ten. A chip for each shows how many sites it is free on.',
+      'Each site you check learns the names you looked up. Nothing from your vault goes with them.',
     ],
     when: 'Before you settle on a handle for a new account.',
     caveats: [
@@ -332,6 +341,13 @@ export const tools = [
           'A name can only be letters, digits, dots, dashes and underscores, up to 64 characters.',
         ],
       },
+      web: {
+        caveats: [
+          'TikTok and Instagram only answer a browser that runs their scripts, which a web page cannot do for them. Here they can only be checked by opening them.',
+          'A name can only be letters, digits, dots, dashes and underscores, up to 64 characters, since none of these sites allow others.',
+          'Needs [[setting.network_allowed]].',
+        ],
+      },
     },
   },
   {
@@ -339,8 +355,9 @@ export const tools = [
     kind: 'action',
     title: 'Check',
     page: 'usernames',
-    what: 'Asks every site about the name in the box at once. A bar shows how many have answered, and each row fills in as its answer comes.',
+    what: 'Asks every site about the names in the box, a few at a time. A bar shows how many have answered, and each row fills in as its answer comes.',
     how: [
+      'Type one name, or up to ten with spaces or commas between them. With several, a chip for each name shows how many sites it is free on, and clicking a chip lists that name\'s answer from every site.',
       '- *Free* means the site showed no profile under that name.',
       '- *Taken* means somebody has it.',
       '- *No clear answer* means the site said something WM Pass could not read.',
@@ -364,11 +381,12 @@ export const tools = [
       },
       extension: {
         how: [
+          'Type one name, or up to ten with spaces or commas between them. With several, a chip for each name shows how many sites it is free on, and clicking a chip lists that name\'s answer from every site.',
           '- *Free* means the site showed no profile under that name.',
           '- *Taken* means somebody has it.',
           '- *No clear answer* means the site said something WM Pass could not read.',
           'A site that refused or took too long says why on its own row, with a button to ask it again. Click any site to open that name\'s page there.',
-          'The desktop app answers one question from the extension at a time, so the rows fill in one after another.',
+          'Only TikTok and Instagram go through the desktop app, one at a time, so their rows can be the last to fill in.',
         ],
       },
     },

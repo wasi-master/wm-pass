@@ -51,7 +51,7 @@ The places that receive a copy each time a backup runs.
 
 #### How it works
 
-Each row shows when the last copy was made there, or what went wrong.
+Each row shows when the last copy was made there, or in red what went wrong.
 
 The backup button on a row makes a copy there now. Click the row itself to bring back a copy, change its details or stop using it.
 
@@ -243,7 +243,7 @@ See also [Merge a file](/guide/settings/backup/#action-backup-merge-file), [Wher
 
 ## Stop using it
 
-Forgets this place and its login on this device. Copies already there stay where they are.
+Forgets this place and its login on this device, for backups and for sync. Copies already there stay where they are.
 
 #### Limits
 
@@ -259,7 +259,7 @@ Makes a copy at every place on its own, every day or every week.
 
 #### How it works
 
-Scheduled copies run while the vault is locked too, since they only move the encrypted file. The newest copy is read back and checked before any older one is removed.
+Scheduled copies run while the vault is locked too, since they only move the encrypted file. The newest copy is read back and checked before any older one is removed. A place that fails is tried again within the hour, and less often if it keeps failing, while places that got their copy are left alone.
 
 #### What each choice does
 
@@ -274,6 +274,8 @@ Scheduled copies run while the vault is locked too, since they only move the enc
 WM Pass has to be running. With [Keep running in the tray](/guide/settings/desktop/#setting-close-to-tray) on, closing the window keeps it going. If a copy was due while WM Pass was not running, it is made soon after WM Pass starts.
 
 #### On Android
+
+Scheduled copies run while the vault is locked too, since they only move the encrypted file. The newest copy is read back and checked before any older one is removed. When a copy fails, Android tries again after a while.
 
 Android makes the copy in the background, without the app open. The system picks the moment, and waits while the battery is low.
 

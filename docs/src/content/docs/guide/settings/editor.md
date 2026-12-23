@@ -43,6 +43,7 @@ Most sections also open by themselves when they already hold something, so a sav
 - Security questions, for logins.
 - Organize, for the folder, tags, icon, color and favorite.
 - More details, for a type's less used fields, when [Fold less used fields](/guide/settings/editor/#setting-editor-fold-details) is on.
+- Files, links and reminder, for attachments, linked items and when to change the password.
 
 #### On Android
 
@@ -55,10 +56,10 @@ A section that already holds something is always shown, but it starts folded lik
 - Websites and apps, for logins.
 - One-time code, for logins and codes.
 - Notes, for every type except a note.
-- Custom fields, for fields you name yourself.
+- More fields, for fields you name yourself.
 - Security questions, for logins.
 - Organize, for the folder, tags, icon, color and favorite.
-- Other details, for a type's less used fields, when [Fold less used fields](/guide/settings/editor/#setting-editor-fold-details) is on.
+- More details, for a type's less used fields, when [Fold less used fields](/guide/settings/editor/#setting-editor-fold-details) is on.
 
 See also [Remember what I open](/guide/settings/editor/#setting-editor-remember), [Fold less used fields](/guide/settings/editor/#setting-editor-fold-details).
 
@@ -128,7 +129,7 @@ Gives a new item the tag its site suggests, such as Banking or Social, when you 
 
 #### How it works
 
-The tag comes from WM Pass's list of known sites, or from an item's name when that is a known site's, such as PyPI. The offline model's guesses do not tag a new item. An item you tag yourself keeps only your tags.
+The tag comes from WM Pass's list of known sites, or from an item's name when that is a known site's, such as PyPI. The offline model's guesses tag only with [Use guesses too](/guide/settings/editor/#setting-auto-tag-guess) on. An item you tag yourself keeps only your tags.
 
 #### What each choice does
 
@@ -139,27 +140,19 @@ The tag comes from WM Pass's list of known sites, or from an item's name when th
 
 #### Limits
 
-It applies when an item is first saved. Items already in the vault are left as they are.
-
-#### On Android
-
-The tag comes from WM Pass's list of known sites, or from an item's name when that is a known site's, such as PyPI. The offline model's guesses tag only with [Use guesses too](/guide/settings/editor/#setting-auto-tag-guess) on. An item you tag yourself keeps only your tags.
-
 It applies when an item is first saved. [Add suggested tags](/guide/settings/editor/#action-bulk-tags) does the same for items already in the vault.
 
-See also [Item editor](/guide/screens/#screen-editor), [Kinds of item](/guide/how-it-works/#concept-item-kinds).
+See also [Item editor](/guide/screens/#screen-editor), [Kinds of item](/guide/how-it-works/#concept-item-kinds), [Add suggested tags](/guide/settings/editor/#action-bulk-tags).
 
 <a id="setting-auto-tag-guess"></a>
 
 ## Use guesses too
 
-*Only in Android.*
-
 Lets [Tag new items](/guide/settings/editor/#setting-auto-tag) tag a new item from the offline model's guess when no list knows its site.
 
 #### How it works
 
-The model reads the item's name and address on this phone and answers only when it is fairly sure. It is still wrong more often than the list.
+The model reads the item's name and address on this device and answers only when it is fairly sure. It is still wrong more often than the list.
 
 #### What each choice does
 
@@ -173,8 +166,6 @@ See also [Tag new items](/guide/settings/editor/#setting-auto-tag), [Add suggest
 <a id="action-bulk-tags"></a>
 
 ## Add suggested tags
-
-*Only in Android.*
 
 Tags the items already in your vault in one go, after you look through what would be added.
 

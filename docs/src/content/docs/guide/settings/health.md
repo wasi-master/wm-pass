@@ -82,10 +82,6 @@ Lists logins whose password has turned up in a published leak. When there are an
 
 This list fills only after you run [Check every password](/guide/settings/breaches/#action-check-every-password) on the Breaches page. The results are never saved, so it empties when the vault locks.
 
-#### Limits
-
-The browser extension cannot run that check, so there this list stays empty.
-
 See also [Check every password](/guide/settings/breaches/#action-check-every-password), [Breaches](/guide/settings/breaches/).
 
 <a id="action-health-check-reused"></a>
@@ -120,7 +116,7 @@ Lists logins saved with a web address that starts with http:// rather than https
 
 #### Why it is there
 
-On a plain http page, a password can be read on its way to the site. If the site offers https, change the saved address.
+On a plain http page, a password can be read on its way to the site. If the site offers https, **Switch the address to https** changes the saved address.
 
 <a id="action-health-check-expiring"></a>
 
@@ -162,10 +158,6 @@ Lists logins saved more than once: the same site, the same username and the same
 
 #### How it works
 
-The Health page offers to merge each group. Choose the one that stays, and the others fold into it: their passwords move to its history, their extra fields come along, and the copies go to the trash.
-
-#### On Android
-
 The Health page offers to merge each group. Merging asks which one stays, and which value wins where they differ.
 
 See also [Used more than once](/guide/settings/health/#action-health-check-reused), [Trash](/guide/settings/trash/).
@@ -173,8 +165,6 @@ See also [Used more than once](/guide/settings/health/#action-health-check-reuse
 <a id="action-health-check-similar"></a>
 
 ## Maybe the same account
-
-*Only in Android.*
 
 Lists logins that share a password and look like one account saved twice.
 

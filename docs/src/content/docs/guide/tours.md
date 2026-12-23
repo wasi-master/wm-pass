@@ -31,7 +31,8 @@ In the app, start a tour from Settings, Guide, from **Show me** on a page of the
 1. Search. Type part of a name, a website, a username or a tag.
 2. Add an item. Choose what kind it is: a login, a one-time code, a note, a card and more.
 3. Your items. Click one to see it and copy from it. Right-click for the rest.
-4. Pages. Your items, one-time codes, the generator and settings. Every setting has a **?** that says what it does.
+4. Sections. Opens the sidebar: favorites, Health, the trash, and each type, folder and tag.
+5. Pages. Your items, one-time codes, the generator and settings. Every setting has a **?** that says what it does.
 
 ## Around the app
 

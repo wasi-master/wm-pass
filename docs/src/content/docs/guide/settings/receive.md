@@ -12,13 +12,15 @@ Found under Settings, Sync and accounts, Receive an item.
 
 ## About this page
 
+*Only in the desktop app and Android.*
+
 Takes one item from another device through two codes, with nothing sent over a network.
 
 #### How it works
 
 This page shows a code. On the other device, open the item, choose **Send to a device**, and scan or paste this code.
 
-That device then shows an answer. Paste it here and choose **Open it**. The item is added to this vault and opens.
+That device then shows an answer. Choose **Scan it** and scan it, or paste its text and choose **Open it**. An item too long for a QR code comes as text only. The item is added to this vault and opens.
 
 The code holds a key made for this one handover, and only that key opens the answer, so a photo of either code is no use to anyone else. It works once and stops in two minutes.
 
@@ -32,9 +34,9 @@ What arrives is a copy without its history, attachments, folder, tags or links, 
 
 #### On Android
 
-This page shows a code. On the other device, open the item, choose **Send to a device**, and scan this.
+This page shows a code. On the other device, open the item, choose **Send to a device**, and scan this. **Copy it instead** takes the code as text to paste there.
 
-That device then shows an answer. Choose **Scan its answer** and scan it. The item is added to this vault and opens.
+That device then shows an answer. Choose **Scan its answer** and scan it, or paste its text and choose **Open it**. An item too long for a QR code comes as text only. The item is added to this vault and opens.
 
 The code holds a key made for this one handover, and only that key opens the answer, so a photo of either code is no use to anyone else. It works once and stops in two minutes.
 

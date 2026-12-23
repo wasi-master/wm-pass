@@ -3,7 +3,7 @@ title: Duress, decoys and hidden vaults
 description: What a duress password, a decoy and a hidden vault do, and the limits of each against someone determined.
 ---
 
-**A duress password** looks like any other at the door. Each one does what you chose: open a decoy vault, wipe this device's copy, or lock hard and alert you.
+**A duress password** looks like any other at the door. Each one does what you chose: open a decoy vault, wipe this device's copy, or refuse every password for an hour.
 
 **A hidden vault** is a file among others that look just like it, opened by its own password. The app never shows which one opened.
 
@@ -11,7 +11,7 @@ description: What a duress password, a decoy and a hidden vault do, and the limi
 
 **Self-destructing entries** remove themselves at a time you set.
 
-Both are under **More options** on an item's page.
+The shelf and self-destruct are in an item's menu, under **More options** on Android.
 
 ## What these cannot do
 

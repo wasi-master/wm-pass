@@ -39,9 +39,13 @@ Keys for a keyboard plugged in or paired with your phone. Tap one to change it.
 
 - <kbd>Ctrl+F</kbd> (<kbd>⌘F</kbd> on a Mac) **Search**: opens search.
 - <kbd>Ctrl+N</kbd> (<kbd>⌘N</kbd> on a Mac) **New item**: opens the add menu.
+- <kbd>Ctrl+E</kbd> (<kbd>⌘E</kbd> on a Mac) **Edit item**: opens the item you are looking at in the editor.
 - <kbd>Ctrl+L</kbd> (<kbd>⌘L</kbd> on a Mac) **Lock**: locks the vault.
 - <kbd>Ctrl+G</kbd> (<kbd>⌘G</kbd> on a Mac) **Password generator**, <kbd>Ctrl+Shift+C</kbd> (<kbd>⌘⇧C</kbd> on a Mac) **Codes** and <kbd>Ctrl+Shift+H</kbd> (<kbd>⌘⇧H</kbd> on a Mac) **Health** go to those pages.
 - <kbd>Ctrl+Comma</kbd> (<kbd>⌘,</kbd> on a Mac) **Settings**: opens Settings.
+- <kbd>Ctrl+Shift+P</kbd> (<kbd>⌘⇧P</kbd> on a Mac) **Copy password**, <kbd>Ctrl+Shift+U</kbd> (<kbd>⌘⇧U</kbd> on a Mac) **Copy username** and <kbd>Ctrl+Shift+O</kbd> (<kbd>⌘⇧O</kbd> on a Mac) **Copy code** copy from the item you are looking at.
+- <kbd>Ctrl+Shift+L</kbd> (<kbd>⌘⇧L</kbd> on a Mac) **Open site**: opens that item's website.
+- <kbd>F1</kbd> **What is this page?**: opens the guide at the topic for what is on screen.
 
 See also [Keyboard shortcuts](/guide/settings/shortcuts/#setting-shortcuts-desktop), [Main window](/guide/screens/#screen-window).
 

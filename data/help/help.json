@@ -1174,6 +1174,16 @@
       ],
       [
        {
+        "t": "link",
+        "id": "action.panic_now"
+       },
+       {
+        "t": "text",
+        "s": " does what a lockout password does, from inside the open vault."
+       }
+      ],
+      [
+       {
         "t": "text",
         "s": "A panic app such as Ripple can tell WM Pass to lock, or to wipe, as set under "
        },
@@ -1277,6 +1287,7 @@
     "action.wipe_password",
     "action.lockout_password",
     "action.decoy_vault",
+    "action.panic_now",
     "setting.panic_action",
     "feature.shelf",
     "page.security"
@@ -1522,7 +1533,23 @@
      "runs": [
       {
        "t": "text",
-       "s": "Site icons come with the app, so showing them never tells anyone which sites are in your vault."
+       "s": "The brand marks that come with WM Pass tell nobody anything. "
+      },
+      {
+       "t": "strong",
+       "s": "Website icons"
+      },
+      {
+       "t": "text",
+       "s": ", which you can add under "
+      },
+      {
+       "t": "link",
+       "id": "setting.icon_sources"
+      },
+      {
+       "t": "text",
+       "s": ", are fetched once per site."
       }
      ]
     },
@@ -1560,6 +1587,12 @@
        {
         "t": "text",
         "s": "Username checker: the name, to each site it asks."
+       }
+      ],
+      [
+       {
+        "t": "text",
+        "s": "Website icons, if you add them: a request to each site you have a login for, or its name to DuckDuckGo."
        }
       ],
       [
@@ -3002,7 +3035,7 @@
       },
       {
        "t": "text",
-       "s": " draws characters from the sets you pick, at a length from 8 to 64. "
+       "s": " draws characters from the sets you pick, at a length from 8 to 128. "
       },
       {
        "t": "strong",
@@ -3023,7 +3056,7 @@
       },
       {
        "t": "text",
-       "s": " joins 3 to 12 words from the EFF's list of 7,776, with a separator, and capitals and a number if you want them. Words are easier to read aloud and to type by hand."
+       "s": " joins 3 to 20 words from the EFF's list of 7,776, with a separator, and capitals and a number if you want them. Words are easier to read aloud and to type by hand."
       }
      ]
     },
@@ -3053,6 +3086,36 @@
       {
        "t": "text",
        "s": " follows a template you type: `a` is a small letter and `A` a capital, `c` a consonant and `v` a vowel (`C` and `V` for capitals), `9` a digit, `#` a symbol and `?` anything. Other characters stay as typed, and a `\\` before one keeps it even if it is one of those letters. `Cvcv-9999` gives something like `Lixo-4821`."
+      }
+     ]
+    },
+    {
+     "t": "p",
+     "runs": [
+      {
+       "t": "strong",
+       "s": "Lock pattern"
+      },
+      {
+       "t": "text",
+       "s": " makes an unlock pattern for a phone: 4 to 9 of the nine dots, drawn evenly from every pattern a phone accepts. A line may pass over a dot only once that dot is already part of the pattern, as on the phone itself. The grid numbers the dots in the order to draw them; on Android it also plays the pattern stroke by stroke, with the steps written below. Six dots give 26,016 possible patterns."
+      }
+     ]
+    },
+    {
+     "t": "p",
+     "runs": [
+      {
+       "t": "text",
+       "s": "Some sites are known to have rules of their own for passwords. Making one for a login on such a site, a random password is fitted to them, and "
+      },
+      {
+       "t": "strong",
+       "s": "This site's rules"
+      },
+      {
+       "t": "text",
+       "s": " turns that off."
       }
      ]
     },
@@ -3136,7 +3199,15 @@
      "runs": [
       {
        "t": "text",
-       "s": "A generated value is kept nowhere until you copy it or save it as a login. A copy follows the clipboard rules for secrets."
+       "s": "A generated value is kept nowhere until you copy it or save it as a login. A copy follows the clipboard rules for secrets; on Android a password just made is not cleared, see "
+      },
+      {
+       "t": "link",
+       "id": "feature.clipboard"
+      },
+      {
+       "t": "text",
+       "s": "."
       }
      ]
     },
@@ -3154,23 +3225,6 @@
       {
        "t": "text",
        "s": "."
-      }
-     ]
-    },
-    {
-     "t": "p",
-     "runs": [
-      {
-       "t": "text",
-       "s": "On Android, "
-      },
-      {
-       "t": "strong",
-       "s": "Lock pattern"
-      },
-      {
-       "t": "text",
-       "s": " makes an unlock pattern for a phone: 4 to 9 of the nine dots, drawn evenly from every pattern a phone accepts. A line may pass over a dot only once that dot is already part of the pattern, as on the phone itself. The grid plays the pattern stroke by stroke with each dot numbered, and the steps below it say where to start, where to slide and where to lift. Six dots give 26,016 possible patterns."
       }
      ]
     }
@@ -3312,6 +3366,16 @@
         "t": "text",
         "s": " finds the same site, username and password saved more than once. Merging them keeps both histories."
        }
+      ],
+      [
+       {
+        "t": "em",
+        "s": "Maybe the same account"
+       },
+       {
+        "t": "text",
+        "s": " finds logins that share a password and look like one account saved twice, such as an email in one and a username in the other."
+       }
       ]
      ]
     },
@@ -3450,7 +3514,7 @@
      "runs": [
       {
        "t": "text",
-       "s": "Each alias from a service can have its forwarding switched off, without touching your inbox."
+       "s": "Each alias from a service can have its forwarding switched off, without touching your inbox, or be deleted for good."
       }
      ]
     }
@@ -3526,7 +3590,7 @@
      "runs": [
       {
        "t": "text",
-       "s": "Type a name on the "
+       "s": "Type a name, or up to ten, on the "
       },
       {
        "t": "link",
@@ -3542,7 +3606,7 @@
       },
       {
        "t": "text",
-       "s": ". Every site is asked at once and answers "
+       "s": ". Every site is asked and answers "
       },
       {
        "t": "strong",
@@ -4032,7 +4096,7 @@
      "runs": [
       {
        "t": "text",
-       "s": "If you have accounts or KeePass files, they show as chips above the password: one for your own vault on this phone, and one for each account."
+       "s": "If you have accounts or KeePass files, they show as chips above the password: one for your own vault on this phone, and one for each account. The door starts on the one you opened last."
       }
      ]
     },
@@ -4091,7 +4155,24 @@
       },
       {
        "t": "text",
+       "s": ". With a vault already on this phone, they are under "
+      },
+      {
+       "t": "strong",
+       "s": "Add another vault or account"
+      },
+      {
+       "t": "text",
        "s": "."
+      }
+     ]
+    },
+    {
+     "t": "p",
+     "runs": [
+      {
+       "t": "text",
+       "s": "What you bring in goes in beside the vault that is here, and each opens with its own password. A backup made on this phone holds the same vault, so it would take its place. WM Pass asks before it does that."
       }
      ]
     }
@@ -4102,7 +4183,7 @@
      "runs": [
       {
        "t": "text",
-       "s": "After five wrong passwords in a row, the door makes you wait before the next try: 30 seconds at first, doubling up to 15 minutes. The wait is shown on screen."
+       "s": "After five wrong passwords in a row, the door makes you wait before the next try: 30 seconds at first, doubling up to 15 minutes. The wait is shown on screen, and your fingerprint is refused until it ends too."
       }
      ]
     },
@@ -4733,6 +4814,15 @@
      "t": "p",
      "runs": [
       {
+       "t": "text",
+       "s": "Tap a tag to list everything with it. Hold it to rename it, delete it from every item, or give it an icon."
+      }
+     ]
+    },
+    {
+     "t": "p",
+     "runs": [
+      {
        "t": "strong",
        "s": "More"
       },
@@ -4818,7 +4908,7 @@
       },
       {
        "t": "text",
-       "s": " in place of the copy buttons."
+       "s": " in place of the copy buttons, and cannot be changed until it is restored."
       }
      ]
     }
@@ -5004,7 +5094,7 @@
      "runs": [
       {
        "t": "text",
-       "s": "Each custom field has a lock beside it that turns it secret, or back to plain, keeping its value: nothing has to be typed again."
+       "s": "Each custom field has a lock beside it that turns it secret, or back to plain, keeping its value: nothing has to be typed again. The words of a security question can be changed the same way, without typing its answer again, and the cross beside it removes it."
       }
      ]
     },
@@ -5294,7 +5384,7 @@
       },
       {
        "t": "text",
-       "s": " copies it, and the copy is cleared like any other secret. "
+       "s": " copies it. It stays on the clipboard until you copy something else, since it is saved nowhere yet. "
       },
       {
        "t": "strong",
@@ -5323,7 +5413,7 @@
       },
       {
        "t": "text",
-       "s": " has a length from 8 to 64 and the character sets a-z, A-Z, 0-9 and !@#, plus "
+       "s": " has a length from 8 to 128 and the character sets a-z, A-Z, 0-9 and !@#, plus "
       },
       {
        "t": "strong",
@@ -5371,7 +5461,7 @@
       },
       {
        "t": "text",
-       "s": " has digits, and "
+       "s": " has digits, "
       },
       {
        "t": "strong",
@@ -5379,7 +5469,15 @@
       },
       {
        "t": "text",
-       "s": " takes a template."
+       "s": " takes a template, and "
+      },
+      {
+       "t": "strong",
+       "s": "Lock pattern"
+      },
+      {
+       "t": "text",
+       "s": " has the number of dots."
       }
      ]
     },
@@ -5428,7 +5526,15 @@
       },
       {
        "t": "text",
-       "s": " beside a password field opens the same choices."
+       "s": " beside a password field opens the same choices. For a site known to have rules of its own for passwords, a random password is made to fit them, and the generator says so; turn off "
+      },
+      {
+       "t": "strong",
+       "s": "This site's rules"
+      },
+      {
+       "t": "text",
+       "s": " to choose the characters yourself."
       }
      ]
     }
@@ -5513,11 +5619,11 @@
       },
       {
        "t": "strong",
-       "s": "Which one stays?"
+       "s": "Which one stays"
       },
       {
        "t": "text",
-       "s": " The others fold into it: their passwords move to its history and their extra fields come along, so nothing is lost."
+       "s": " and which value wins where they differ. The others fold into it: their passwords move to its history and their extra fields come along, so nothing is lost."
       }
      ]
     },
@@ -5762,6 +5868,31 @@
      "t": "p",
      "runs": [
       {
+       "t": "text",
+       "s": "Hold an item to select it, then tap others to add them. "
+      },
+      {
+       "t": "strong",
+       "s": "Restore"
+      },
+      {
+       "t": "text",
+       "s": " and "
+      },
+      {
+       "t": "strong",
+       "s": "Delete"
+      },
+      {
+       "t": "text",
+       "s": " at the top act on all of them."
+      }
+     ]
+    },
+    {
+     "t": "p",
+     "runs": [
+      {
        "t": "strong",
        "s": "Empty the trash"
       },
@@ -5888,7 +6019,15 @@
       },
       {
        "t": "text",
-       "s": " on the item."
+       "s": " on the item. For several, hold one, tap the others, and choose "
+      },
+      {
+       "t": "strong",
+       "s": "Take off the shelf"
+      },
+      {
+       "t": "text",
+       "s": " at the top."
       }
      ]
     }
@@ -5950,7 +6089,7 @@
      "runs": [
       {
        "t": "text",
-       "s": "The groups further down change the vault file itself: its passwords, key files and security keys, the duress passwords, and the emergency kit. They are only shown for the vault you opened at the door, not inside a nested or shared one."
+       "s": "The groups further down change the vault file itself: its name, its passwords, key files and security keys, the duress passwords, and the emergency kit. They are only shown for the vault you opened at the door, not inside a nested or shared one."
       }
      ]
     }
@@ -6073,8 +6212,38 @@
      ]
     },
     {
+     "value": 900,
+     "label": "15 min",
+     "text": [
+      {
+       "t": "p",
+       "runs": [
+        {
+         "t": "text",
+         "s": "Fewer still, for a phone you keep with you."
+        }
+       ]
+      }
+     ]
+    },
+    {
      "value": 1800,
      "label": "30 min",
+     "text": [
+      {
+       "t": "p",
+       "runs": [
+        {
+         "t": "text",
+         "s": "Only where the phone is yours and locks itself."
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "value": 3600,
+     "label": "1 h",
      "text": [
       {
        "t": "p",
@@ -6333,6 +6502,36 @@
         {
          "t": "text",
          "s": "For typing into another device by hand."
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "value": 300,
+     "label": "5 min",
+     "text": [
+      {
+       "t": "p",
+       "runs": [
+        {
+         "t": "text",
+         "s": "For a long form, or a password typed in pieces."
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "value": 0,
+     "label": "Never",
+     "text": [
+      {
+       "t": "p",
+       "runs": [
+        {
+         "t": "text",
+         "s": "A copied secret stays until something else replaces it."
         }
        ]
       }
@@ -6804,7 +7003,7 @@
      "runs": [
       {
        "t": "text",
-       "s": "A second password that, when typed at the door, makes the vault refuse every password for an hour, the right one included."
+       "s": "A second password that, when typed at the door, makes the vault refuse every password for an hour, the right one included. Unlocking without a password, such as with a fingerprint, is refused too."
       }
      ]
     }
@@ -6822,11 +7021,12 @@
    ],
    "figure": "fig.duress",
    "related": [
-    "feature.duress"
+    "feature.duress",
+    "action.panic_now"
    ],
    "docs": "/guides/duress/",
    "words": "duress refuse hour",
-   "plain": "A second password that, when typed at the door, makes the vault refuse every password for an hour, the right one included."
+   "plain": "A second password that, when typed at the door, makes the vault refuse every password for an hour, the right one included. Unlocking without a password, such as with a fingerprint, is refused too."
   },
   {
    "id": "action.decoy_vault",
@@ -6874,6 +7074,40 @@
    "docs": "/guides/duress/",
    "words": "duress hidden vault fake second",
    "plain": "A separate vault, opened by its own password at the same door. Fill it with a few believable logins."
+  },
+  {
+   "id": "action.panic_now",
+   "kind": "action",
+   "title": "Lock and refuse passwords now",
+   "page": "security",
+   "what": [
+    {
+     "t": "p",
+     "runs": [
+      {
+       "t": "text",
+       "s": "Locks the vault at once and refuses every password for an hour. Unlocking without a password is refused too."
+      }
+     ]
+    }
+   ],
+   "when": [
+    {
+     "t": "p",
+     "runs": [
+      {
+       "t": "text",
+       "s": "When you are about to hand your device over and want it to stay shut for a while. Nothing is lost."
+      }
+     ]
+    }
+   ],
+   "related": [
+    "action.lockout_password",
+    "feature.duress"
+   ],
+   "words": "panic lockout",
+   "plain": "Locks the vault at once and refuses every password for an hour. Unlocking without a password is refused too."
   },
   {
    "id": "action.emergency_kit",
@@ -7505,7 +7739,15 @@
        },
        {
         "t": "text",
-        "s": " gets the address and the API key you type, and answers with the breaches the address was in. It needs an API key of your own, which is not saved: type it each time."
+        "s": " gets the address and the API key you type, and answers with the breaches the address was in. It needs an API key of your own. After the first check WM Pass keeps it in the vault as the item "
+       },
+       {
+        "t": "strong",
+        "s": "Have I Been Pwned API key"
+       },
+       {
+        "t": "text",
+        "s": ", so your other devices have it too; delete that item to forget it."
        }
       ],
       [
@@ -8011,17 +8253,6 @@
      ]
     }
    ],
-   "caveats": [
-    {
-     "t": "p",
-     "runs": [
-      {
-       "t": "text",
-       "s": "The browser extension cannot run that check, so there this list stays empty."
-      }
-     ]
-    }
-   ],
    "related": [
     "action.check_every_password",
     "page.breaches"
@@ -8119,7 +8350,15 @@
      "runs": [
       {
        "t": "text",
-       "s": "On a plain http page, a password can be read on its way to the site. If the site offers https, change the saved address."
+       "s": "On a plain http page, a password can be read on its way to the site. If the site offers https, "
+      },
+      {
+       "t": "strong",
+       "s": "Switch the address to https"
+      },
+      {
+       "t": "text",
+       "s": " changes the saved address."
       }
      ]
     }
@@ -8266,6 +8505,7 @@
     }
    ],
    "related": [
+    "action.merge_items",
     "action.health_check_reused",
     "page.trash"
    ],
@@ -8358,6 +8598,75 @@
    ],
    "words": "similar same account twice email username spelling merge",
    "plain": "Lists logins that share a password and look like one account saved twice."
+  },
+  {
+   "id": "action.vault_name",
+   "kind": "action",
+   "title": "Vault name",
+   "what": [
+    {
+     "t": "p",
+     "runs": [
+      {
+       "t": "text",
+       "s": "Gives the open vault another name. It shows above the list of items and on the lock widget."
+      }
+     ]
+    }
+   ],
+   "how": [
+    {
+     "t": "p",
+     "runs": [
+      {
+       "t": "text",
+       "s": "Tap "
+      },
+      {
+       "t": "strong",
+       "s": "Vault name"
+      },
+      {
+       "t": "text",
+       "s": " in Settings, under "
+      },
+      {
+       "t": "strong",
+       "s": "Your vault"
+      },
+      {
+       "t": "text",
+       "s": "."
+      }
+     ]
+    }
+   ],
+   "caveats": [
+    {
+     "t": "p",
+     "runs": [
+      {
+       "t": "text",
+       "s": "The name belongs to the copy on this device. Syncing leaves the name on your other devices as it is, and a "
+      },
+      {
+       "t": "link",
+       "id": "page.vaults",
+       "s": "nested or shared vault"
+      },
+      {
+       "t": "text",
+       "s": " keeps the name it has in the list of the vault that holds it."
+      }
+     ]
+    }
+   ],
+   "related": [
+    "page.vaults",
+    "feature.sync"
+   ],
+   "words": "rename vault title",
+   "plain": "Gives the open vault another name. It shows above the list of items and on the lock widget."
   },
   {
    "id": "page.folders",
@@ -8647,6 +8956,21 @@
         {
          "t": "text",
          "s": "Deleted items stay for a year."
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "value": 0,
+     "label": "Until I empty it",
+     "text": [
+      {
+       "t": "p",
+       "runs": [
+        {
+         "t": "text",
+         "s": "Nothing leaves the trash on its own."
         }
        ]
       }
@@ -9230,6 +9554,15 @@
      "runs": [
       {
        "t": "text",
+       "s": "You type the password twice, and it needs at least 8 characters, so a slip does not leave a file nobody can open."
+      }
+     ]
+    },
+    {
+     "t": "p",
+     "runs": [
+      {
+       "t": "text",
        "s": "The database uses Argon2id to protect its password. Before it is saved, WM Pass reads it back and checks that every login came through intact."
       }
      ]
@@ -9711,7 +10044,7 @@
      "runs": [
       {
        "t": "text",
-       "s": "Each row shows when the last copy was made there, or what went wrong."
+       "s": "Each row shows when the last copy was made there, or in red what went wrong."
       }
      ]
     },
@@ -10285,7 +10618,7 @@
      "runs": [
       {
        "t": "text",
-       "s": "Forgets this place and its login on this device. Copies already there stay where they are."
+       "s": "Forgets this place and its login on this device, for backups and for sync. Copies already there stay where they are."
       }
      ]
     }
@@ -10305,7 +10638,7 @@
     "group.backup.places"
    ],
    "words": "remove delete place forget",
-   "plain": "Forgets this place and its login on this device. Copies already there stay where they are."
+   "plain": "Forgets this place and its login on this device, for backups and for sync. Copies already there stay where they are."
   },
   {
    "id": "action.backup_schedule",
@@ -10329,7 +10662,7 @@
      "runs": [
       {
        "t": "text",
-       "s": "Scheduled copies run while the vault is locked too, since they only move the encrypted file. The newest copy is read back and checked before any older one is removed."
+       "s": "Scheduled copies run while the vault is locked too, since they only move the encrypted file. The newest copy is read back and checked before any older one is removed. When a copy fails, Android tries again after a while."
       }
      ]
     }
@@ -11005,7 +11338,7 @@
      "runs": [
       {
        "t": "text",
-       "s": "Choose one of four ways. Each ends with both devices holding the other's key."
+       "s": "Choose one of these ways. Each ends with both devices holding the other's key."
       }
      ]
     },
@@ -11023,7 +11356,15 @@
        },
        {
         "t": "text",
-        "s": ", this phone shows a QR code for the other device to scan. It works once and stops in two minutes."
+        "s": ", this phone shows a QR code for the other device to scan. "
+       },
+       {
+        "t": "strong",
+        "s": "Copy the code"
+       },
+       {
+        "t": "text",
+        "s": " takes the same code as text, for a device that cannot scan. It works once and stops in two minutes."
        }
       ],
       [
@@ -11038,6 +11379,20 @@
        {
         "t": "text",
         "s": ", the other device shows a code, and you scan it here."
+       }
+      ],
+      [
+       {
+        "t": "text",
+        "s": "With "
+       },
+       {
+        "t": "strong",
+        "s": "Paste a code"
+       },
+       {
+        "t": "text",
+        "s": ", the other device shows a code, and you paste its text here."
        }
       ],
       [
@@ -11153,16 +11508,48 @@
      "runs": [
       {
        "t": "text",
-       "s": "On the device with the vault, open Settings, Sync and accounts, and choose "
+       "s": "On the device with the vault, open Settings, Sync and accounts. On a phone, choose "
       },
       {
-       "t": "link",
-       "id": "action.lan_join",
+       "t": "strong",
+       "s": "Add a device"
+      },
+      {
+       "t": "text",
+       "s": ", then "
+      },
+      {
+       "t": "strong",
+       "s": "No, it has no vault yet"
+      },
+      {
+       "t": "text",
+       "s": ". On a computer, choose "
+      },
+      {
+       "t": "strong",
        "s": "Add a new device"
       },
       {
        "t": "text",
-       "s": ". Scan the code, or find the new device on the network and compare six digits on both screens."
+       "s": ". See "
+      },
+      {
+       "t": "link",
+       "id": "action.lan_join"
+      },
+      {
+       "t": "text",
+       "s": "."
+      }
+     ]
+    },
+    {
+     "t": "p",
+     "runs": [
+      {
+       "t": "text",
+       "s": "Scan the code, paste its text, or find the new device on the network and compare six digits on both screens."
       }
      ]
     },
@@ -11303,6 +11690,16 @@
        {
         "t": "text",
         "s": " on both."
+       }
+      ],
+      [
+       {
+        "t": "strong",
+        "s": "Paste its code"
+       },
+       {
+        "t": "text",
+        "s": " takes the text of that code, when this phone cannot scan it."
        }
       ]
      ]
@@ -11784,7 +12181,7 @@
   {
    "id": "setting.sync_skip",
    "kind": "setting",
-   "title": "Settings that stay on this device",
+   "title": "Settings that stay on this phone",
    "page": "sync",
    "pref": "sync_skip",
    "what": [
@@ -11864,7 +12261,16 @@
      "runs": [
       {
        "t": "text",
-       "s": "Click an account to remove it. WM Pass forgets it on this device, with its offline copy. Nothing on the server or in the file changes."
+       "s": "Each row says which email and server an account uses, and whether it has been signed in to yet. Click one to open it, which locks this vault, to change its details, or to remove it."
+      }
+     ]
+    },
+    {
+     "t": "p",
+     "runs": [
+      {
+       "t": "text",
+       "s": "Removing an account makes WM Pass forget it on this device, with its offline copy. Nothing on the server or in the file changes."
       }
      ]
     }
@@ -12105,6 +12511,15 @@
       {
        "t": "text",
        "s": ", at the top, takes you back out."
+      }
+     ]
+    },
+    {
+     "t": "p",
+     "runs": [
+      {
+       "t": "text",
+       "s": "You can also take one out of here, with the bin on its row. A nested vault goes with everything in it for good, a shared one is left to the others, and a waiting invitation is given up. It asks first, and your other devices follow once they sync."
       }
      ]
     }
@@ -12409,7 +12824,15 @@
      "runs": [
       {
        "t": "text",
-       "s": "To add someone, paste the code they made to join and choose "
+       "s": "To add someone, choose "
+      },
+      {
+       "t": "strong",
+       "s": "Scan it"
+      },
+      {
+       "t": "text",
+       "s": " and scan the code they made to join, or paste it and choose "
       },
       {
        "t": "strong",
@@ -12504,7 +12927,15 @@
       },
       {
        "t": "text",
-       "s": ", and scan this."
+       "s": ", and scan this. "
+      },
+      {
+       "t": "strong",
+       "s": "Copy it instead"
+      },
+      {
+       "t": "text",
+       "s": " takes the code as text to paste there."
       }
      ]
     },
@@ -12521,7 +12952,15 @@
       },
       {
        "t": "text",
-       "s": " and scan it. The item is added to this vault and opens."
+       "s": " and scan it, or paste its text and choose "
+      },
+      {
+       "t": "strong",
+       "s": "Open it"
+      },
+      {
+       "t": "text",
+       "s": ". An item too long for a QR code comes as text only. The item is added to this vault and opens."
       }
      ]
     },
@@ -12711,7 +13150,7 @@
      "runs": [
       {
        "t": "text",
-       "s": "The second group uses a forwarding service you have an account with. Each alias it makes is a new address that forwards to your real one, and you can switch any of them off."
+       "s": "The second group uses a forwarding service you have an account with. Each alias it makes is a new address that forwards to your real one, and you can switch any of them off, or delete it for good."
       }
      ]
     }
@@ -13318,10 +13757,76 @@
     }
    ],
    "related": [
-    "group.aliases.services"
+    "group.aliases.services",
+    "action.alias_delete"
    ],
    "words": "disable alias stop mail",
    "plain": "The switch beside each alias. Off stops its mail reaching you; on starts it again."
+  },
+  {
+   "id": "action.alias_delete",
+   "kind": "action",
+   "title": "Delete an alias",
+   "page": "aliases",
+   "what": [
+    {
+     "t": "p",
+     "runs": [
+      {
+       "t": "text",
+       "s": "The bin beside each alias. It deletes the alias at the service, once you confirm, and mail to it stops."
+      }
+     ]
+    }
+   ],
+   "how": [
+    {
+     "t": "p",
+     "runs": [
+      {
+       "t": "text",
+       "s": "The service receives your API key and which alias to delete. The list reloads afterwards."
+      }
+     ]
+    }
+   ],
+   "when": [
+    {
+     "t": "p",
+     "runs": [
+      {
+       "t": "text",
+       "s": "For an alias nothing uses any more. If you may want its mail again, switch "
+      },
+      {
+       "t": "link",
+       "id": "action.alias_forwarding",
+       "s": "forwarding"
+      },
+      {
+       "t": "text",
+       "s": " off instead."
+      }
+     ]
+    }
+   ],
+   "caveats": [
+    {
+     "t": "p",
+     "runs": [
+      {
+       "t": "text",
+       "s": "It cannot be undone here. A site that still has the address can no longer reach you through it, so change it there first."
+      }
+     ]
+    }
+   ],
+   "related": [
+    "action.alias_forwarding",
+    "group.aliases.services"
+   ],
+   "words": "remove alias bin for good",
+   "plain": "The bin beside each alias. It deletes the alias at the service, once you confirm, and mail to it stops."
   },
   {
    "id": "action.use_alias",
@@ -13714,7 +14219,7 @@
      "runs": [
       {
        "t": "text",
-       "s": "Asks a list of sites, all at once, whether a username is taken there."
+       "s": "Asks a list of sites whether a username is taken there."
       }
      ]
     }
@@ -13771,7 +14276,16 @@
      "runs": [
       {
        "t": "text",
-       "s": "Each site you check learns the name you looked up. Nothing from your vault goes with it."
+       "s": "Several names, with spaces or commas between them, are checked in one go, up to ten. A chip for each shows how many sites it is free on."
+      }
+     ]
+    },
+    {
+     "t": "p",
+     "runs": [
+      {
+       "t": "text",
+       "s": "Each site you check learns the names you looked up. Nothing from your vault goes with them."
       }
      ]
     }
@@ -13821,7 +14335,7 @@
     "feature.usernames"
    ],
    "words": "handle availability taken free name",
-   "plain": "Asks a list of sites, all at once, whether a username is taken there."
+   "plain": "Asks a list of sites whether a username is taken there."
   },
   {
    "id": "action.username_check",
@@ -13834,7 +14348,7 @@
      "runs": [
       {
        "t": "text",
-       "s": "Asks every site about the name in the box at once. A bar shows how many have answered, and each row fills in as its answer comes."
+       "s": "Asks every site about the names in the box, a few at a time. A bar shows how many have answered, and each row fills in as its answer comes."
       }
      ]
     }
@@ -13918,7 +14432,7 @@
     "page.usernames",
     "group.usernames.links"
    ],
-   "plain": "Asks every site about the name in the box at once. A bar shows how many have answered, and each row fills in as its answer comes."
+   "plain": "Asks every site about the names in the box, a few at a time. A bar shows how many have answered, and each row fills in as its answer comes."
   },
   {
    "id": "group.usernames.links",
@@ -16070,7 +16584,7 @@
        "runs": [
         {
          "t": "text",
-         "s": "Large tiles with the name under each. Pinned items, headings and folded sites are not used."
+         "s": "Large tiles with the name under each, and the second line if that is on. Pinned items, headings and folded sites are not used."
         }
        ]
       }
@@ -18160,7 +18674,7 @@
       [
        {
         "t": "text",
-        "s": "Custom fields, for fields you name yourself."
+        "s": "More fields, for fields you name yourself."
        }
       ],
       [
@@ -18178,7 +18692,7 @@
       [
        {
         "t": "text",
-        "s": "Other details, for a type's less used fields, when "
+        "s": "More details, for a type's less used fields, when "
        },
        {
         "t": "link",
@@ -18546,7 +19060,7 @@
      "runs": [
       {
        "t": "text",
-       "s": "The model reads the item's name and address on this phone and answers only when it is fairly sure. It is still wrong more often than the list."
+       "s": "The model reads the item's name and address on this device and answers only when it is fairly sure. It is still wrong more often than the list."
       }
      ]
     }
@@ -19414,7 +19928,15 @@
      "runs": [
       {
        "t": "text",
-       "s": "A new vault keeps every old value. That shows here as 0 until you choose a number."
+       "s": "A new vault keeps every old value, which is "
+      },
+      {
+       "t": "strong",
+       "s": "All of them"
+      },
+      {
+       "t": "text",
+       "s": " here. Choosing a number later drops the oldest ones as each item next changes."
       }
      ]
     }
@@ -19894,6 +20416,21 @@
        ]
       }
      ]
+    },
+    {
+     "value": "lock",
+     "label": "Lock pattern",
+     "text": [
+      {
+       "t": "p",
+       "runs": [
+        {
+         "t": "text",
+         "s": "An unlock pattern for a phone, 4 to 9 dots."
+        }
+       ]
+      }
+     ]
     }
    ],
    "preview": "preview.generator",
@@ -19901,7 +20438,7 @@
     "setting.gen_length",
     "setting.gen_words"
    ],
-   "words": "passphrase words pin pattern random",
+   "words": "passphrase words pin pattern random lock unlock dots",
    "plain": "Which kind of secret the generator makes first."
   },
   {
@@ -19927,7 +20464,7 @@
      "runs": [
       {
        "t": "text",
-       "s": "With letters, digits and symbols, each character adds about 6.4 bits of strength, so 20 characters give about 129 bits. On the generator itself you can drag the length anywhere from 8 to 64."
+       "s": "With letters, digits and symbols, each character adds about 6.4 bits of strength, so 20 characters give about 129 bits. On the generator itself you can drag the length anywhere from 8 to 128."
       }
      ]
     }
@@ -20169,6 +20706,24 @@
       [
        {
         "t": "key",
+        "action": "edit"
+       },
+       {
+        "t": "text",
+        "s": " "
+       },
+       {
+        "t": "strong",
+        "s": "Edit item"
+       },
+       {
+        "t": "text",
+        "s": ": opens the item you are looking at in the editor."
+       }
+      ],
+      [
+       {
+        "t": "key",
         "action": "lock"
        },
        {
@@ -20250,6 +20805,92 @@
        {
         "t": "text",
         "s": ": opens Settings."
+       }
+      ],
+      [
+       {
+        "t": "key",
+        "action": "copy_password"
+       },
+       {
+        "t": "text",
+        "s": " "
+       },
+       {
+        "t": "strong",
+        "s": "Copy password"
+       },
+       {
+        "t": "text",
+        "s": ", "
+       },
+       {
+        "t": "key",
+        "action": "copy_username"
+       },
+       {
+        "t": "text",
+        "s": " "
+       },
+       {
+        "t": "strong",
+        "s": "Copy username"
+       },
+       {
+        "t": "text",
+        "s": " and "
+       },
+       {
+        "t": "key",
+        "action": "copy_code"
+       },
+       {
+        "t": "text",
+        "s": " "
+       },
+       {
+        "t": "strong",
+        "s": "Copy code"
+       },
+       {
+        "t": "text",
+        "s": " copy from the item you are looking at."
+       }
+      ],
+      [
+       {
+        "t": "key",
+        "action": "open_site"
+       },
+       {
+        "t": "text",
+        "s": " "
+       },
+       {
+        "t": "strong",
+        "s": "Open site"
+       },
+       {
+        "t": "text",
+        "s": ": opens that item's website."
+       }
+      ],
+      [
+       {
+        "t": "key",
+        "action": "help"
+       },
+       {
+        "t": "text",
+        "s": " "
+       },
+       {
+        "t": "strong",
+        "s": "What is this page?"
+       },
+       {
+        "t": "text",
+        "s": ": opens the guide at the topic for what is on screen."
        }
       ]
      ]
@@ -20897,6 +21538,15 @@
        "s": "It lives on this phone only. A backup, or the vault on another device, still needs the master password."
       }
      ]
+    },
+    {
+     "t": "p",
+     "runs": [
+      {
+       "t": "text",
+       "s": "While the door makes you wait, after wrong passwords or a lockout password, a fingerprint is refused too."
+      }
+     ]
     }
    ],
    "related": [
@@ -21210,7 +21860,7 @@
      "runs": [
       {
        "t": "text",
-       "s": "It is shown every item that is not in the trash or on the hidden shelf, those saved for the app in front first: each one's name, the line under it, and whether it has a password or a code. Its search goes through the vault's own search."
+       "s": "It is shown every item that is not in the trash or on the hidden shelf, those saved for the app in front first: each one's name, the line under it, and whether it has a password or a code. A long list stops at the first 200. Its search goes through the vault's own search and finds the rest."
       }
      ]
     },
@@ -21678,6 +22328,23 @@
       {
        "t": "text",
        "s": "Each answer carries the current codes for up to 20 items, with favorite and pinned items first, and the names and usernames of up to 20 favorite or pinned logins. A password is sent only when you tap a favorite, and the watch shows it for 20 seconds."
+      }
+     ]
+    },
+    {
+     "t": "p",
+     "runs": [
+      {
+       "t": "text",
+       "s": "A counter-based code stays on the phone, since showing one uses it up. With "
+      },
+      {
+       "t": "link",
+       "id": "setting.code_hidden"
+      },
+      {
+       "t": "text",
+       "s": " on, the watch covers its codes too, until you tap one."
       }
      ]
     },
@@ -22246,6 +22913,7 @@
     }
    ],
    "related": [
+    "action.panic_now",
     "action.lockout_password",
     "setting.panic_action",
     "feature.lock_tile"
@@ -22931,6 +23599,7 @@
     }
    ],
    "related": [
+    "action.panic_now",
     "feature.home_widget"
    ],
    "words": "panic lockout hour widget lock",

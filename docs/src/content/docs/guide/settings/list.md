@@ -40,7 +40,7 @@ The shape of the list: full rows, shorter rows, or a grid of tiles.
 | --- | --- |
 | List | Full rows, with the second line under the name if that is on. |
 | Compact | One line per item, with a small icon and the second line beside the name, so many more rows fit. |
-| Grid | Large tiles with the name under each. Pinned items, headings and folded sites are not used. |
+| Grid | Large tiles with the name under each, and the second line if that is on. Pinned items, headings and folded sites are not used. |
 
 *The guide in the app shows this live, with your own settings.*
 

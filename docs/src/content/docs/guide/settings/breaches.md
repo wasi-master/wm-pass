@@ -55,8 +55,6 @@ See also [Breach checks](/guide/how-it-works/#feature-breaches), [Allow network 
 
 ## Check every password
 
-*Only in the desktop app and Android.*
-
 Looks up each password in this vault in Have I Been Pwned's or XposedOrNot's list of leaked passwords, and lists the items whose password has been seen, with how many times.
 
 #### How it works
@@ -97,8 +95,6 @@ See also [Health screen](/guide/screens/#screen-health), [In a known breach](/gu
 
 ## Your email addresses
 
-*Only in the desktop app and Android.*
-
 Asks a breach service whether one of your email addresses appears in a leak. Choose the service, then the search button beside an address.
 
 #### How it works
@@ -106,7 +102,7 @@ Asks a breach service whether one of your email addresses appears in a leak. Cho
 The list holds the email addresses in this vault, such as the usernames of your logins. Nothing is sent until you choose an address, and then only that address goes to the service you chose.
 
 - **LeakCheck** gets the address and answers with the names of the services it appeared in. It needs no account.
-- **Have I Been Pwned** gets the address and the API key you type, and answers with the breaches the address was in. It needs an API key of your own, which is not saved: type it each time.
+- **Have I Been Pwned** gets the address and the API key you type, and answers with the breaches the address was in. It needs an API key of your own. After the first check WM Pass keeps it in the vault as the item **Have I Been Pwned API key**, so your other devices have it too; delete that item to forget it.
 - **Passwords in COMB** sends the address to Proxynova, which searches a large published collection of leaked addresses and passwords known as COMB. Its answer holds leaked passwords, so WM Pass reads only the lines for exactly your address, compares each one with the passwords of your logins that use that address, and wipes it.
 
 With Passwords in COMB you see only a verdict: some of your passwords for the address are in the leak, the address is listed with passwords you no longer use, or it is not listed. The leaked text is never shown or kept.

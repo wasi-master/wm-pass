@@ -143,11 +143,15 @@ These words narrow a search, and can be combined:
 
 Items in the trash and on the hidden shelf stay out of results. "trashed" brings the trash in, and "hidden" brings in the shelf while it is open.
 
-Results are in the list's order: by name, or newest first when the list is sorted by last changed. Pinned items come first. Arrow keys move through them, Enter opens the chosen one, and Escape clears the search.
+Best matches come first, with pinned items at the top. A search of only filter words keeps the list's order. Arrow keys move through the results, Enter opens the chosen one, and Escape clears the search.
+
+With nothing typed, the box offers words to start from under **Look for**, such as **Weak**, **Has code** and **Changed recently**, with the items you opened last below them.
+
+A search that led you to an item is offered again next time, under **Recent searches**. The cross beside one forgets it, and **Clear** forgets them all. They are kept inside the encrypted vault, never in this app's plain settings. In an account, a nested vault or the desktop app's vault seen from the browser, they last only until it locks.
 
 #### When to use it
 
-Press <kbd>Ctrl+F</kbd> (<kbd>⌘F</kbd> on a Mac) from anywhere in the window to jump to the box. If nothing matches, **Add it as a login** starts a new login with that name.
+Press <kbd>Ctrl+F</kbd> (<kbd>⌘F</kbd> on a Mac) from anywhere in the window to jump to the box. If nothing matches a name, **Add it as a login** starts a new login with it.
 
 #### Limits
 
@@ -256,7 +260,7 @@ A saved secret goes from the vault to the clipboard inside the app, so the windo
 
 The message that says something was copied shows how long it stays, with a **Clear now** button.
 
-When the time set under [Clear the clipboard after](/guide/settings/security/#setting-clipboard-seconds) is up, WM Pass empties the clipboard only if your secret is still on it. Anything you copied since is left alone.
+When the time set under [Clear the clipboard after](/guide/settings/security/#setting-clipboard-seconds) is up, WM Pass empties the clipboard only if your secret is still on it. Anything you copied since is left alone. Quitting WM Pass clears it at once, in the same way.
 
 Usernames, websites and other plain fields are copied as they are, and not cleared.
 
@@ -394,6 +398,7 @@ Each way into the vault fills a slot in the file, and the slot says what happens
 - A [Wipe password](/guide/settings/security/#action-wipe-password) erases the vault on this phone and shows "Wrong password." WM Pass also forgets the backup places, accounts and paired devices it knew here.
 - A [Lockout password](/guide/settings/security/#action-lockout-password) refuses every password for an hour, the right one included. Nothing is lost.
 - A [Decoy vault](/guide/settings/security/#action-decoy-vault) is a separate vault with its own password. Fill it with a few believable logins, so it holds up to a look.
+- [Lock and refuse passwords now](/guide/settings/security/#action-panic-now) does what a lockout password does, from inside the open vault.
 - A panic app such as Ripple can tell WM Pass to lock, or to wipe, as set under [When a panic app signals](/guide/settings/security/#setting-panic-action).
 
 Two more things help: the [hidden shelf](/guide/how-it-works/#feature-shelf) keeps chosen items out of sight, and **Self-destruct**, under **More** on an item, removes it at a time you choose.
@@ -467,7 +472,7 @@ With it on, network features run when you use them. In the background, only what
 
 Web requests go over https. Plain http is refused, except to this device and to Tailscale addresses, where nothing readable crosses a network. SFTP, FTP, SMB, NFS and IMAP connections encrypt or not as the server and the place's settings decide.
 
-Site icons come with the app, so showing them never tells anyone which sites are in your vault.
+The brand marks that come with WM Pass tell nobody anything. **Website icons**, which you can add under [Pictures, in order](/guide/settings/icons/#setting-icon-sources), are fetched once per site.
 
 What each feature sends:
 
@@ -475,6 +480,7 @@ What each feature sends:
 - Email aliases: your API key and the note you write, to the forwarding service.
 - Disposable inbox: a request for a throwaway address, to a public mail service.
 - Username checker: the name, to each site it asks.
+- Website icons, if you add them: a request to each site you have a login for, or its name to DuckDuckGo.
 - Backups and sync: the encrypted vault file, to the place you chose.
 - Accounts: sign-in and sync with Bitwarden, Vaultwarden or your own server. Your password itself is never sent.
 - Sync on your own network: encrypted traffic to your paired devices, with nothing in between.
@@ -498,7 +504,7 @@ With it on, network features run when you use them. In the background, only what
 
 Web requests go over https. Plain http is refused, except to this device and to Tailscale addresses, where nothing readable crosses a network. SFTP, FTP, SMB, NFS and IMAP connections encrypt or not as the server and the place's settings decide.
 
-Site icons come with the app, so showing them never tells anyone which sites are in your vault.
+The brand marks that come with WM Pass tell nobody anything. **Website icons**, which you can add under [Pictures, in order](/guide/settings/icons/#setting-icon-sources), are fetched once per site.
 
 What each feature sends:
 
@@ -506,6 +512,7 @@ What each feature sends:
 - Email aliases: your API key and the note you write, to the forwarding service.
 - Disposable inbox: a request for a throwaway address, to a public mail service.
 - Username checker: the name, to each site it asks.
+- Website icons, if you add them: a request to each site you have a login for, or its name to DuckDuckGo.
 - Backups and sync: the encrypted vault file, to the place you chose.
 - Accounts: sign-in and sync with Bitwarden, Vaultwarden or your own server. Your password itself is never sent.
 - Sync on your own network: encrypted traffic to your paired devices, with nothing in between.
@@ -708,7 +715,7 @@ Some people want their vault on a phone and a computer without it ever touching 
 
 #### How it works
 
-Pair under Settings, Sync and accounts, with **Pair a device**. Either show a code on one device and paste its text on the other, or compare six digits on both screens and accept on both.
+Pair under Settings, Sync and accounts, with **Pair a device**. Either show a code on one device and scan it or paste its text on the other, or compare six digits on both screens and accept on both.
 
 A shown code holds a one-off secret and stops working after two minutes. Six digits work without a camera: each side commits to its part before seeing the other's, so someone in the middle gets one chance in a million, and a failed try shows on both screens.
 
@@ -957,11 +964,15 @@ People are poor at picking random passwords. A generated one is as strong as its
 
 #### How it works
 
-**Random** draws characters from the sets you pick, at a length from 8 to 64. **Avoid look-alikes** leaves out characters that are easy to misread, such as I, l, 1, O and 0.
+**Random** draws characters from the sets you pick, at a length from 8 to 128. **Avoid look-alikes** leaves out characters that are easy to misread, such as I, l, 1, O and 0.
 
-**Words** joins 3 to 12 words from the EFF's list of 7,776, with a separator, and capitals and a number if you want them. Words are easier to read aloud and to type by hand.
+**Words** joins 3 to 20 words from the EFF's list of 7,776, with a separator, and capitals and a number if you want them. Words are easier to read aloud and to type by hand.
 
 **Pronounceable** alternates consonants and vowels, and **PIN** is digits only. **Pattern** follows a template you type: \`a\` is a small letter and \`A\` a capital, \`c\` a consonant and \`v\` a vowel (\`C\` and \`V\` for capitals), \`9\` a digit, \`#\` a symbol and \`?\` anything. Other characters stay as typed, and a \`\\\` before one keeps it even if it is one of those letters. \`Cvcv-9999\` gives something like \`Lixo-4821\`.
+
+**Lock pattern** makes an unlock pattern for a phone: 4 to 9 of the nine dots, drawn evenly from every pattern a phone accepts. A line may pass over a dot only once that dot is already part of the pattern, as on the phone itself. The grid numbers the dots in the order to draw them; on Android it also plays the pattern stroke by stroke, with the steps written below. Six dots give 26,016 possible patterns.
+
+Some sites are known to have rules of their own for passwords. Making one for a login on such a site, a random password is fitted to them, and **This site's rules** turns that off.
 
 The bits figure measures every password the settings could make, not the one on screen, so it is the honest number. Time to crack assumes 10,000 guesses a second against a slow hash.
 
@@ -973,11 +984,9 @@ For every new password. If a site refuses one, try the **No symbols** preset or 
 
 #### Limits
 
-A generated value is kept nowhere until you copy it or save it as a login. A copy follows the clipboard rules for secrets.
+A generated value is kept nowhere until you copy it or save it as a login. A copy follows the clipboard rules for secrets; on Android a password just made is not cleared, see [Copying secrets](/guide/how-it-works/#feature-clipboard).
 
 Changes on the Generator screen last until you leave it. The starting choices are under [Generator](/guide/settings/generator/).
-
-On Android, **Lock pattern** makes an unlock pattern for a phone: 4 to 9 of the nine dots, drawn evenly from every pattern a phone accepts. A line may pass over a dot only once that dot is already part of the pattern, as on the phone itself. The grid plays the pattern stroke by stroke with each dot numbered, and the steps below it say where to start, where to slide and where to lift. Six dots give 26,016 possible patterns.
 
 See also [Generator screen](/guide/screens/#screen-generator), [Generator](/guide/settings/generator/), [Type](/guide/settings/generator/#setting-gen-mode), [Length](/guide/settings/generator/#setting-gen-length), [Start logins with a password](/guide/settings/editor/#setting-editor-generate).
 
@@ -1003,6 +1012,7 @@ All of it is worked out on your device, over every item not in the trash:
 - *Not changed in a year* lists passwords older than that, or older than the item's own reminder allows.
 - *No second factor* lists sites known to offer one-time codes where you have no code or passkey saved. The list of sites comes with the app.
 - *Duplicate items* finds the same site, username and password saved more than once. Merging them keeps both histories.
+- *Maybe the same account* finds logins that share a password and look like one account saved twice, such as an email in one and a username in the other.
 
 The score is the share of logins with a password that are none of weak, reused, leaked or old.
 
@@ -1051,7 +1061,7 @@ A forwarding service makes new addresses that forward to you: SimpleLogin, addy.
 
 In the editor, **Use an alias** beside a login's username gives that login an address of its own.
 
-Each alias from a service can have its forwarding switched off, without touching your inbox.
+Each alias from a service can have its forwarding switched off, without touching your inbox, or be deleted for good.
 
 #### When to use it
 
@@ -1075,7 +1085,7 @@ The username checker asks a list of sites whether a name is already taken, so yo
 
 #### How it works
 
-Type a name on the [Username checker](/guide/settings/usernames/) page and choose **Check**. Every site is asked at once and answers **Free**, **Taken** or **No clear answer**.
+Type a name, or up to ten, on the [Username checker](/guide/settings/usernames/) page and choose **Check**. Every site is asked and answers **Free**, **Taken** or **No clear answer**.
 
 Sites that refuse anonymous lookups, or give the same answer for every name, get no answer, because a guess is worse than none. X, Threads and Reddit are among them, and the page links their profiles for you to open yourself.
 
@@ -1234,7 +1244,7 @@ The extension's own key is sealed by a browser key that scripts cannot read out,
 
 The app's question names the extension and where it says it comes from. Anything on the computer could claim the same, so refuse a request you did not start.
 
-Passkeys, and the copy buttons in the toolbar popup, need the extension's own vault.
+Passkeys, and the offer to save a login, need the extension's own vault.
 
 With the app's vault open in the tab, attachments, backups, exports, the master password and security settings stay in the app. Do those there.
 

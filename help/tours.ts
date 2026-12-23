@@ -62,6 +62,7 @@ export const TOURS: readonly Tour[] = [
       { anchor: 'list.search', before: { go: 'all' }, title: 'Search', body: 'Type part of a name, a website, a username or a tag.' },
       { anchor: 'list.add', title: 'Add an item', body: 'Choose what kind it is: a login, a one-time code, a note, a card and more.' },
       { anchor: 'list.rows', title: 'Your items', body: 'Click one to see it and copy from it. Right-click for the rest.' },
+      { anchor: 'narrow.sections', title: 'Sections', body: 'Opens the sidebar: favorites, Health, the trash, and each type, folder and tag.' },
       {
         anchor: 'narrow.tabs',
         title: 'Pages',

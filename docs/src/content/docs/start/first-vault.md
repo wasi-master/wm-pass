@@ -23,4 +23,4 @@ On Android, fingerprint unlock wraps the vault key in the phone's secure hardwar
 
 ## Automatic locking
 
-The vault locks after five minutes by default and when the device sleeps. Both are under Settings, Security.
+On a computer, the vault locks after five minutes without use and when it sleeps. On Android, it locks a minute after you leave the app and when the screen goes off. Both are under Settings, Security.

@@ -33,6 +33,8 @@ A shared vault is held at a place you and the others can all reach, such as a sh
 
 Under **Yours**, each one says what it is: nested, shared with you, shared and yours to manage, or waiting for the owner's invitation. Click one to open it. **You are inside**, at the top, takes you back out.
 
+You can also take one out of here, with the bin on its row. A nested vault goes with everything in it for good, a shared one is left to the others, and a waiting invitation is given up. It asks first, and your other devices follow once they sync.
+
 #### When to use it
 
 A nested vault for groups of items you want apart, such as work and home. A shared vault for a family or a small team.
@@ -106,7 +108,7 @@ Type your name as the others will see it and choose **Make my code**. Show or se
 
 Read the line of characters under it out to the owner. They compare it with what their screen shows, which proves nobody swapped your code on the way.
 
-The owner sends back an invitation. The vault appears under **Yours** as waiting for it: click it, pick the place where the vault lives, paste the invitation and choose **Accept**.
+The owner sends back an invitation. The vault appears under **Yours** as waiting for it: click it, pick the place where the vault lives, then choose **Scan it**, or paste the invitation and choose **Accept**.
 
 #### On Android
 
@@ -130,7 +132,7 @@ Shows who holds a shared vault's key. The owner can add and remove people here.
 
 Each person shows with their name and a fingerprint of their key.
 
-To add someone, paste the code they made to join and choose **Check it**. Ask them to read their code out. If it matches the one shown, choose **It matches**, then give them the invitation that appears. Anyone can see the invitation, but only that person can use it.
+To add someone, choose **Scan it** and scan the code they made to join, or paste it and choose **Check it**. Ask them to read their code out. If it matches the one shown, choose **It matches**, then give them the invitation that appears. Anyone can see the invitation, but only that person can use it.
 
 To remove someone, use the remove button beside their name.
 

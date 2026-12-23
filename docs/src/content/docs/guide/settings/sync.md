@@ -42,8 +42,6 @@ See also [Keeping devices in sync](/guide/how-it-works/#feature-sync), [Syncing 
 
 ## This account
 
-*Only in the desktop app and Android.*
-
 The server account that is open now, and how its changes reach the server.
 
 #### How it works
@@ -160,9 +158,10 @@ Introduces another device to this one, once, so the two can sync over this netwo
 
 #### How it works
 
-Choose one of four ways. Each ends with both devices holding the other's key.
+On a phone, choose **Add a device**, then **Yes, it has this vault**. On a computer, choose **Pair a device**. Then use one of these ways. Each ends with both devices holding the other's key.
 
 - With **Show a code**, this computer shows a QR code for the other device to scan, and the same code as text for a computer that cannot scan. It works once and stops in two minutes.
+- With **Scan a code**, the other device shows its code, and this computer's camera reads it, or a picture of it.
 - With **Paste a code**, the other device shows its code, and you paste its text here.
 - With **Compare six digits**, this side waits and the other connects. Both screens show six digits, and if they match you choose **They match** on both.
 - **Compare six digits, finding the other** does the same from the side that connects to a device already waiting.
@@ -179,10 +178,11 @@ On the phone it is called Pair a device that has this vault.
 
 Introduces a device that already opens this vault to this one, once, so the two can sync over this network. Reached from [Add a device](/guide/settings/sync/#action-lan-add).
 
-Choose one of four ways. Each ends with both devices holding the other's key.
+Choose one of these ways. Each ends with both devices holding the other's key.
 
-- With **Show a code**, this phone shows a QR code for the other device to scan. It works once and stops in two minutes.
+- With **Show a code**, this phone shows a QR code for the other device to scan. **Copy the code** takes the same code as text, for a device that cannot scan. It works once and stops in two minutes.
 - With **Scan a code**, the other device shows a code, and you scan it here.
+- With **Paste a code**, the other device shows a code, and you paste its text here.
 - **Compare six digits** is for when a camera will not do. This side waits and the other connects. Both screens show six digits, and if they match you choose **They match** on both.
 - **Compare six digits, finding the other** does the same from the side that connects to a device already waiting.
 
@@ -200,6 +200,7 @@ Sends this vault to a phone or computer that has none yet, and pairs the two for
 
 First, on the new device, choose **I already have a vault**, then Get it from another device. It shows a code and waits.
 
+- **Scan its code** reads the QR code on the new device's screen with this computer's camera, or from a picture of it.
 - **Find it on this network** looks for it, then both screens show six digits. If they match, choose **They match** on both.
 - **Paste its code** takes the text under the new device's QR code, for a computer or the terminal app.
 
@@ -221,6 +222,7 @@ First, on the new device, choose **I already have a vault**, then Get it from an
 
 - **Scan its code** reads the QR code on the new device's screen, from a computer, a phone or the terminal app.
 - **Find it on this network** looks for it, then both screens show six digits. If they match, tap **They match** on both.
+- **Paste its code** takes the text of that code, when this phone cannot scan it.
 
 The new device then asks for this vault's master password.
 
@@ -288,7 +290,9 @@ Syncs this vault through any place you set up for backups. Each device leaves it
 
 #### How it works
 
-Turn on the switch beside a place to sync through it. **Add a place** sets up a new one, the same way as under [Backups](/guide/settings/backup/).
+Turn on the switch beside a place to sync through it. Click the place itself to change its details or stop using it. **Add a place** sets up a new one, the same way as under [Backups](/guide/settings/backup/).
+
+A place that failed last time says why on its own row, in red.
 
 A sync runs about 20 seconds after your last change, so a burst of edits makes one trip. It also runs on its own, to bring in what your other devices changed: just after you unlock, when you come back to the window after a minute or more, and every five minutes while the vault is open. **Sync now** runs one at once.
 
@@ -352,6 +356,10 @@ Settings this device neither sends to the vault nor takes from it. The others st
 
 Turn a setting off here when you want it different on this device, such as a bigger code size on the phone. Turning it back on takes the value the vault holds.
 
+#### On Android
+
+On the phone it is called Settings that stay on this phone.
+
 See also [Sync settings with the vault](/guide/settings/sync/#setting-sync-settings).
 
 <a id="group-sync-accounts"></a>
@@ -368,7 +376,9 @@ A KeePass file stays where it is, and WM Pass writes back to it on each save. It
 
 A server account keeps an offline copy here, encrypted as the server's is, so it opens without the network and catches up when it can.
 
-Click an account to remove it. WM Pass forgets it on this device, with its offline copy. Nothing on the server or in the file changes.
+Each row says which email and server an account uses, and whether it has been signed in to yet. Click one to open it, which locks this vault, to change its details, or to remove it.
+
+Removing an account makes WM Pass forget it on this device, with its offline copy. Nothing on the server or in the file changes.
 
 #### Limits
 

@@ -22,6 +22,8 @@ Open an item here and choose **Restore** to put it back as it was, or **Delete f
 
 Items that have been here longer than [Keep deleted items for](/guide/settings/trash/#action-trash-keep) are deleted for good on their own.
 
+To delete a few of them, open **Trash** in the sidebar, choose the rows and pick **Delete for good**.
+
 #### Limits
 
 Deleting an item for good removes it from this vault, and from your other devices as they sync. A backup or copy of the vault made before then still holds it.
@@ -56,6 +58,7 @@ Items past this age are deleted the next time the vault is opened.
 | 30 days | Enough time to notice most mistakes. |
 | 90 days | Room for a mistake you find only when you next need the item. |
 | 365 days | Deleted items stay for a year. |
+| Until I empty it | Nothing leaves the trash on its own. |
 
 #### On Android
 

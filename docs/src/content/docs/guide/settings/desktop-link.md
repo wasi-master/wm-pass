@@ -62,4 +62,6 @@ After you sign in somewhere new, or with a changed password, a small bar offers 
 
 It saves into the extension's own vault, and only while that vault is open. Logins are not offered to the desktop app's vault.
 
+**Never here** stops the offers for that site. **Sites it stays quiet on**, under this switch, lists those sites, to allow one again.
+
 See also [Desktop app](/guide/settings/desktop-link/), [Filling logins](/guide/how-it-works/#feature-autofill).

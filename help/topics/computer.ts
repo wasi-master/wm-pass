@@ -370,9 +370,12 @@ export const computer = [
     page: 'desktop-link',
     shells: ['extension'],
     what: 'After you sign in somewhere new, or with a changed password, a small bar offers to save the login or update it.',
-    how: 'It saves into the extension\'s own vault, and only while that vault is open. Logins are not offered to the desktop app\'s vault.',
+    how: [
+      'It saves into the extension\'s own vault, and only while that vault is open. Logins are not offered to the desktop app\'s vault.',
+      '**Never here** stops the offers for that site. **Sites it stays quiet on**, under this switch, lists those sites, to allow one again.',
+    ],
     related: ['page.desktop-link', 'feature.autofill'],
     docs: '/apps/extension/',
-    words: 'save login password update offer bar',
+    words: 'save login password update offer bar never here quiet',
   },
 ] as const satisfies readonly Topic[];

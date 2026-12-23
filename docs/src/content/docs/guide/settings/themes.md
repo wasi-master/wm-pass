@@ -122,7 +122,7 @@ Adds a theme from a code someone shared, or from a .wmtheme file, and switches t
 
 #### How it works
 
-Paste a code that starts with wmpass-theme: and click **Import**, or click **Choose a file**.
+Paste a code that starts with wmpass-theme: and click **Import**, click **Scan** to read the code another device shows under **Share**, or click **Choose a file**.
 
 #### Limits
 

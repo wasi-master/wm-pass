@@ -22,6 +22,7 @@ export const android = [
     caveats: [
       'It does not protect against someone who can make you touch the sensor. Duress passwords work only when typed, so they do nothing here.',
       'It lives on this phone only. A backup, or the vault on another device, still needs the master password.',
+      'While the door makes you wait, after wrong passwords or a lockout password, a fingerprint is refused too.',
     ],
     related: ['setting.lock_after', 'feature.locking', 'concept.master_password', 'action.wipe_password'],
     docs: '/security/threat-model/',
@@ -89,7 +90,7 @@ export const android = [
       '**Fingerprint** asks for your fingerprint over the app you are in, the way autofill does. WM Pass shows the prompt; the keyboard only starts it. Without fingerprint unlock set up, or after **Use password**, the door opens there instead.',
       '**Password** takes your master password in the keyboard\'s own box, which sends it to WM Pass and keeps nothing. It counts toward the same wrong tries and waits as the door, and a duress password does what it does there. A vault that also needs a key file or a hardware key opens at the door.',
       'Opened from the keyboard, the vault locks after the time set under [[setting.lock_after]], counted from then, and never sooner than a minute, since you are still typing in the other app. The tool also has a **Lock** button.',
-      'It is shown every item that is not in the trash or on the hidden shelf, those saved for the app in front first: each one\'s name, the line under it, and whether it has a password or a code. Its search goes through the vault\'s own search.',
+      'It is shown every item that is not in the trash or on the hidden shelf, those saved for the app in front first: each one\'s name, the line under it, and whether it has a password or a code. A long list stops at the first 200. Its search goes through the vault\'s own search and finds the rest.',
       'Opening an item there shows its fields. A plain field, such as a username or a website, is shown as it is; a secret is only named. A secret is sent only when you tap to type that one field.',
       'Copying a field from the keyboard is done here: WM Pass puts it on the clipboard itself, marked sensitive and cleared after the time set under [[setting.clipboard_seconds]], so a copied secret never passes through the keyboard.',
       'The keyboard can add a login, with a name, username, password and website, and change an item\'s password. The old password stays in the item\'s history. A login added from an app is tied to that app by its signing certificate, so it comes first there next time, unless the app is a browser.',
@@ -182,6 +183,7 @@ export const android = [
     how: [
       'The watch keeps nothing. It asks the phone each time, and the phone answers only while this is on and the vault is open. If the phone is locked or out of reach, the watch says so.',
       'Each answer carries the current codes for up to 20 items, with favorite and pinned items first, and the names and usernames of up to 20 favorite or pinned logins. A password is sent only when you tap a favorite, and the watch shows it for 20 seconds.',
+      'A counter-based code stays on the phone, since showing one uses it up. With [[setting.code_hidden]] on, the watch covers its codes too, until you tap one.',
       'A tile on the watch shows your first code. The complication opens the app and shows no code.',
       'It turns on by itself the first time a paired watch with WM Pass asks. Turn it off and it stays off.',
     ],

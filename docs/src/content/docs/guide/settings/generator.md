@@ -37,6 +37,7 @@ Which kind of secret the generator makes first.
 | Pronounceable | Pairs of a consonant and a vowel, easy to say aloud and type. |
 | PIN | Digits only. |
 | Pattern | Follows a template you type, for sites with fixed rules. |
+| Lock pattern | An unlock pattern for a phone, 4 to 9 dots. |
 
 *The guide in the app shows this live, with your own settings.*
 
@@ -50,7 +51,7 @@ How many characters a random password starts with.
 
 #### How it works
 
-With letters, digits and symbols, each character adds about 6.4 bits of strength, so 20 characters give about 129 bits. On the generator itself you can drag the length anywhere from 8 to 64.
+With letters, digits and symbols, each character adds about 6.4 bits of strength, so 20 characters give about 129 bits. On the generator itself you can drag the length anywhere from 8 to 128.
 
 *The guide in the app shows this live, with your own settings.*
 

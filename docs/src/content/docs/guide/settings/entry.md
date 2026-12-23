@@ -155,6 +155,6 @@ The number counts for each field. When an item has more than that, its oldest va
 
 This is stored in the vault, not on this device, so it applies on every device that opens the vault.
 
-A new vault keeps every old value. That shows here as 0 until you choose a number.
+A new vault keeps every old value, which is **All of them** here. Choosing a number later drops the oldest ones as each item next changes.
 
 See also [Item view](/guide/screens/#screen-item), [Keeping devices in sync](/guide/how-it-works/#feature-sync).

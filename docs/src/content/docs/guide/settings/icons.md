@@ -82,19 +82,27 @@ See also [Shape](/guide/settings/icons/#setting-site-icon-shape), [Icons](/guide
 
 ## Pictures, in order
 
-*Only in Android and the desktop app.*
-
 Where the picture beside each item comes from, tried from the top down until one has a picture.
 
 #### How it works
+
+**Brand marks** are the logos that ship with WM Pass. **Website icons** are fetched from each site.
+
+Use the arrows to change the order, and remove any you do not want. An item none of them has a picture for shows its first letter, in a soft color of its own when [Site icons](/guide/settings/icons/#setting-site-icon-style) is on brand colors.
+
+A color or symbol you chose for one item always wins.
+
+#### Limits
+
+Website icons are the only pictures that go online. They are fetched once per site through the same network switch as everything else, kept in memory until WM Pass closes, and never asked for addresses on your own network.
+
+#### On Android
 
 **Brand marks** are the logos that ship with the app. **App icons** are the icons of apps installed on this phone, for items saved for an app. **Website icons** are fetched from each site.
 
 Drag to change the order, and remove any you do not want. An item none of them has a picture for shows its first letter, in a soft color of its own when [Site icons](/guide/settings/icons/#setting-site-icon-style) is on brand colors.
 
 A color or symbol you chose for one item always wins.
-
-#### Limits
 
 Website icons are the only ones that go online. They are fetched once per site through the same network switch as everything else, kept encrypted on this phone, and never asked for addresses on your own network.
 
@@ -103,8 +111,6 @@ See also [Website icons from](/guide/settings/icons/#setting-site-icon-from), [S
 <a id="setting-site-icon-from"></a>
 
 ## Website icons from
-
-*Only in Android and the desktop app.*
 
 Who is asked for a website's icon, when website icons are in [the order](/guide/settings/icons/#setting-icon-sources).
 

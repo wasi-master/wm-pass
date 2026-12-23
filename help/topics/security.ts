@@ -11,8 +11,23 @@ export const security = [
     what: 'When the vault locks, what can see it while it is open, the ways in, and what happens if someone forces you to open it.',
     how: [
       'Locking closes the vault and forgets its key, so getting back in takes the master password or another way in.',
-      'The groups further down change the vault file itself: its passwords, key files and security keys, the duress passwords, and the emergency kit. They are only shown for the vault you opened at the door, not inside a nested or shared one.',
+      'The groups further down change the vault file itself: its name, its passwords, key files and security keys, the duress passwords, and the emergency kit. They are only shown for the vault you opened at the door, not inside a nested or shared one.',
     ],
+    on: {
+      extension: {
+        how: [
+          'Locking closes the vault and forgets its key, so getting back in takes the master password or another way in.',
+          'The groups further down change the vault file itself: its name, its passwords, key files and security keys, the duress passwords, and the emergency kit. They are only shown for the vault you opened at the door, not inside a nested or shared one.',
+          'While the tab shows the vault open in the desktop app, those are changed in the app. What stays here is **Lock and refuse passwords now**, which locks the app too.',
+        ],
+      },
+      web: {
+        how: [
+          'Locking closes the vault and forgets its key, so getting back in takes the master password or another way in.',
+          'The groups further down change the vault file itself: its name, its passwords, key files and security keys, the duress passwords, and the emergency kit. They are only shown for the vault you opened at the door, not inside a nested or shared one.',
+        ],
+      },
+    },
     when: 'Look here once when you set up, and again whenever your situation changes, such as a new security key or someone you would trust with your vault.',
     tour: 'tour.security',
     related: ['feature.locking', 'feature.duress', 'feature.emergency_kit', 'concept.vault_file'],
@@ -56,7 +71,9 @@ export const security = [
           { value: 0, label: 'At once', text: 'Locks as soon as you leave the app.' },
           { value: 60, label: '1 min', text: 'Time to switch to another app and back without unlocking again.' },
           { value: 300, label: '5 min', text: 'Fewer unlocks if you copy several things in a row.' },
+          { value: 900, label: '15 min', text: 'Fewer still, for a phone you keep with you.' },
           { value: 1800, label: '30 min', text: 'Only where the phone is yours and locks itself.' },
+          { value: 3600, label: '1 h', text: 'Only where the phone is yours and locks itself.' },
           { value: -1, label: 'Never', text: 'The vault stays open until you lock it, the screen goes off (if that is on), or the system closes the app.' },
         ],
       },
@@ -112,6 +129,8 @@ export const security = [
     title: 'Block screenshots',
     page: 'security',
     pref: 'screen_protection',
+    // A page in a browser cannot keep itself out of a capture.
+    shells: ['desktop', 'android'],
     what: 'Asks the system to keep WM Pass out of screenshots, screen recordings and screen sharing.',
     why: 'A video call or a recording can catch a password you had on show for a second. Other programs that capture the screen see a blank window instead.',
     effects: [
@@ -174,6 +193,13 @@ export const security = [
         ],
         caveats: 'A page or program reading the clipboard during those seconds still sees the secret. Filling a login from the extension does not use the clipboard.',
       },
+      web: {
+        how: [
+          'A web page cannot mark a copy as private, so clipboard history and clipboard managers may keep it.',
+          'When the time is up, the page empties the clipboard if your secret is still on it. The browser lets it look only while this tab is in front, so a copy you made just before switching away can stay. The message that says something was copied has a **Clear now** button.',
+        ],
+        caveats: 'A page or program reading the clipboard during those seconds still sees the secret.',
+      },
       android: {
         how: [
           'A copied secret is marked as sensitive, so the system\'s copy preview, and keyboards that respect the mark, do not show it.',
@@ -184,6 +210,8 @@ export const security = [
           { value: 30, label: '30 s', text: 'Enough to switch apps and paste.' },
           { value: 60, label: '1 min', text: 'For slow forms or a second paste.' },
           { value: 120, label: '2 min', text: 'For typing into another device by hand.' },
+          { value: 300, label: '5 min', text: 'For a long form, or a password typed in pieces.' },
+          { value: 0, label: 'Never', text: 'A copied secret stays until something else replaces it.' },
         ],
         caveats: 'An app reading the clipboard during those seconds still sees the secret. Autofill fills without the clipboard.',
         related: ['feature.autofill', 'feature.clipboard'],
@@ -201,6 +229,7 @@ export const security = [
     when: 'On a computer only you use, where typing the master password many times a day is the bigger risk.',
     caveats: [
       'A convenience, not protection: any program running in your session can ask the keyring for the key.',
+      'While the door is making you wait, after wrong passwords or a [[action.lockout_password|lockout password]], this waits too.',
       'macOS builds have no Secure Enclave unlock, because the app is not signed.',
     ],
     related: ['feature.locking', 'concept.master_password'],
@@ -220,6 +249,7 @@ export const security = [
       'The sealed copy opens nothing without the passkey, so a copied browser profile does not open the vault.',
       'The passkey belongs to wmpass.pages.dev, and your browser or phone may keep it with your other passkeys. Deleting it there turns this off.',
       'A browser without passkeys that can give an app a secret (the PRF extension) does not offer this.',
+      'While the door is making you wait, after wrong passwords or a [[action.lockout_password|lockout password]], this waits too.',
     ],
     related: ['action.keyring_unlock', 'feature.locking', 'concept.master_password'],
     docs: '/security/threat-model/',
@@ -334,7 +364,7 @@ export const security = [
     kind: 'action',
     title: 'Lockout password',
     page: 'security',
-    what: 'A second password that, when typed at the door, makes the vault refuse every password for an hour, the right one included.',
+    what: 'A second password that, when typed at the door, makes the vault refuse every password for an hour, the right one included. Unlocking without a password, such as with a fingerprint, is refused too.',
     when: 'When you want a way to stall without losing anything: nothing is erased, and after the hour the vault opens normally.',
     figure: 'fig.duress',
     related: ['feature.duress', 'action.panic_now'],
@@ -359,8 +389,8 @@ export const security = [
     kind: 'action',
     title: 'Lock and refuse passwords now',
     page: 'security',
-    shells: ['desktop', 'extension'],
-    what: 'Locks the vault at once and refuses every password for an hour.',
+    shells: ['desktop', 'extension', 'android'],
+    what: 'Locks the vault at once and refuses every password for an hour. Unlocking without a password is refused too.',
     when: 'When you are about to hand your device over and want it to stay shut for a while. Nothing is lost.',
     related: ['action.lockout_password', 'feature.duress'],
     words: 'panic lockout',

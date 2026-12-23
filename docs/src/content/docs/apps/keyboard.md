@@ -11,7 +11,7 @@ A password typed this way passes through the keyboard's process, as anything you
 
 ## The WM Pass tool
 
-The tool lists every item in your vault that is not in the trash or on the hidden shelf, logins, cards, notes, Wi-Fi networks and the rest. Those saved for the app in front come first. Its search uses the vault's own search.
+The tool lists every item in your vault that is not in the trash or on the hidden shelf, logins, cards, notes, Wi-Fi networks and the rest. Those saved for the app in front come first. A long list stops at the first 200. The search finds the rest: it uses the vault's own search, through every item.
 
 - **Open an item** to see its fields. A plain field, such as a username or a website, shows as it is. A secret, such as a password or a card number, is only named until you tap it.
 - **Type** puts one field into the box you are typing in. That one value is the only thing WM Pass sends to the keyboard, and only when you tap.

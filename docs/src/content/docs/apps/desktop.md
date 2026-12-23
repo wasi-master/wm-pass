@@ -7,7 +7,7 @@ The desktop app has the same vault, screens and settings as the phone, laid out 
 
 ## Quick search
 
-A global shortcut, which you choose under Settings, Desktop, opens a small search window from anywhere. Enter copies the password, and Mod+Enter copies the username.
+A global shortcut, which you choose under Settings, Desktop, opens a small search window from anywhere. Enter copies the password, or the code when that is what an item has, and Mod+Enter copies the username.
 
 ## Auto-type
 
@@ -33,4 +33,4 @@ Closing the window can leave WM Pass in the tray, where it still locks on time. 
 
 ## Clipboard
 
-Copied passwords are marked to stay out of clipboard history and are cleared after 60 seconds, or the time set under Settings, Security, unless you have copied something else by then.
+Copied passwords are marked to stay out of clipboard history and are cleared after 60 seconds, or the time set under Settings, Security, unless you have copied something else by then. Quitting WM Pass clears them at once.

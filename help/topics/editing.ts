@@ -1,6 +1,16 @@
 // Settings, Adding and editing (the hub, Editor, Generator), Item page, Codes, Generator and Keyboard shortcuts: adding and editing items, reading them, and the keys that drive the window.
 
-import type { Topic } from '../schema.ts';
+import type { Effect, Topic } from '../schema.ts';
+
+/** The generator's types on every device. The phone has one more. */
+const GEN_MODES: readonly Effect[] = [
+  { value: 'password', label: 'Random', text: 'Letters, digits and symbols chosen at random, with at least one of each kind you allow.' },
+  { value: 'passphrase', label: 'Words', text: 'Random words from a list of 7,776, joined by dashes, with a number. Easier to remember and to type.' },
+  { value: 'pronounceable', label: 'Pronounceable', text: 'Pairs of a consonant and a vowel, easy to say aloud and type.' },
+  { value: 'pin', label: 'PIN', text: 'Digits only.' },
+  { value: 'pattern', label: 'Pattern', text: 'Follows a template you type, for sites with fixed rules.' },
+  { value: 'lock', label: 'Lock pattern', text: 'An unlock pattern for a phone, 4 to 9 dots.' },
+];
 
 export const editing = [
   // ---- the hub ----
@@ -53,6 +63,7 @@ export const editing = [
       '- Security questions, for logins.',
       '- Organize, for the folder, tags, icon, color and favorite.',
       '- More details, for a type\'s less used fields, when [[setting.editor_fold_details]] is on.',
+      '- Files, links and reminder, for attachments, linked items and when to change the password.',
     ],
     related: ['setting.editor_remember', 'setting.editor_fold_details'],
     words: 'fold collapse expand sections minimize',
@@ -65,10 +76,10 @@ export const editing = [
           '- Websites and apps, for logins.',
           '- One-time code, for logins and codes.',
           '- Notes, for every type except a note.',
-          '- Custom fields, for fields you name yourself.',
+          '- More fields, for fields you name yourself.',
           '- Security questions, for logins.',
           '- Organize, for the folder, tags, icon, color and favorite.',
-          '- Other details, for a type\'s less used fields, when [[setting.editor_fold_details]] is on.',
+          '- More details, for a type\'s less used fields, when [[setting.editor_fold_details]] is on.',
         ],
       },
     },
@@ -122,20 +133,13 @@ export const editing = [
     page: 'editor',
     pref: 'auto_tag',
     what: 'Gives a new item the tag its site suggests, such as Banking or Social, when you save it without any.',
-    how: 'The tag comes from WM Pass\'s list of known sites, or from an item\'s name when that is a known site\'s, such as PyPI. The offline model\'s guesses do not tag a new item. An item you tag yourself keeps only your tags.',
+    how: 'The tag comes from WM Pass\'s list of known sites, or from an item\'s name when that is a known site\'s, such as PyPI. The offline model\'s guesses tag only with [[setting.auto_tag_guess]] on. An item you tag yourself keeps only your tags.',
     effects: [
       { value: true, label: 'On', text: 'A new item saved with no tags gets its site\'s suggestions.' },
       { value: false, label: 'Off', text: 'A new item has only the tags you give it.' },
     ],
-    caveats: 'It applies when an item is first saved. Items already in the vault are left as they are.',
-    related: ['screen.editor', 'concept.item_kinds'],
-    on: {
-      android: {
-        how: 'The tag comes from WM Pass\'s list of known sites, or from an item\'s name when that is a known site\'s, such as PyPI. The offline model\'s guesses tag only with [[setting.auto_tag_guess]] on. An item you tag yourself keeps only your tags.',
-        caveats: 'It applies when an item is first saved. [[action.bulk_tags|Add suggested tags]] does the same for items already in the vault.',
-        related: ['screen.editor', 'concept.item_kinds', 'action.bulk_tags'],
-      },
-    },
+    caveats: 'It applies when an item is first saved. [[action.bulk_tags|Add suggested tags]] does the same for items already in the vault.',
+    related: ['screen.editor', 'concept.item_kinds', 'action.bulk_tags'],
     words: 'tags automatic category suggest label',
   },
   {
@@ -144,9 +148,8 @@ export const editing = [
     title: 'Use guesses too',
     page: 'editor',
     pref: 'auto_tag_guess',
-    shells: ['android'],
     what: 'Lets [[setting.auto_tag]] tag a new item from the offline model\'s guess when no list knows its site.',
-    how: 'The model reads the item\'s name and address on this phone and answers only when it is fairly sure. It is still wrong more often than the list.',
+    how: 'The model reads the item\'s name and address on this device and answers only when it is fairly sure. It is still wrong more often than the list.',
     effects: [
       { value: true, label: 'On', text: 'A new item whose site is not on the list gets the model\'s guess.' },
       { value: false, label: 'Off', text: 'Only the site list and known names tag a new item.' },
@@ -159,7 +162,6 @@ export const editing = [
     kind: 'action',
     title: 'Add suggested tags',
     page: 'editor',
-    shells: ['android'],
     what: 'Tags the items already in your vault in one go, after you look through what would be added.',
     how: [
       'Each suggestion says where it came from, and you pick which sources count:',
@@ -177,11 +179,10 @@ export const editing = [
     id: 'action.merge_items',
     kind: 'action',
     title: 'Merge into one',
-    shells: ['android'],
     what: 'Folds two or more items of one kind into a single item.',
     how: [
-      'Hold an item, choose the others, then **More** and **Merge into one**. Health offers the same for duplicates and for items that look like one account.',
-      'First choose **Which one stays**. Then, for each field the items fill differently, choose the value to keep. A secret shows as dots until you tap **Show**.',
+      'Choose two or more rows in the list, then **Merge into one**. [[screen.list]] says how to choose several. Health offers the same for duplicates.',
+      'First choose **Which one stays**. Then, for each field the items fill differently, choose the value to keep. A secret shows as dots until you choose **Show**.',
       'Where a value could be kept as well, **Keep the other too** saves it as a field of its own, and for notes joins them one after the other. A password that loses always goes to the kept item\'s history.',
       'Everything that adds up joins on its own: websites and apps, tags, attachments, passkeys, custom fields, security questions and history. A field one item leaves empty takes the other\'s value.',
       'The others go to the trash, where they can still be restored.',
@@ -189,6 +190,17 @@ export const editing = [
     caveats: 'Only items of one kind merge: a login with a login, a card with a card.',
     related: ['action.health_check_duplicates', 'action.health_check_similar', 'page.trash'],
     words: 'merge combine join duplicates same account fold',
+    on: {
+      android: {
+        how: [
+          'Hold an item, choose the others, then **More** and **Merge into one**. Health offers the same for duplicates and for items that look like one account.',
+          'First choose **Which one stays**. Then, for each field the items fill differently, choose the value to keep. A secret shows as dots until you tap **Show**.',
+          'Where a value could be kept as well, **Keep the other too** saves it as a field of its own, and for notes joins them one after the other. A password that loses always goes to the kept item\'s history.',
+          'Everything that adds up joins on its own: websites and apps, tags, attachments, passkeys, custom fields, security questions and history. A field one item leaves empty takes the other\'s value.',
+          'The others go to the trash, where they can still be restored.',
+        ],
+      },
+    },
   },
   {
     id: 'setting.card_reader',
@@ -345,7 +357,7 @@ export const editing = [
     ],
     caveats: [
       'This is stored in the vault, not on this device, so it applies on every device that opens the vault.',
-      'A new vault keeps every old value. That shows here as 0 until you choose a number.',
+      'A new vault keeps every old value, which is **All of them** here. Choosing a number later drops the oldest ones as each item next changes.',
     ],
     related: ['screen.item', 'feature.sync'],
     words: 'history previous old passwords revisions',
@@ -469,16 +481,10 @@ export const editing = [
     page: 'generator',
     pref: 'gen_mode',
     what: 'Which kind of secret the generator makes first.',
-    effects: [
-      { value: 'password', label: 'Random', text: 'Letters, digits and symbols chosen at random, with at least one of each kind you allow.' },
-      { value: 'passphrase', label: 'Words', text: 'Random words from a list of 7,776, joined by dashes, with a number. Easier to remember and to type.' },
-      { value: 'pronounceable', label: 'Pronounceable', text: 'Pairs of a consonant and a vowel, easy to say aloud and type.' },
-      { value: 'pin', label: 'PIN', text: 'Digits only.' },
-      { value: 'pattern', label: 'Pattern', text: 'Follows a template you type, for sites with fixed rules.' },
-    ],
+    effects: GEN_MODES,
     preview: 'preview.generator',
     related: ['setting.gen_length', 'setting.gen_words'],
-    words: 'passphrase words pin pattern random',
+    words: 'passphrase words pin pattern random lock unlock dots',
   },
   {
     id: 'setting.gen_length',
@@ -487,7 +493,7 @@ export const editing = [
     page: 'generator',
     pref: 'gen_length',
     what: 'How many characters a random password starts with.',
-    how: 'With letters, digits and symbols, each character adds about 6.4 bits of strength, so 20 characters give about 129 bits. On the generator itself you can drag the length anywhere from 8 to 64.',
+    how: 'With letters, digits and symbols, each character adds about 6.4 bits of strength, so 20 characters give about 129 bits. On the generator itself you can drag the length anywhere from 8 to 128.',
     preview: 'preview.generator',
     related: ['setting.gen_show_bits', 'setting.gen_mode'],
     words: 'characters long',
@@ -573,9 +579,13 @@ export const editing = [
         how: [
           '- {{key:search}} **Search**: opens search.',
           '- {{key:add}} **New item**: opens the add menu.',
+          '- {{key:edit}} **Edit item**: opens the item you are looking at in the editor.',
           '- {{key:lock}} **Lock**: locks the vault.',
           '- {{key:generator}} **Password generator**, {{key:codes}} **Codes** and {{key:health}} **Health** go to those pages.',
           '- {{key:settings}} **Settings**: opens Settings.',
+          '- {{key:copy_password}} **Copy password**, {{key:copy_username}} **Copy username** and {{key:copy_code}} **Copy code** copy from the item you are looking at.',
+          '- {{key:open_site}} **Open site**: opens that item\'s website.',
+          '- {{key:help}} **What is this page?**: opens the guide at the topic for what is on screen.',
         ],
         related: ['setting.shortcuts'],
       },

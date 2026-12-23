@@ -42,11 +42,13 @@ On the first run it asks you to make your vault: type a master password, then ty
 
 After that it asks for your password. Type it and tap **Unlock**, or tap **Use fingerprint** if you turned fingerprint unlock on.
 
-If you have accounts or KeePass files, they show as chips above the password: one for your own vault on this phone, and one for each account.
+If you have accounts or KeePass files, they show as chips above the password: one for your own vault on this phone, and one for each account. The door starts on the one you opened last.
 
 A vault that needs a security key asks you to hold it to the back of the phone, or plug it in and touch it.
 
-For a vault you already have, the door offers Get it from another device, **Restore from a file**, **Restore from a backup location**, **Open a KeePass file or sign in**, and **Recover with emergency shares**.
+For a vault you already have, the door offers Get it from another device, **Restore from a file**, **Restore from a backup location**, **Open a KeePass file or sign in**, and **Recover with emergency shares**. With a vault already on this phone, they are under **Add another vault or account**.
+
+What you bring in goes in beside the vault that is here, and each opens with its own password. A backup made on this phone holds the same vault, so it would take its place. WM Pass asks before it does that.
 
 See also [The master password](/guide/how-it-works/#concept-master-password), [Unlock methods](/guide/settings/security/#group-security-methods), [Bitwarden and KeePass accounts](/guide/how-it-works/#feature-accounts), [Emergency access](/guide/how-it-works/#feature-emergency-kit), [Locking](/guide/how-it-works/#feature-locking).
 
@@ -68,7 +70,7 @@ Drag the line between two panes to make one wider. <kbd>Ctrl+Backslash</kbd> (<k
 
 Codes, the Generator and Health take the place of the list and the item. Settings takes the whole window.
 
-In a narrow window, one pane shows at a time, with tabs along the bottom for all items, Codes, the Generator and Settings. Opening an item shows a back arrow.
+In a narrow window, one pane shows at a time, with tabs along the bottom for all items, Codes, the Generator and Settings. The button beside the search box opens the sidebar for everything else. Opening an item shows a back arrow.
 
 #### When to use it
 
@@ -159,13 +161,15 @@ Several logins for one site fold into one row that says how many accounts there 
 
 Clicking a row opens the item, and [Click](/guide/settings/list/#setting-tap-action) can make it copy something as well. Double-clicking does what [Double-click](/guide/settings/list/#setting-double-click) says. The copy button on a row's right edge shows when you point at it.
 
-Right-click a row for **Copy password**, **Copy username**, **Copy code**, **Open site**, **Edit**, **Duplicate**, favorites, **Pin to the top**, **Move to hidden shelf** and **Move to trash**.
+Right-click a row for **Copy password**, **Copy username**, **Copy code**, **Open site**, **Edit**, **Duplicate**, **Select**, favorites, **Pin to the top**, **Move to hidden shelf** and **Move to trash**.
 
-Arrow keys move up and down the list. Hold Ctrl, or Cmd on a Mac, and click to choose several rows, or Shift-click to choose a run of them. The right pane then offers to move them to a folder, give them a color or tags, link them together so each lists the others under Linked, add them to favorites, pin them, put them on the hidden shelf, or move them to the trash.
+Arrow keys move up and down the list. Hold Ctrl, or Cmd on a Mac, and click to choose several rows, or Shift-click to choose a run of them. Ctrl+A, or Cmd+A on a Mac, chooses everything in the list, unless there are words in the search box to select. Without a keyboard, **Select** in the right-click menu or **Select several** under the sort button makes each click add a row or take it off.
+
+The right pane, or the foot of a narrow window, then offers to move them to a folder, give them a color or tags, link them together so each lists the others under Linked, merge them into one, add them to favorites, pin them, put them on the hidden shelf, or move them to the trash.
 
 #### When to use it
 
-An empty vault offers **Add a login** and **Import**. A search that finds nothing offers **Add it as a login**, with what you typed as its name.
+An empty vault offers **Add a login** and **Import**. A search for a name that finds nothing offers **Add it as a login**, with what you typed as its name.
 
 #### On Android
 
@@ -243,9 +247,15 @@ A one-time code counts down with a ring and shows the next code in its last ten 
 
 Further down are the websites, passkeys, fields of your own, security questions, notes, attachments and linked items, then **History** with earlier values of secret fields.
 
+Tap a tag to list everything with it. Hold it to rename it, delete it from every item, or give it an icon.
+
 **More**, at the bottom, adds a tag, attaches a file, links another item, sets a reminder, a folder, a color or a self-destruct date, pins it, puts it on the hidden shelf, duplicates it, sends it to another device, or moves it to the trash.
 
 A login for a website also has **Change the password on the site**, but only for a site that has a page for it, found the way Health finds it. An app that is not installed offers the app stores on this phone, or Google Play and F-Droid in the browser when there are none.
+
+An item set to self-destruct shows the date at the top, with **Keep it** to cancel.
+
+A trashed item shows **Restore** and **Delete for good** in place of the copy buttons, and cannot be changed until it is restored.
 
 See also [Item page](/guide/settings/entry/), [Item editor](/guide/screens/#screen-editor), [Copying secrets](/guide/how-it-works/#feature-clipboard), [Kinds of item](/guide/how-it-works/#concept-item-kinds), [One-time codes](/guide/how-it-works/#feature-codes).
 
@@ -275,6 +285,10 @@ A login's **Passkeys** section lists the passkeys sites have made, which cannot 
 
 A Wi-Fi network has **Fill in from a QR code**, which reads the code a phone shows to share a network, from the camera or a picture. In the desktop app it also has **Pick a network saved on this computer**; see [Wi-Fi saved on this computer](/guide/settings/import/#action-import-saved-wifi). Pasting a \`WIFI:\` code into the network name fills in the rest. Typing a password on an open network sets it to WPA, and clearing it sets it back to open.
 
+Each field of your own has a lock beside it that turns it secret, or back to plain, keeping its value: nothing has to be typed again. Its name can be changed the same way, and so can the words of a security question, without typing its answer again.
+
+**Files, links and reminder** attaches files, links other items, and says when to be reminded to change the password. Files are added when you save.
+
 **Save**, or Ctrl+S (Cmd+S on a Mac), saves and shows the item. **Close** leaves, and asks **Discard changes?** first if you changed anything.
 
 #### When to use it
@@ -295,7 +309,7 @@ Fields with common values, such as a database's engine or a card's issuer, offer
 
 A secret that is already saved shows as **Saved. Tap to change** and stays in the vault until you tap it, so fixing a name never brings the password onto the screen.
 
-Each custom field has a lock beside it that turns it secret, or back to plain, keeping its value: nothing has to be typed again.
+Each custom field has a lock beside it that turns it secret, or back to plain, keeping its value: nothing has to be typed again. The words of a security question can be changed the same way, without typing its answer again, and the cross beside it removes it.
 
 A password field has **Show** and **Generate**, which opens the generator; **Use this** puts the result in the field. A username field has **Use an alias**. Under **One-time code**, **Scan a QR code** reads the code a site shows.
 
@@ -357,7 +371,7 @@ Under it, a bar and a line show how long the password would take to crack, and t
 
 **Copy** copies it, and the copy is cleared like any other secret. **Save as login** starts a new login with it as the password.
 
-**Type** picks what to make. **Random** has a length from 8 to 64 and the character sets a-z, A-Z, 0-9 and !@#, plus **Avoid look-alikes**. **Words** has the number of words, what goes between them, and **Capitals** and **Number**. **Pronounceable** has syllables, **PIN** has digits, and **Pattern** takes a template.
+**Type** picks what to make. **Random** has a length from 8 to 128 and the character sets a-z, A-Z, 0-9 and !@#, plus **Avoid look-alikes**. **Words** has the number of words, what goes between them, and **Capitals** and **Number**. **Pronounceable** has syllables, **PIN** has digits, **Pattern** takes a template, and **Lock pattern** has the number of dots.
 
 **Presets** set several of these at once.
 
@@ -365,7 +379,7 @@ Changes here last until you leave. The starting choices are under [Generator](/g
 
 #### When to use it
 
-<kbd>Ctrl+G</kbd> (<kbd>⌘G</kbd> on a Mac) opens this screen from anywhere. In the editor, **Generate** beside a password field opens the same choices.
+<kbd>Ctrl+G</kbd> (<kbd>⌘G</kbd> on a Mac) opens this screen from anywhere. In the editor, **Generate** beside a password field opens the same choices. For a site known to have rules of its own for passwords, a random password is made to fit them, and the generator says so; turn off **This site's rules** to choose the characters yourself.
 
 #### Limits
 
@@ -377,9 +391,9 @@ The new value sits at the top. **Generate again** makes another.
 
 Under it, a bar and a line show how long the password would take to crack, and the bits figure shows its strength as a number, if [Show strength in bits](/guide/settings/generator/#setting-gen-show-bits) is on.
 
-**Copy** copies it, and the copy is cleared like any other secret. **Save as login** starts a new login with it as the password.
+**Copy** copies it. It stays on the clipboard until you copy something else, since it is saved nowhere yet. **Save as login** starts a new login with it as the password.
 
-**Type** picks what to make. **Random** has a length from 8 to 64 and the character sets a-z, A-Z, 0-9 and !@#, plus **Avoid look-alikes**. **Words** has the number of words, what goes between them, and **Capitals** and **Number**. **Pronounceable** has syllables, **PIN** has digits, and **Pattern** takes a template.
+**Type** picks what to make. **Random** has a length from 8 to 128 and the character sets a-z, A-Z, 0-9 and !@#, plus **Avoid look-alikes**. **Words** has the number of words, what goes between them, and **Capitals** and **Number**. **Pronounceable** has syllables, **PIN** has digits, **Pattern** takes a template, and **Lock pattern** has the number of dots.
 
 **Presets** set several of these at once.
 
@@ -401,11 +415,15 @@ Below it, each kind of problem has its own group with a count. Open a group to s
 
 Problems are listed from the most serious down, so start at the top. [Health checks](/guide/settings/health/) chooses which groups are listed and whether the score shows.
 
-For duplicate items, the button that merges each set asks **Which one stays?** The others fold into it: their passwords move to its history and their extra fields come along, so nothing is lost.
+For duplicate items, the button that merges each set asks **Which one stays** and which value wins where they differ. The others fold into it: their passwords move to its history and their extra fields come along, so nothing is lost.
 
-Under **Used more than once**, the logins are grouped by the password they share, so each group is one password to change. Under **In a known breach**, each item says how many times it was seen, and the most seen come first.
+Under **Used more than once**, the logins are grouped by the password they share, so each group is one password to change. The eye beside a group shows the password it shares, and the copy button copies it. Under **In a known breach**, each item says how many times it was seen, and the most seen come first.
 
-Clicking an item offers what fixes it: **Change the password on the site** opens the site's own page for that, and shows only for a site that has one: either it is on a list of known pages, or it answers at /.well-known/change-password after first refusing an address no site has. A missing second factor offers the site's settings. **Ignore for this check** takes the item off that list only, for sites with a second factor of their own and the like. **Ignored** lists them again, to put any back.
+Clicking an item shows its password behind an eye, with a copy button, and offers what fixes it, there and then. **Set a new password** makes one with the generator and saves it, the old one kept in the item's history. **Change the password on the site** opens the site's own page for that, and shows only for a site that has one: either it is on a list of known pages, or it answers at /.well-known/change-password after first refusing an address no site has. A missing second factor offers the site's settings. An unencrypted address offers **Switch the address to https**, and **Try it with https first**.
+
+Where items that share a password look like one account saved twice, such as an email in one and a username or phone number in the other, Health offers to merge them, under **Used more than once** and in **Maybe the same account**. Merging asks which one stays and which value wins where they differ.
+
+**Ignore for this check** takes the item off that list only, for sites with a second factor of their own and the like. **Ignored** lists them again, to put any back.
 
 **Fix the most urgent** opens the first item of the most serious group in the editor.
 
@@ -427,7 +445,7 @@ Below it, each kind of problem has its own group with a count. Open a group to s
 
 Problems are listed from the most serious down, so start at the top. [Health checks](/guide/settings/health/) chooses which groups are listed and whether the score shows.
 
-For duplicate items, the button that merges each set asks **Which one stays?** The others fold into it: their passwords move to its history and their extra fields come along, so nothing is lost.
+For duplicate items, the button that merges each set asks **Which one stays** and which value wins where they differ. The others fold into it: their passwords move to its history and their extra fields come along, so nothing is lost.
 
 Under **Used more than once**, the logins are grouped by the password they share, so each group is one password to change. The eye beside a group shows the password it shares, and the copy button copies it.
 
@@ -455,7 +473,7 @@ Open a trashed item to see it, then **Restore** to put it back as it was, or **D
 
 After that time, WM Pass deletes it for good the next time the vault opens, with its history and attachments.
 
-Right-clicking a trashed item offers **Restore** and **Delete for good…**. **Empty** at the top deletes everything in the trash for good.
+Right-clicking a trashed item offers **Restore**, **Select** and **Delete for good…**. With several chosen, the panel restores them or deletes them for good together. **Empty** at the top deletes everything in the trash for good.
 
 Search finds trashed items when you add the word "trashed".
 
@@ -474,6 +492,8 @@ Moving an item to the trash takes it out of every list, search and fill, and kee
 Open a trashed item to see it, then **Restore** to put it back as it was, or **Delete for good**.
 
 After that time, WM Pass deletes it for good the next time the vault opens, with its history and attachments.
+
+Hold an item to select it, then tap others to add them. **Restore** and **Delete** at the top act on all of them.
 
 **Empty the trash** deletes everything in it for good.
 
@@ -509,7 +529,7 @@ While the shelf is closed, the page asks for your master password, even though t
 
 Once open, its items list here and open like any other. **Close the shelf** puts them out of sight again, and so do leaving the page and locking.
 
-To take an item off the shelf, choose **Remove from hidden shelf** under **More** on the item.
+To take an item off the shelf, choose **Remove from hidden shelf** under **More** on the item. For several, hold one, tap the others, and choose **Take off the shelf** at the top.
 
 See also [The hidden shelf](/guide/how-it-works/#feature-shelf), [Hidden shelf](/guide/settings/shelf/), [Sidebar](/guide/settings/navigation/).
 
@@ -553,11 +573,13 @@ The small window that opens from the WM Pass button in the browser's toolbar. It
 
 #### How it works
 
-The top shows the site, and says **From the desktop app** when the logins come from the vault open there. The buttons beside it open WM Pass in a tab and lock the extension's own vault.
+The top shows the site, and says **From the desktop app** when the logins come from the vault open there. The buttons beside it open WM Pass in a tab and lock the extension's own vault; the desktop app's vault is locked there.
 
 Click a login to fill it into the page and close the popup. Only logins saved for this site can fill.
 
-With the extension's own vault open, **Search logins** finds any login by name, username or site, and each row has buttons to copy its username, password or code.
+**Search your vault** finds any item. The arrow keys move, Enter fills this page or copies the password (or the code), and Ctrl+Enter, or Cmd+Enter on a Mac, copies the username. Each row also has copy buttons.
+
+With the desktop app's vault, choose **Search the whole vault** first. The app asks once whether this browser may open it, and after that the search box is there from the start.
 
 With no vault yet, it offers **Open WM Pass**, to make one or connect the desktop app. A locked vault shows the unlock screen here.
 

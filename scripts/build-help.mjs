@@ -11,12 +11,14 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { problems as checkPages } from './help-checks.mjs';
+
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const help = await import(join(root, 'help/index.ts'));
 const { PAGES, GROUPS, ancestors } = await import(join(root, 'ui/src/settings/pages.ts'));
 const glyphs = (await import(join(root, 'ui/src/icons/outlined.ts'))).default;
 
-const problems = help.validate();
+const problems = [...help.validate(), ...(await checkPages())];
 if (problems.length) {
   console.error(`The guide has ${problems.length} problem${problems.length === 1 ? '' : 's'}:\n  ${problems.join('\n  ')}`);
   // HELP_DRAFT=1 writes the files anyway, for working on the apps while topics are half written.
@@ -167,7 +169,7 @@ function figure(id) {
   return out.join('\n');
 }
 
-const SHELL_NAMES = { desktop: 'the desktop app', extension: 'the browser extension', android: 'Android' };
+const SHELL_NAMES = { desktop: 'the desktop app', extension: 'the browser extension', web: 'the web vault', android: 'Android' };
 function where(t) {
   if (!t.shells) return '';
   return `*Only in ${t.shells.map((s) => SHELL_NAMES[s]).join(' and ')}.*`;

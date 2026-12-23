@@ -32,11 +32,11 @@ Two devices can sync directly, with no server. Pair them once by QR code or a si
 
 A Bitwarden or Vaultwarden account can be used in place of a local vault, and so can a KeePass database opened where it is. You can also run the WM Pass server yourself, from `crates/wmpass-server`; `packaging/server` has a Docker setup. Bitwarden does not publish its API, so official changes can break this.
 
-Add one under Settings, Sync and accounts. An account opens in place of your vault, so WM Pass then offers to lock the vault and take you to the unlock screen, with the account chosen and its password asked for.
+Add one under Settings, Sync and accounts. WM Pass checks that a server answers before it keeps the account. The web vault can use only a server that allows requests from its page. An account opens in place of your vault, so WM Pass then offers to lock the vault and take you to the unlock screen, with the account chosen and its password asked for.
 
 The first sign-in from a device Bitwarden has not seen before is held back until you confirm it, unless the account has two-step login. Bitwarden emails a code, and the unlock screen asks for it beside your password. Two-step login asks for its code in the same place.
 
-An account made on bitwarden.eu is unknown to bitwarden.com, and Bitwarden answers that the same way as a wrong password. When the password is refused, the unlock screen names the email and the server it tried, and the account's row under Sync and accounts shows them too. If the server is wrong, add the account again with **Bitwarden EU** chosen.
+An account made on bitwarden.eu is unknown to bitwarden.com, and Bitwarden answers that the same way as a wrong password. When the password is refused, the unlock screen names the email and the server it tried, and the account's row under Sync and accounts shows them too. If the server is wrong, choose **Change the details** and pick **Bitwarden EU**.
 
 Accounts made years ago may still keep their key in Bitwarden's oldest format. WM Pass opens those as Bitwarden's own apps do. If Bitwarden accepts the password but the key still does not open, the unlock screen says so instead of calling the password wrong.
 

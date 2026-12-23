@@ -33,7 +33,8 @@ import type { IconName } from '../ui/src/engine/icons.svelte.ts';
 
 export type { PrefKey, IconName };
 
-export type Shell = 'desktop' | 'extension' | 'android';
+/** `web` is the web vault. It has the extension's screens, so it reads the extension's words where it has none of its own. */
+export type Shell = 'desktop' | 'extension' | 'web' | 'android';
 
 export type Rich = string | readonly string[];
 
@@ -81,7 +82,7 @@ export interface Topic extends TopicText {
   readonly kind: TopicKind;
   /** The setting this explains, for the "Now" and "Default" marks and the option picker. */
   readonly pref?: PrefKey | AndroidPref;
-  /** Where it exists. Absent means everywhere. */
+  /** Where it exists. Absent means everywhere, and `extension` means the web vault too, but for a few. */
   readonly shells?: readonly Shell[];
   /** What is different on one platform: its title, page, words or figure. */
   readonly on?: Partial<Record<Shell, Partial<TopicText>>>;
@@ -90,8 +91,6 @@ export interface Topic extends TopicText {
 /** Settings only the phone has. Their keys are the phone's. */
 export type AndroidPref =
   | 'accent'
-  | 'auto_tag'
-  | 'auto_tag_guess'
   | 'card_reader'
   | 'ui_style'
   | 'haptics'
@@ -149,6 +148,7 @@ export type AnchorId =
   | 'settings.list'
   | 'settings.guide'
   | 'narrow.tabs'
+  | 'narrow.sections'
   | 'group:security.locking'
   | 'group:security.master'
   | 'group:security.methods'

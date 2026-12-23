@@ -18,7 +18,7 @@ When the vault locks, what can see it while it is open, the ways in, and what ha
 
 Locking closes the vault and forgets its key, so getting back in takes the master password or another way in.
 
-The groups further down change the vault file itself: its passwords, key files and security keys, the duress passwords, and the emergency kit. They are only shown for the vault you opened at the door, not inside a nested or shared one.
+The groups further down change the vault file itself: its name, its passwords, key files and security keys, the duress passwords, and the emergency kit. They are only shown for the vault you opened at the door, not inside a nested or shared one.
 
 #### When to use it
 
@@ -85,7 +85,9 @@ The timer starts when WM Pass goes into the background and stops when you come b
 | At once | Locks as soon as you leave the app. |
 | 1 min | Time to switch to another app and back without unlocking again. |
 | 5 min | Fewer unlocks if you copy several things in a row. |
+| 15 min | Fewer still, for a phone you keep with you. |
 | 30 min | Only where the phone is yours and locks itself. |
+| 1 h | Only where the phone is yours and locks itself. |
 | Never | The vault stays open until you lock it, the screen goes off (if that is on), or the system closes the app. |
 
 See also [Lock when the computer sleeps](/guide/settings/security/#setting-lock-on-sleep), [Lock when the window is hidden](/guide/settings/security/#setting-lock-on-hide), [Locking](/guide/how-it-works/#feature-locking).
@@ -153,6 +155,8 @@ See also [Lock after no activity](/guide/settings/security/#setting-lock-after),
 <a id="setting-screen-protection"></a>
 
 ## Block screenshots
+
+*Only in the desktop app and Android.*
 
 Asks the system to keep WM Pass out of screenshots, screen recordings and screen sharing.
 
@@ -236,6 +240,8 @@ When the time is up, WM Pass empties the clipboard if your secret is still on it
 | 30 s | Enough to switch apps and paste. |
 | 1 min | For slow forms or a second paste. |
 | 2 min | For typing into another device by hand. |
+| 5 min | For a long form, or a password typed in pieces. |
+| Never | A copied secret stays until something else replaces it. |
 
 An app reading the clipboard during those seconds still sees the secret. Autofill fills without the clipboard.
 
@@ -260,6 +266,8 @@ On a computer only you use, where typing the master password many times a day is
 #### Limits
 
 A convenience, not protection: any program running in your session can ask the keyring for the key.
+
+While the door is making you wait, after wrong passwords or a [lockout password](/guide/settings/security/#action-lockout-password), this waits too.
 
 macOS builds have no Secure Enclave unlock, because the app is not signed.
 
@@ -288,6 +296,8 @@ The sealed copy opens nothing without the passkey, so a copied browser profile d
 The passkey belongs to wmpass.pages.dev, and your browser or phone may keep it with your other passkeys. Deleting it there turns this off.
 
 A browser without passkeys that can give an app a secret (the PRF extension) does not offer this.
+
+While the door is making you wait, after wrong passwords or a [lockout password](/guide/settings/security/#action-lockout-password), this waits too.
 
 See also [Unlock from the system keyring](/guide/settings/security/#action-keyring-unlock), [Locking](/guide/how-it-works/#feature-locking), [The master password](/guide/how-it-works/#concept-master-password).
 
@@ -453,7 +463,7 @@ See also [Duress and decoys](/guide/how-it-works/#feature-duress), [Lockout pass
 
 ## Lockout password
 
-A second password that, when typed at the door, makes the vault refuse every password for an hour, the right one included.
+A second password that, when typed at the door, makes the vault refuse every password for an hour, the right one included. Unlocking without a password, such as with a fingerprint, is refused too.
 
 <figure class="guide-figure">
 <div class="guide-frame">
@@ -499,9 +509,9 @@ See also [Duress and decoys](/guide/how-it-works/#feature-duress), [Wipe passwor
 
 ## Lock and refuse passwords now
 
-*Only in the desktop app and the browser extension.*
+*Only in the desktop app and the browser extension and Android.*
 
-Locks the vault at once and refuses every password for an hour.
+Locks the vault at once and refuses every password for an hour. Unlocking without a password is refused too.
 
 #### When to use it
 
@@ -571,6 +581,28 @@ Syncing with other devices on your own network uses its own pairing, under Setti
 
 See also [Breaches](/guide/settings/breaches/), [Email aliases](/guide/settings/aliases/), [Sync and accounts](/guide/settings/sync/), [Updates](/guide/settings/updates/).
 
+<a id="action-vault-name"></a>
+
+## Vault name
+
+Gives the open vault another name, shown while it is open and never at the door.
+
+#### How it works
+
+Click it, type the new name and choose **Rename**.
+
+#### Limits
+
+The name belongs to the copy on this device. Syncing leaves the name on your other devices as it is, and a [nested or shared vault](/guide/settings/vaults/) keeps the name it has in the list of the vault that holds it.
+
+#### On Android
+
+Gives the open vault another name. It shows above the list of items and on the lock widget.
+
+Tap **Vault name** in Settings, under **Your vault**.
+
+See also [Nested and shared vaults](/guide/settings/vaults/), [Keeping devices in sync](/guide/how-it-works/#feature-sync).
+
 <a id="action-fingerprint-unlock"></a>
 
 ## Unlock with fingerprint
@@ -600,6 +632,8 @@ On a phone only you use, where a fingerprint is quicker than a long password.
 It does not protect against someone who can make you touch the sensor. Duress passwords work only when typed, so they do nothing here.
 
 It lives on this phone only. A backup, or the vault on another device, still needs the master password.
+
+While the door makes you wait, after wrong passwords or a lockout password, a fingerprint is refused too.
 
 See also [Lock after no activity](/guide/settings/security/#setting-lock-after), [Locking](/guide/how-it-works/#feature-locking), [The master password](/guide/how-it-works/#concept-master-password), [Wipe password](/guide/settings/security/#action-wipe-password).
 
@@ -682,7 +716,7 @@ The keyboard gets an answer only while the vault is open here. While it is locke
 
 Opened from the keyboard, the vault locks after the time set under [Lock after no activity](/guide/settings/security/#setting-lock-after), counted from then, and never sooner than a minute, since you are still typing in the other app. The tool also has a **Lock** button.
 
-It is shown every item that is not in the trash or on the hidden shelf, those saved for the app in front first: each one's name, the line under it, and whether it has a password or a code. Its search goes through the vault's own search.
+It is shown every item that is not in the trash or on the hidden shelf, those saved for the app in front first: each one's name, the line under it, and whether it has a password or a code. A long list stops at the first 200. Its search goes through the vault's own search and finds the rest.
 
 Opening an item there shows its fields. A plain field, such as a username or a website, is shown as it is; a secret is only named. A secret is sent only when you tap to type that one field.
 
@@ -771,6 +805,8 @@ Lets the WM Pass app on your paired Wear OS watch show one-time codes and favori
 The watch keeps nothing. It asks the phone each time, and the phone answers only while this is on and the vault is open. If the phone is locked or out of reach, the watch says so.
 
 Each answer carries the current codes for up to 20 items, with favorite and pinned items first, and the names and usernames of up to 20 favorite or pinned logins. A password is sent only when you tap a favorite, and the watch shows it for 20 seconds.
+
+A counter-based code stays on the phone, since showing one uses it up. With [Hide codes until clicked](/guide/settings/codes/#setting-code-hidden) on, the watch covers its codes too, until you tap one.
 
 A tile on the watch shows your first code. The complication opens the app and shows no code.
 

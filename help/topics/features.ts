@@ -25,10 +25,13 @@ const NETWORK_SENDS = [
   '- Email aliases: your API key and the note you write, to the forwarding service.',
   '- Disposable inbox: a request for a throwaway address, to a public mail service.',
   '- Username checker: the name, to each site it asks.',
+  '- Website icons, if you add them: a request to each site you have a login for, or its name to DuckDuckGo.',
   '- Backups and sync: the encrypted vault file, to the place you chose.',
   '- Accounts: sign-in and sync with Bitwarden, Vaultwarden or your own server. Your password itself is never sent.',
   '- Sync on your own network: encrypted traffic to your paired devices, with nothing in between.',
 ];
+
+const NETWORK_ICONS = 'The brand marks that come with WM Pass tell nobody anything. **Website icons**, which you can add under [[setting.icon_sources]], are fetched once per site.';
 
 const PLACE_GROUPS = [
   '- Accounts. With Google Drive, Dropbox, OneDrive and Box you sign in on the service\'s own page in your browser, and WM Pass never sees that password. With pCloud, MEGA, iCloud Drive and Proton Drive you sign in inside WM Pass.',
@@ -93,7 +96,7 @@ const BRIDGE_TALK = [
 const BRIDGE_CAVEATS = [
   'The extension\'s own key is sealed by a browser key that scripts cannot read out, which stops a copied browser profile from connecting. It does not stop code running as the extension itself.',
   'The app\'s question names the extension and where it says it comes from. Anything on the computer could claim the same, so refuse a request you did not start.',
-  'Passkeys, and the copy buttons in the toolbar popup, need the extension\'s own vault.',
+  'Passkeys, and the offer to save a login, need the extension\'s own vault.',
   'With the app\'s vault open in the tab, attachments, backups, exports, the master password and security settings stay in the app. Do those there.',
   'Allowing the vault tab lets the extension read every entry while the app is unlocked. Forget the extension under **Connected extensions** to take that back.',
 ];
@@ -128,7 +131,6 @@ export const features = [
       extension: {
         caveats: [
           'Anyone with a copy of the file and any of its ways in can read the whole vault. [[action.rekey|Rekeying]] protects what you write afterwards, not copies made before.',
-          'The extension\'s own vault cannot use a security key. Connect to the desktop app to use one.',
           'A vault saved by a newer version of WM Pass may open read-only in an older one, so that saving cannot drop fields the older version does not know.',
           'The format is published on the WM Pass website. No outside audit of the core has been done yet.',
         ],
@@ -190,9 +192,11 @@ export const features = [
     what: 'The search box finds items across the whole vault by their name, websites, username and other plain fields. A few extra words narrow it down.',
     how: [
       ...SEARCH_WORDS,
-      'Results are in the list\'s order: by name, or newest first when the list is sorted by last changed. Pinned items come first. Arrow keys move through them, Enter opens the chosen one, and Escape clears the search.',
+      'Best matches come first, with pinned items at the top. A search of only filter words keeps the list\'s order. Arrow keys move through the results, Enter opens the chosen one, and Escape clears the search.',
+      'With nothing typed, the box offers words to start from under **Look for**, such as **Weak**, **Has code** and **Changed recently**, with the items you opened last below them.',
+      'A search that led you to an item is offered again next time, under **Recent searches**. The cross beside one forgets it, and **Clear** forgets them all. They are kept inside the encrypted vault, never in this app\'s plain settings. In an account, a nested vault or the desktop app\'s vault seen from the browser, they last only until it locks.',
     ],
-    when: 'Press {{key:search}} from anywhere in the window to jump to the box. If nothing matches, **Add it as a login** starts a new login with that name.',
+    when: 'Press {{key:search}} from anywhere in the window to jump to the box. If nothing matches a name, **Add it as a login** starts a new login with it.',
     caveats: [
       'The word "breached" finds only what a breach check found since the vault was last unlocked. See [[feature.breaches]].',
       'Search leaves passwords and other secrets alone on purpose: a search box must not become a way to test what a password is.',
@@ -242,6 +246,12 @@ export const features = [
           'The key of the extension\'s own vault stays in the browser\'s memory while it is open. It survives the browser pausing the extension\'s background, but not the browser closing. A nested vault locks when the background stops.',
         ],
       },
+      web: {
+        how: [
+          LOCK_SAVES,
+          'It locks when you choose **Lock**, after the time set under [[setting.lock_after]], when the computer wakes from sleep if [[setting.lock_on_sleep]] is on, and when you close or reload the tab. Each tab has its own key, so locking one leaves another open.',
+        ],
+      },
       android: {
         how: [
           LOCK_SAVES,
@@ -262,7 +272,7 @@ export const features = [
       'A copied secret is marked so that clipboard history, and clipboard managers that respect the mark, leave it out. On Windows it is kept out of the cloud clipboard too.',
       'A saved secret goes from the vault to the clipboard inside the app, so the window never holds it as text.',
       'The message that says something was copied shows how long it stays, with a **Clear now** button.',
-      'When the time set under [[setting.clipboard_seconds]] is up, WM Pass empties the clipboard only if your secret is still on it. Anything you copied since is left alone.',
+      'When the time set under [[setting.clipboard_seconds]] is up, WM Pass empties the clipboard only if your secret is still on it. Anything you copied since is left alone. Quitting WM Pass clears it at once, in the same way.',
       'Usernames, websites and other plain fields are copied as they are, and not cleared.',
       'On Android, a password just made with the generator, its widget or **Set a new password** is not cleared. It is saved nowhere yet and is usually on its way into a sign-up or change-password form, so clearing it there would lose it. It is still marked sensitive, and goes when you copy something else.',
     ],
@@ -284,6 +294,16 @@ export const features = [
           'Usernames, websites and other plain fields are copied as they are, and not cleared.',
         ],
         when: 'Where you can, fill instead of copying: filling a page does not use the clipboard.',
+      },
+      web: {
+        what: 'When you copy a password, a code or another secret, WM Pass empties the clipboard again after a while.',
+        how: [
+          'A web page cannot mark a copy as sensitive, so clipboard history may keep it.',
+          'The message that says something was copied shows how long it stays, with a **Clear now** button.',
+          'When the time set under [[setting.clipboard_seconds]] is up, the page empties the clipboard if your secret is still on it. The browser lets it look only while the tab is in front, so a copy you made just before switching away can stay.',
+          'Usernames, websites and other plain fields are copied as they are, and not cleared.',
+        ],
+        when: 'Where you can, fill instead of copying: the browser extension fills without the clipboard.',
       },
       android: {
         how: [
@@ -363,10 +383,11 @@ export const features = [
           '- A [[action.wipe_password]] erases the vault on this phone and shows "Wrong password." WM Pass also forgets the backup places, accounts and paired devices it knew here.',
           '- A [[action.lockout_password]] refuses every password for an hour, the right one included. Nothing is lost.',
           '- A [[action.decoy_vault]] is a separate vault with its own password. Fill it with a few believable logins, so it holds up to a look.',
+          '- [[action.panic_now]] does what a lockout password does, from inside the open vault.',
           '- A panic app such as Ripple can tell WM Pass to lock, or to wipe, as set under [[setting.panic_action]].',
           'Two more things help: the [[feature.shelf|hidden shelf]] keeps chosen items out of sight, and **Self-destruct**, under **More** on an item, removes it at a time you choose.',
         ],
-        related: ['action.wipe_password', 'action.lockout_password', 'action.decoy_vault', 'setting.panic_action', 'feature.shelf', 'page.security'],
+        related: ['action.wipe_password', 'action.lockout_password', 'action.decoy_vault', 'action.panic_now', 'setting.panic_action', 'feature.shelf', 'page.security'],
       },
     },
   },
@@ -405,7 +426,7 @@ export const features = [
       'Setting up a backup place on a server, or adding a Bitwarden or server account, turns it on, since that is your yes to reaching it.',
       'With it on, network features run when you use them. In the background, only what you set up runs: scheduled backups, file sync after a change, and the update check when the app starts, if you turned it on.',
       'Web requests go over https. Plain http is refused, except to this device and to Tailscale addresses, where nothing readable crosses a network. SFTP, FTP, SMB, NFS and IMAP connections encrypt or not as the server and the place\'s settings decide.',
-      'Site icons come with the app, so showing them never tells anyone which sites are in your vault.',
+      NETWORK_ICONS,
       ...NETWORK_SENDS,
       '- Updates: a request to GitHub for the latest release.',
     ],
@@ -421,11 +442,18 @@ export const features = [
           'One switch, [[setting.network_allowed]], stands in front of everything that reaches the internet. While it is off, a page that needs it says what it would send and offers to turn it on.',
           'Setting up a backup place on a server turns it on, since that is your yes to reaching it.',
           'Web requests go over https. Plain http is refused, except to this device and to Tailscale addresses, where nothing readable crosses a network.',
-          'Site icons come with the extension, so showing them never tells anyone which sites are in your vault.',
+          NETWORK_ICONS,
+          ...NETWORK_SENDS.filter((line) => !line.startsWith('- Sync on your own network')),
         ],
         caveats: [
           'The extension makes these calls from its background, where its permission to reach any site lets it talk to services a web page cannot. The vault page only sees the answers.',
-          'The extension\'s backups and sync go to places on servers, so they need this on.',
+          'Backups to a folder and opening a KeePass file need no network, so they work with this off.',
+        ],
+      },
+      web: {
+        caveats: [
+          'A web page can only reach a service that allows requests from it. Some alias services, NAS boxes and self-hosted servers do not, and then the page says it could not be reached.',
+          'Backups to a folder and opening a KeePass file need no network, so they work with this off.',
         ],
       },
       android: {
@@ -434,7 +462,7 @@ export const features = [
           'Setting up a backup place on a server, or adding a Bitwarden or server account, turns it on, since that is your yes to reaching it.',
           'With it on, network features run when you use them. In the background, only what you set up runs, such as scheduled backups.',
           'Web requests go over https. Plain http is refused, except to this device and to Tailscale addresses, where nothing readable crosses a network. SFTP, FTP, SMB, NFS and IMAP connections encrypt or not as the server and the place\'s settings decide.',
-          'Site icons come with the app, so showing them never tells anyone which sites are in your vault.',
+          NETWORK_ICONS,
           ...NETWORK_SENDS,
         ],
         caveats: [
@@ -514,7 +542,7 @@ export const features = [
         ],
         caveats: [
           'Every place here is on a server, so it needs [[setting.network_allowed]], and adding one turns it on.',
-          'A NAS needs a certificate from a known authority here: the extension cannot accept the NAS\'s own.',
+          'A NAS needs a certificate from a known authority here: a browser does not let WM Pass accept the NAS\'s own.',
           'A public Git repository lets anyone download the encrypted file, so WM Pass refuses one unless you allow it.',
           'Google Drive, Dropbox, OneDrive and Box appear only in builds that were registered with each service.',
         ],
@@ -562,6 +590,12 @@ export const features = [
           ...SYNC_MERGE,
         ],
       },
+      web: {
+        how: [
+          'Turn on sync for any [[feature.places|place]] under Settings, Sync and accounts. Each device leaves its own encrypted copy there and merges everyone else\'s. A device only ever writes its own file, so two syncing at once cannot undo each other.',
+          ...SYNC_MERGE,
+        ],
+      },
     },
   },
   {
@@ -572,7 +606,7 @@ export const features = [
     what: 'Two of your devices on the same network can sync directly, with no server or cloud in between. You pair them once, and after that they keep each other up to date on their own.',
     why: 'Some people want their vault on a phone and a computer without it ever touching someone else\'s server.',
     how: [
-      'Pair under Settings, Sync and accounts, with **Pair a device**. Either show a code on one device and paste its text on the other, or compare six digits on both screens and accept on both.',
+      'Pair under Settings, Sync and accounts, with **Pair a device**. Either show a code on one device and scan it or paste its text on the other, or compare six digits on both screens and accept on both.',
       'A shown code holds a one-off secret and stops working after two minutes. Six digits work without a camera: each side commits to its part before seeing the other\'s, so someone in the middle gets one chance in a million, and a failed try shows on both screens.',
       'Pairing stores the other device\'s public key, and later connections from any other key are refused.',
       'Paired devices on the same network sync on their own while the vault is unlocked on both: a computer whenever its vault is open, a phone while WM Pass is on screen. They look for each other after unlocking, after a change and every five minutes, and **Sync now** does it at once. Before anything is sent, each side proves it holds the vault\'s key, so a paired device with another vault, or one still on the key from before a [[action.rekey|rekey]], gets nothing.',
@@ -623,9 +657,9 @@ export const features = [
     on: {
       extension: {
         how: [
-          'Add one under Settings, Sync and accounts, with **Add an account**, or at the door with **Add another vault or account**. The extension can open a **KeePass file** only: signing in to a server is in the desktop and phone apps.',
-          'Added under Settings, it offers **Sign in now**, which locks the vault and opens the door with the file chosen. Added at the door, it comes chosen there. Later, it appears at the door beside your own vault; choose it and type its own password.',
-          'The extension keeps its own copy of the file you choose, since a browser cannot reach the original again. Changes stay in that copy, not in the original file.',
+          'Add one under Settings, Sync and accounts, with **Add an account**, or at the door with **Add another vault or account**: a **KeePass file**, or an account on Bitwarden, Vaultwarden or a WM Pass server.',
+          'Added under Settings, it offers **Sign in now**, which locks the vault and opens the door with it chosen. Added at the door, it comes chosen there. Later, it appears at the door beside your own vault; choose it and type its own password.',
+          'In Chrome and Edge, a KeePass file stays where it is and is written back in place. The browser asks again before it lets WM Pass at it after a restart. Other browsers cannot reach the original again, so WM Pass keeps a copy, and changes stay in that copy.',
         ],
         caveats: ACCOUNT_CAVEATS,
       },
@@ -657,6 +691,7 @@ export const features = [
       extension: {
         caveats: [...VAULTS_CAVEATS, 'A nested or shared vault locks when the browser stops the extension\'s background, which it can do at any quiet moment.'],
       },
+      web: { caveats: VAULTS_CAVEATS },
     },
   },
   {
@@ -735,17 +770,18 @@ export const features = [
     what: 'The generator makes passwords, passphrases and PINs from your device\'s own randomness, with every choice drawn evenly, so no result is likelier than another.',
     why: 'People are poor at picking random passwords. A generated one is as strong as its length and characters say, with no pattern to guess.',
     how: [
-      '**Random** draws characters from the sets you pick, at a length from 8 to 64. **Avoid look-alikes** leaves out characters that are easy to misread, such as I, l, 1, O and 0.',
-      '**Words** joins 3 to 12 words from the EFF\'s list of 7,776, with a separator, and capitals and a number if you want them. Words are easier to read aloud and to type by hand.',
+      '**Random** draws characters from the sets you pick, at a length from 8 to 128. **Avoid look-alikes** leaves out characters that are easy to misread, such as I, l, 1, O and 0.',
+      '**Words** joins 3 to 20 words from the EFF\'s list of 7,776, with a separator, and capitals and a number if you want them. Words are easier to read aloud and to type by hand.',
       '**Pronounceable** alternates consonants and vowels, and **PIN** is digits only. **Pattern** follows a template you type: `a` is a small letter and `A` a capital, `c` a consonant and `v` a vowel (`C` and `V` for capitals), `9` a digit, `#` a symbol and `?` anything. Other characters stay as typed, and a `\\` before one keeps it even if it is one of those letters. `Cvcv-9999` gives something like `Lixo-4821`.',
+      '**Lock pattern** makes an unlock pattern for a phone: 4 to 9 of the nine dots, drawn evenly from every pattern a phone accepts. A line may pass over a dot only once that dot is already part of the pattern, as on the phone itself. The grid numbers the dots in the order to draw them; on Android it also plays the pattern stroke by stroke, with the steps written below. Six dots give 26,016 possible patterns.',
+      'Some sites are known to have rules of their own for passwords. Making one for a login on such a site, a random password is fitted to them, and **This site\'s rules** turns that off.',
       'The bits figure measures every password the settings could make, not the one on screen, so it is the honest number. Time to crack assumes 10,000 guesses a second against a slow hash.',
       '**Presets** set several choices at once: **Strong**, **No symbols**, **Memorable** (four words) and **PIN**.',
     ],
     when: 'For every new password. If a site refuses one, try the **No symbols** preset or a shorter length.',
     caveats: [
-      'A generated value is kept nowhere until you copy it or save it as a login. A copy follows the clipboard rules for secrets.',
+      'A generated value is kept nowhere until you copy it or save it as a login. A copy follows the clipboard rules for secrets; on Android a password just made is not cleared, see [[feature.clipboard]].',
       'Changes on the Generator screen last until you leave it. The starting choices are under [[page.generator]].',
-      'On Android, **Lock pattern** makes an unlock pattern for a phone: 4 to 9 of the nine dots, drawn evenly from every pattern a phone accepts. A line may pass over a dot only once that dot is already part of the pattern, as on the phone itself. The grid plays the pattern stroke by stroke with each dot numbered, and the steps below it say where to start, where to slide and where to lift. Six dots give 26,016 possible patterns.',
     ],
     related: ['screen.generator', 'page.generator', 'setting.gen_mode', 'setting.gen_length', 'setting.editor_generate'],
     words: 'password generator random passphrase words diceware pin entropy bits lock pattern unlock screen dots',
@@ -766,6 +802,7 @@ export const features = [
       '- *Not changed in a year* lists passwords older than that, or older than the item\'s own reminder allows.',
       '- *No second factor* lists sites known to offer one-time codes where you have no code or passkey saved. The list of sites comes with the app.',
       '- *Duplicate items* finds the same site, username and password saved more than once. Merging them keeps both histories.',
+      '- *Maybe the same account* finds logins that share a password and look like one account saved twice, such as an email in one and a username in the other.',
       'The score is the share of logins with a password that are none of weak, reused, leaked or old.',
     ],
     when: 'After an import, and whenever the score drops. The screen lists the most serious problems first.',
@@ -787,7 +824,7 @@ export const features = [
       'From your own address: a plus tag, such as you+shop@gmail.com, works with Gmail, Fastmail and many others, and Gmail also ignores dots in the name. Both are made on your device, with no service and no network.',
       'A forwarding service makes new addresses that forward to you: SimpleLogin, addy.io, Firefox Relay, or DuckDuckGo, which is experimental. Add the service\'s API key on the [[page.aliases]] page, and WM Pass keeps it in the vault as an API key item.',
       'In the editor, **Use an alias** beside a login\'s username gives that login an address of its own.',
-      'Each alias from a service can have its forwarding switched off, without touching your inbox.',
+      'Each alias from a service can have its forwarding switched off, without touching your inbox, or be deleted for good.',
     ],
     when: 'A plus tag is enough to see who leaked or sold your address. Use a forwarding service when a site should never learn your real address at all.',
     caveats: [
@@ -812,7 +849,7 @@ export const features = [
     title: 'Checking usernames',
     what: 'The username checker asks a list of sites whether a name is already taken, so you can pick one that is free where you need it.',
     how: [
-      'Type a name on the [[page.usernames]] page and choose **Check**. Every site is asked at once and answers **Free**, **Taken** or **No clear answer**.',
+      'Type a name, or up to ten, on the [[page.usernames]] page and choose **Check**. Every site is asked and answers **Free**, **Taken** or **No clear answer**.',
       'Sites that refuse anonymous lookups, or give the same answer for every name, get no answer, because a guess is worse than none. X, Threads and Reddit are among them, and the page links their profiles for you to open yourself.',
     ],
     caveats: [
@@ -824,6 +861,9 @@ export const features = [
     on: {
       extension: {
         caveats: 'TikTok and Instagram only answer a browser that runs their scripts. The extension asks the desktop app to check those two, while it is connected.',
+      },
+      web: {
+        caveats: 'TikTok and Instagram only answer a browser that runs their scripts, which a web page cannot do for them, so here they can only be looked at by opening them.',
       },
     },
   },

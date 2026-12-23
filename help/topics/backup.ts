@@ -30,7 +30,7 @@ export const backup = [
     page: 'backup',
     what: 'The places that receive a copy each time a backup runs.',
     how: [
-      'Each row shows when the last copy was made there, or what went wrong.',
+      'Each row shows when the last copy was made there, or in red what went wrong.',
       'The backup button on a row makes a copy there now. Click the row itself to bring back a copy, change its details or stop using it.',
       'Changing the details of an account place lets you keep its current sign-in, so you do not have to sign in again.',
     ],
@@ -182,7 +182,7 @@ export const backup = [
     kind: 'action',
     title: 'Stop using it',
     page: 'backup',
-    what: 'Forgets this place and its login on this device. Copies already there stay where they are.',
+    what: 'Forgets this place and its login on this device, for backups and for sync. Copies already there stay where they are.',
     caveats: 'To remove those copies, delete them at the place itself.',
     related: ['group.backup.places'],
     words: 'remove delete place forget',
@@ -196,7 +196,7 @@ export const backup = [
     title: 'How often',
     page: 'backup',
     what: 'Makes a copy at every place on its own, every day or every week.',
-    how: 'Scheduled copies run while the vault is locked too, since they only move the encrypted file. The newest copy is read back and checked before any older one is removed.',
+    how: 'Scheduled copies run while the vault is locked too, since they only move the encrypted file. The newest copy is read back and checked before any older one is removed. A place that fails is tried again within the hour, and less often if it keeps failing, while places that got their copy are left alone.',
     effects: [
       { value: 0, label: 'By hand', text: 'Copies are made only when you choose the backup button on a place.' },
       { value: 1, label: 'Every day', text: 'One copy a day at each place.' },
@@ -210,6 +210,7 @@ export const backup = [
         caveats: 'The extension makes scheduled copies only while WM Pass is open in a browser tab. If a copy was due while it was closed, it is made soon after you open it.',
       },
       android: {
+        how: 'Scheduled copies run while the vault is locked too, since they only move the encrypted file. The newest copy is read back and checked before any older one is removed. When a copy fails, Android tries again after a while.',
         caveats: 'Android makes the copy in the background, without the app open. The system picks the moment, and waits while the battery is low.',
       },
     },
@@ -278,8 +279,8 @@ export const backup = [
         how: [
           '[[group.sync.files|Through a folder or server]] keeps this vault the same on your devices: each one leaves its own encrypted copy at a place and merges the others.',
           'It merges field by field. If two devices changed the same value, the one that loses goes into that item\'s history, so a conflict never destroys a password.',
-          '[[group.sync.accounts|Accounts held elsewhere]] are other vaults, which open at the door in place of this one. Further down are [[page.vaults|nested and shared vaults]], and [[page.receive|receiving one item]] from another device.',
-          'Syncing directly with a device on your network is in the desktop app and on the phone.',
+          '[[group.sync.accounts|Accounts held elsewhere]] are other vaults, which open at the door in place of this one. Further down are [[page.vaults|nested and shared vaults]].',
+          'Syncing directly with a device on your network, and handing one item to another device, are in the desktop app and on the phone.',
         ],
       },
     },
@@ -289,7 +290,6 @@ export const backup = [
     kind: 'concept',
     title: 'This account',
     page: 'sync',
-    shells: ['desktop', 'android'],
     what: 'The server account that is open now, and how its changes reach the server.',
     how: [
       'Changes go up after each edit. If the server cannot be reached, they wait on this device and go up on the next try.',
@@ -298,6 +298,15 @@ export const backup = [
     ],
     caveats: 'Shown only while a Bitwarden, Vaultwarden or WM Pass server account is open.',
     related: ['group.sync.accounts', 'setting.network_allowed'],
+    on: {
+      extension: {
+        how: [
+          'Changes go up after each edit. If the server cannot be reached, they wait in this browser and go up on the next try.',
+          '**Sync now** takes your changes up and brings the server\'s changes down.',
+          'What travels is your items, encrypted the way any Bitwarden client encrypts them, to the server you signed in to.',
+        ],
+      },
+    },
   },
   {
     id: 'group.sync.lan',
@@ -367,8 +376,9 @@ export const backup = [
     shells: ['desktop', 'android'],
     what: 'Introduces another device to this one, once, so the two can sync over this network.',
     how: [
-      'Choose one of four ways. Each ends with both devices holding the other\'s key.',
+      'On a phone, choose **Add a device**, then **Yes, it has this vault**. On a computer, choose **Pair a device**. Then use one of these ways. Each ends with both devices holding the other\'s key.',
       '- With **Show a code**, this computer shows a QR code for the other device to scan, and the same code as text for a computer that cannot scan. It works once and stops in two minutes.',
+      '- With **Scan a code**, the other device shows its code, and this computer\'s camera reads it, or a picture of it.',
       '- With **Paste a code**, the other device shows its code, and you paste its text here.',
       '- With **Compare six digits**, this side waits and the other connects. Both screens show six digits, and if they match you choose **They match** on both.',
       '- **Compare six digits, finding the other** does the same from the side that connects to a device already waiting.',
@@ -385,9 +395,10 @@ export const backup = [
         title: 'Pair a device that has this vault',
         what: 'Introduces a device that already opens this vault to this one, once, so the two can sync over this network. Reached from [[action.lan_add|Add a device]].',
         how: [
-          'Choose one of four ways. Each ends with both devices holding the other\'s key.',
-          '- With **Show a code**, this phone shows a QR code for the other device to scan. It works once and stops in two minutes.',
+          'Choose one of these ways. Each ends with both devices holding the other\'s key.',
+          '- With **Show a code**, this phone shows a QR code for the other device to scan. **Copy the code** takes the same code as text, for a device that cannot scan. It works once and stops in two minutes.',
           '- With **Scan a code**, the other device shows a code, and you scan it here.',
+          '- With **Paste a code**, the other device shows a code, and you paste its text here.',
           '- **Compare six digits** is for when a camera will not do. This side waits and the other connects. Both screens show six digits, and if they match you choose **They match** on both.',
           '- **Compare six digits, finding the other** does the same from the side that connects to a device already waiting.',
         ],
@@ -402,7 +413,8 @@ export const backup = [
     what: 'Brings the vault you already have onto a new device, straight from a phone or computer that has it, over this network.',
     how: [
       'On the new device, choose **I already have a vault**, then **Get it from another device**. It shows a QR code, and waits.',
-      'On the device with the vault, open Settings, Sync and accounts, and choose [[action.lan_join|Add a new device]]. Scan the code, or find the new device on the network and compare six digits on both screens.',
+      'On the device with the vault, open Settings, Sync and accounts. On a phone, choose **Add a device**, then **No, it has no vault yet**. On a computer, choose **Add a new device**. See [[action.lan_join]].',
+      'Scan the code, paste its text, or find the new device on the network and compare six digits on both screens.',
       'The vault comes over with its attachments, and the new device asks for the master password. The two devices are paired, so they can sync on this network from then on.',
     ],
     caveats: [
@@ -423,6 +435,7 @@ export const backup = [
     what: 'Sends this vault to a phone or computer that has none yet, and pairs the two for syncing.',
     how: [
       'First, on the new device, choose **I already have a vault**, then [[action.join_device|Get it from another device]]. It shows a code and waits.',
+      '- **Scan its code** reads the QR code on the new device\'s screen with this computer\'s camera, or from a picture of it.',
       '- **Find it on this network** looks for it, then both screens show six digits. If they match, choose **They match** on both.',
       '- **Paste its code** takes the text under the new device\'s QR code, for a computer or the terminal app.',
       'The new device then asks for this vault\'s master password.',
@@ -442,6 +455,7 @@ export const backup = [
           'First, on the new device, choose **I already have a vault**, then [[action.join_device|Get it from another device]]. It shows a code and waits.',
           '- **Scan its code** reads the QR code on the new device\'s screen, from a computer, a phone or the terminal app.',
           '- **Find it on this network** looks for it, then both screens show six digits. If they match, tap **They match** on both.',
+          '- **Paste its code** takes the text of that code, when this phone cannot scan it.',
           'The new device then asks for this vault\'s master password.',
         ],
       },
@@ -494,7 +508,8 @@ export const backup = [
     page: 'sync',
     what: 'Syncs this vault through any place you set up for backups. Each device leaves its own encrypted copy there and merges the others.',
     how: [
-      'Turn on the switch beside a place to sync through it. **Add a place** sets up a new one, the same way as under [[page.backup|Backups]].',
+      'Turn on the switch beside a place to sync through it. Click the place itself to change its details or stop using it. **Add a place** sets up a new one, the same way as under [[page.backup|Backups]].',
+      'A place that failed last time says why on its own row, in red.',
       'A sync runs about 20 seconds after your last change, so a burst of edits makes one trip. It also runs on its own, to bring in what your other devices changed: just after you unlock, when you come back to the window after a minute or more, and every five minutes while the vault is open. **Sync now** runs one at once.',
       'Each device writes only its own file, so two devices syncing at the same moment cannot overwrite each other. A file that belongs to some other vault does not open and is left alone. Attachments go up once each and stay.',
     ],
@@ -548,6 +563,9 @@ export const backup = [
     how: 'Turn a setting off here when you want it different on this device, such as a bigger code size on the phone. Turning it back on takes the value the vault holds.',
     related: ['setting.sync_settings'],
     words: 'sync exclude skip keep local this device',
+    on: {
+      android: { title: 'Settings that stay on this phone' },
+    },
   },
   {
     id: 'group.sync.accounts',
@@ -559,7 +577,8 @@ export const backup = [
       'Adding one stores only where it is. You sign in at the door, where it opens in place of this vault.',
       'A KeePass file stays where it is, and WM Pass writes back to it on each save. It keeps one earlier copy beside its own files, in case a write is cut off.',
       'A server account keeps an offline copy here, encrypted as the server\'s is, so it opens without the network and catches up when it can.',
-      'Click an account to remove it. WM Pass forgets it on this device, with its offline copy. Nothing on the server or in the file changes.',
+      'Each row says which email and server an account uses, and whether it has been signed in to yet. Click one to open it, which locks this vault, to change its details, or to remove it.',
+      'Removing an account makes WM Pass forget it on this device, with its offline copy. Nothing on the server or in the file changes.',
     ],
     caveats: 'Bitwarden does not publish its API, so a change on their side can break this.',
     related: ['action.add_account', 'group.sync.account', 'screen.door'],
@@ -567,13 +586,10 @@ export const backup = [
     words: 'bitwarden vaultwarden keepass kdbx server account',
     on: {
       extension: {
-        what: 'Vaults that live somewhere other than this browser, such as a KeePass file. Each one appears on the door beside this vault.',
-        how: [
-          'Adding one stores only where it is. You open it at the door, in place of this vault.',
-          'WM Pass writes changes back to the file on each save, and keeps one earlier copy beside its own files in case a write is cut off.',
-          'Click an account to remove it. WM Pass forgets it here. Nothing in the file changes.',
+        caveats: [
+          'Bitwarden does not publish its API, so a change on their side can break this.',
+          'A self-hosted server is reached through the browser, which cannot pin its certificate the way the desktop and phone apps do. It trusts whatever certificate the browser trusts.',
         ],
-        caveats: 'A self-hosted server is reached through the browser, which cannot pin its certificate the way the desktop and phone apps do. It trusts whatever certificate the browser trusts.',
       },
     },
   },
@@ -600,12 +616,6 @@ export const backup = [
     docs: '/guides/backup-sync/',
     words: 'bitwarden vaultwarden keepass kdbx login sign in',
     on: {
-      extension: {
-        what: 'Adds a KeePass file to the door.',
-        how: 'Choose the file. It stays where it is, and you open it at the door with its own password.',
-        effects: [{ value: 'kdbx', label: 'KeePass file', text: 'A .kdbx file, opened where it is.' }],
-        caveats: 'The extension does not reach servers itself, so it offers KeePass files only. Use the desktop app or the phone for a server account.',
-      },
       android: {
         how: [
           'Signing in to a server sends your email address, a name and an id for this phone, and a key derived from your password that proves who you are, as any Bitwarden client does. Your password itself is never sent. After that, your items travel encrypted.',
@@ -632,6 +642,7 @@ export const backup = [
       'A nested vault is its own encrypted file, opened from inside this one without asking again.',
       'A shared vault is held at a place you and the others can all reach, such as a shared folder or a WebDAV server. Each person has their own key to it, and the owner decides who is in. No server is needed.',
       'Under **Yours**, each one says what it is: nested, shared with you, shared and yours to manage, or waiting for the owner\'s invitation. Click one to open it. **You are inside**, at the top, takes you back out.',
+      'You can also take one out of here, with the bin on its row. A nested vault goes with everything in it for good, a shared one is left to the others, and a waiting invitation is given up. It asks first, and your other devices follow once they sync.',
     ],
     when: 'A nested vault for groups of items you want apart, such as work and home. A shared vault for a family or a small team.',
     caveats: 'What Settings, Security changes about a vault file, such as its passwords and duress passwords, applies only to the vault you opened at the door.',
@@ -679,7 +690,7 @@ export const backup = [
     how: [
       'Type your name as the others will see it and choose **Make my code**. Show or send the code to the owner. It holds no secret.',
       'Read the line of characters under it out to the owner. They compare it with what their screen shows, which proves nobody swapped your code on the way.',
-      'The owner sends back an invitation. The vault appears under **Yours** as waiting for it: click it, pick the place where the vault lives, paste the invitation and choose **Accept**.',
+      'The owner sends back an invitation. The vault appears under **Yours** as waiting for it: click it, pick the place where the vault lives, then choose **Scan it**, or paste the invitation and choose **Accept**.',
     ],
     related: ['action.shared_vault', 'action.vault_people'],
     words: 'join invite invitation code',
@@ -702,7 +713,7 @@ export const backup = [
     what: 'Shows who holds a shared vault\'s key. The owner can add and remove people here.',
     how: [
       'Each person shows with their name and a fingerprint of their key.',
-      'To add someone, paste the code they made to join and choose **Check it**. Ask them to read their code out. If it matches the one shown, choose **It matches**, then give them the invitation that appears. Anyone can see the invitation, but only that person can use it.',
+      'To add someone, choose **Scan it** and scan the code they made to join, or paste it and choose **Check it**. Ask them to read their code out. If it matches the one shown, choose **It matches**, then give them the invitation that appears. Anyone can see the invitation, but only that person can use it.',
       'To remove someone, use the remove button beside their name.',
     ],
     caveats: [
@@ -720,10 +731,11 @@ export const backup = [
     kind: 'page',
     title: 'Receive an item',
     page: 'receive',
+    shells: ['desktop', 'android'],
     what: 'Takes one item from another device through two codes, with nothing sent over a network.',
     how: [
       'This page shows a code. On the other device, open the item, choose **Send to a device**, and scan or paste this code.',
-      'That device then shows an answer. Paste it here and choose **Open it**. The item is added to this vault and opens.',
+      'That device then shows an answer. Choose **Scan it** and scan it, or paste its text and choose **Open it**. An item too long for a QR code comes as text only. The item is added to this vault and opens.',
       'The code holds a key made for this one handover, and only that key opens the answer, so a photo of either code is no use to anyone else. It works once and stops in two minutes.',
     ],
     when: 'To pass one login to another device, yours or someone else\'s, without pairing them or sharing a vault.',
@@ -734,8 +746,8 @@ export const backup = [
     on: {
       android: {
         how: [
-          'This page shows a code. On the other device, open the item, choose **Send to a device**, and scan this.',
-          'That device then shows an answer. Choose **Scan its answer** and scan it. The item is added to this vault and opens.',
+          'This page shows a code. On the other device, open the item, choose **Send to a device**, and scan this. **Copy it instead** takes the code as text to paste there.',
+          'That device then shows an answer. Choose **Scan its answer** and scan it, or paste its text and choose **Open it**. An item too long for a QR code comes as text only. The item is added to this vault and opens.',
           'The code holds a key made for this one handover, and only that key opens the answer, so a photo of either code is no use to anyone else. It works once and stops in two minutes.',
         ],
       },

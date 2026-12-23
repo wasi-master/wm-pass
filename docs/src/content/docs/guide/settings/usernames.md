@@ -1,6 +1,6 @@
 ---
 title: "Username checker"
-description: "Asks a list of sites, all at once, whether a username is taken there."
+description: "Asks a list of sites whether a username is taken there."
 sidebar:
   order: 26
 ---
@@ -12,7 +12,7 @@ Found under Settings, Tools, Username checker.
 
 ## About this page
 
-Asks a list of sites, all at once, whether a username is taken there.
+Asks a list of sites whether a username is taken there.
 
 #### Why it is there
 
@@ -26,7 +26,9 @@ TikTok and Instagram only answer a browser. Their pages load in a hidden, privat
 
 X, Threads, Reddit and a few others refuse, or give the same answer for every name. They are listed under **Look for yourself**, with a link to the profile.
 
-Each site you check learns the name you looked up. Nothing from your vault goes with it.
+Several names, with spaces or commas between them, are checked in one go, up to ten. A chip for each shows how many sites it is free on.
+
+Each site you check learns the names you looked up. Nothing from your vault goes with them.
 
 #### When to use it
 
@@ -44,9 +46,11 @@ See also [Check](/guide/settings/usernames/#action-username-check), [Look for yo
 
 ## Check
 
-Asks every site about the name in the box at once. A bar shows how many have answered, and each row fills in as its answer comes.
+Asks every site about the names in the box, a few at a time. A bar shows how many have answered, and each row fills in as its answer comes.
 
 #### How it works
+
+Type one name, or up to ten with spaces or commas between them. With several, a chip for each name shows how many sites it is free on, and clicking a chip lists that name's answer from every site.
 
 - *Free* means the site showed no profile under that name.
 - *Taken* means somebody has it.

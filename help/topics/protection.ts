@@ -66,7 +66,6 @@ export const protection = [
     kind: 'action',
     title: 'Check every password',
     page: 'breaches',
-    shells: ['desktop', 'android'],
     what: 'Looks up each password in this vault in Have I Been Pwned\'s or XposedOrNot\'s list of leaked passwords, and lists the items whose password has been seen, with how many times.',
     how: [
       'Choose the service first. For Have I Been Pwned, WM Pass works out each password\'s SHA-1 hash on this device and sends only the first five characters of that hash to api.pwnedpasswords.com. For XposedOrNot it sends the first ten characters of a Keccak-512 hash instead.',
@@ -99,12 +98,11 @@ export const protection = [
     kind: 'concept',
     title: 'Your email addresses',
     page: 'breaches',
-    shells: ['desktop', 'android'],
     what: 'Asks a breach service whether one of your email addresses appears in a leak. Choose the service, then the search button beside an address.',
     how: [
       'The list holds the email addresses in this vault, such as the usernames of your logins. Nothing is sent until you choose an address, and then only that address goes to the service you chose.',
       '- **LeakCheck** gets the address and answers with the names of the services it appeared in. It needs no account.',
-      '- **Have I Been Pwned** gets the address and the API key you type, and answers with the breaches the address was in. It needs an API key of your own, which is not saved: type it each time.',
+      '- **Have I Been Pwned** gets the address and the API key you type, and answers with the breaches the address was in. It needs an API key of your own. After the first check WM Pass keeps it in the vault as the item **Have I Been Pwned API key**, so your other devices have it too; delete that item to forget it.',
       '- **Passwords in COMB** sends the address to Proxynova, which searches a large published collection of leaked addresses and passwords known as COMB. Its answer holds leaked passwords, so WM Pass reads only the lines for exactly your address, compares each one with the passwords of your logins that use that address, and wipes it.',
       'With Passwords in COMB you see only a verdict: some of your passwords for the address are in the leak, the address is listed with passwords you no longer use, or it is not listed. The leaked text is never shown or kept.',
     ],
@@ -124,7 +122,6 @@ export const protection = [
     kind: 'page',
     title: 'Hardware key',
     page: 'hardware',
-    shells: ['desktop', 'android'],
     what: 'Adds a security key as a way in: a password you choose that opens the vault only with the key plugged in and touched.',
     why: 'A password can be watched, guessed or phished. A key cannot be copied, so someone who learns the password still needs the key in their hand.',
     how: [
@@ -155,7 +152,6 @@ export const protection = [
     kind: 'action',
     title: 'A FIDO2 security key',
     page: 'hardware',
-    shells: ['desktop', 'android'],
     what: 'Sets up a FIDO2 key, such as a YubiKey 5, a SoloKey or a Nitrokey, by USB.',
     how: 'WM Pass makes a new credential on the key that uses its hmac-secret extension. A key without hmac-secret cannot be used this way.',
     caveats: 'On Windows, only administrators can reach a FIDO2 key directly. Run WM Pass as administrator, or use a YubiKey with challenge-response instead.',
@@ -166,6 +162,11 @@ export const protection = [
         what: 'Sets up a FIDO2 key, such as a YubiKey 5, a SoloKey or a Nitrokey, by NFC or USB.',
         caveats: undefined,
       },
+      extension: {
+        what: 'Sets up a FIDO2 key, such as a YubiKey 5, a SoloKey or a Nitrokey, through your browser.',
+        how: 'The browser makes a new credential on the key that uses its hmac-secret extension, and shows its own window while it waits for the touch. A key without hmac-secret cannot be used this way. A key added here opens the vault in every WM Pass app.',
+        caveats: 'It needs a browser that lets an app use that extension (it calls it PRF). Without one, this is not offered.',
+      },
     },
   },
   {
@@ -173,11 +174,20 @@ export const protection = [
     kind: 'action',
     title: 'A YubiKey with challenge-response',
     page: 'hardware',
-    shells: ['desktop', 'android'],
     what: 'Sets up a YubiKey through its challenge-response feature in slot 2, instead of FIDO2.',
     how: 'Slot 2 has to be set up for challenge-response beforehand, in Yubico\'s own tool. WM Pass then stores a challenge in the vault, and the key\'s answer to it joins your password.',
     when: 'For a YubiKey whose slot 2 you have already set up this way, or on Windows, where a FIDO2 key would need WM Pass to run as administrator.',
     related: ['page.hardware', 'action.hardware_fido2'],
+    on: {
+      extension: {
+        when: 'For a YubiKey whose slot 2 you have already set up this way.',
+        caveats: 'A browser cannot reach this part of a YubiKey, so it goes through the desktop app: this shows only while the extension is connected to it, and the app asks first.',
+      },
+      web: {
+        when: 'For a YubiKey whose slot 2 you have already set up this way.',
+        caveats: 'A browser cannot reach this part of a YubiKey, so the web vault does not offer it. Use the desktop app or the phone.',
+      },
+    },
     words: 'yubikey otp slot hmac-sha1 challenge response',
   },
 
@@ -240,7 +250,6 @@ export const protection = [
     page: 'health',
     what: 'Lists logins whose password has turned up in a published leak. When there are any, they come first on the Health page.',
     how: 'This list fills only after you run [[action.check_every_password]] on the Breaches page. The results are never saved, so it empties when the vault locks.',
-    caveats: 'The browser extension cannot run that check, so there this list stays empty.',
     related: ['action.check_every_password', 'page.breaches'],
     words: 'breach leak pwned compromised',
   },
@@ -270,7 +279,7 @@ export const protection = [
     title: 'Unencrypted sites',
     page: 'health',
     what: 'Lists logins saved with a web address that starts with http:// rather than https://.',
-    why: 'On a plain http page, a password can be read on its way to the site. If the site offers https, change the saved address.',
+    why: 'On a plain http page, a password can be read on its way to the site. If the site offers https, **Switch the address to https** changes the saved address.',
     words: 'http https insecure unencrypted address url',
   },
   {
@@ -307,21 +316,15 @@ export const protection = [
     title: 'Duplicate items',
     page: 'health',
     what: 'Lists logins saved more than once: the same site, the same username and the same password.',
-    how: 'The Health page offers to merge each group. Choose the one that stays, and the others fold into it: their passwords move to its history, their extra fields come along, and the copies go to the trash.',
-    related: ['action.health_check_reused', 'page.trash'],
+    how: 'The Health page offers to merge each group. [[action.merge_items|Merging]] asks which one stays, and which value wins where they differ.',
+    related: ['action.merge_items', 'action.health_check_reused', 'page.trash'],
     words: 'duplicate copies merge twice',
-    on: {
-      android: {
-        how: 'The Health page offers to merge each group. [[action.merge_items|Merging]] asks which one stays, and which value wins where they differ.',
-      },
-    },
   },
   {
     id: 'action.health_check_similar',
     kind: 'action',
     title: 'Maybe the same account',
     page: 'health',
-    shells: ['android'],
     what: 'Lists logins that share a password and look like one account saved twice.',
     how: [
       'Two logins with one password count when they are for the same site, or one is named for the other\'s site, and their usernames could be one person\'s:',

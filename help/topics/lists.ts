@@ -36,7 +36,7 @@ export const lists = [
     effects: [
       { value: 'list', label: 'List', text: 'Full rows, with the second line under the name if that is on.' },
       { value: 'compact', label: 'Compact', text: 'One line per item, with a small icon and the second line beside the name, so many more rows fit.' },
-      { value: 'grid', label: 'Grid', text: 'Large tiles with the name under each. Pinned items, headings and folded sites are not used.' },
+      { value: 'grid', label: 'Grid', text: 'Large tiles with the name under each, and the second line if that is on. Pinned items, headings and folded sites are not used.' },
     ],
     preview: 'preview.row',
     related: ['setting.row_subtitle', 'setting.grouping', 'setting.density'],
@@ -354,7 +354,7 @@ export const lists = [
     ],
     caveats: [
       '**All items** cannot be removed.',
-      'In a narrow window the sidebar gives way to tabs along the bottom: All items, Codes, Generator and Settings. Those do not change.',
+      'In a narrow window the sidebar opens from the button beside the search box, and tabs along the bottom lead to All items, Codes, Generator and Settings. Those tabs do not change.',
     ],
     preview: 'preview.sidebar',
     related: ['setting.sidebar_open', 'page.shelf'],
@@ -432,7 +432,7 @@ export const lists = [
     shells: ['desktop', 'extension'],
     what: 'Shows the sidebar beside the list. Off gives the list and the item more room.',
     how: '{{key:toggle_sidebar}} shows or hides it from anywhere in the window, and changes this switch.',
-    caveats: 'A narrow window has no sidebar, whatever this is set to. Its tabs move to the bottom.',
+    caveats: 'In a narrow window the sidebar is never beside the list, whatever this is set to. The button beside the search box opens it over the list.',
     preview: 'preview.sidebar',
     related: ['setting.tabs', 'page.shortcuts'],
     words: 'hide collapse',
@@ -463,7 +463,7 @@ export const lists = [
     what: 'Which page you see after unlocking: the first one in the sidebar, or the one you were on last.',
     effects: [
       { value: 'first', label: 'First page', text: 'Starts on the first place in the sidebar.' },
-      { value: 'last', label: 'Last page used', text: 'Starts on the page you used last.' },
+      { value: 'last', label: 'Last page used', text: 'Starts on the page you used last, if it is still there.' },
     ],
     related: ['setting.tabs'],
     words: 'start page last',

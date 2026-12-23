@@ -3,6 +3,27 @@
 import type { Topic } from '../schema.ts';
 
 export const vault = [
+  // ---- the vault's name ----
+
+  {
+    id: 'action.vault_name',
+    kind: 'action',
+    title: 'Vault name',
+    page: 'security',
+    what: 'Gives the open vault another name, shown while it is open and never at the door.',
+    how: 'Click it, type the new name and choose **Rename**.',
+    caveats: 'The name belongs to the copy on this device. Syncing leaves the name on your other devices as it is, and a [[page.vaults|nested or shared vault]] keeps the name it has in the list of the vault that holds it.',
+    related: ['page.vaults', 'feature.sync'],
+    words: 'rename vault title',
+    on: {
+      android: {
+        page: undefined,
+        what: 'Gives the open vault another name. It shows above the list of items and on the lock widget.',
+        how: 'Tap **Vault name** in Settings, under **Your vault**.',
+      },
+    },
+  },
+
   // ---- folders ----
 
   {
@@ -52,6 +73,7 @@ export const vault = [
       'An item in the trash is left out of lists, search, autofill and the Health page, and out of every export except the WM Pass vault. It keeps its history and attachments until it is deleted for good.',
       'Open an item here and choose **Restore** to put it back as it was, or **Delete for good** to remove it now.',
       'Items that have been here longer than [[action.trash_keep|Keep deleted items for]] are deleted for good on their own.',
+      'To delete a few of them, open **Trash** in the sidebar, choose the rows and pick **Delete for good**.',
     ],
     caveats: 'Deleting an item for good removes it from this vault, and from your other devices as they sync. A backup or copy of the vault made before then still holds it.',
     related: ['screen.trash', 'action.trash_keep', 'action.empty_trash', 'page.backup'],
@@ -81,6 +103,7 @@ export const vault = [
       { value: 30, label: '30 days', text: 'Enough time to notice most mistakes.' },
       { value: 90, label: '90 days', text: 'Room for a mistake you find only when you next need the item.' },
       { value: 365, label: '365 days', text: 'Deleted items stay for a year.' },
+      { value: 0, label: 'Until I empty it', text: 'Nothing leaves the trash on its own.' },
     ],
     related: ['page.trash', 'page.file'],
     words: 'retention empty automatically days',
@@ -258,6 +281,7 @@ export const vault = [
     page: 'export',
     what: 'Writes a new KeePass database (KDBX 4) protected by a password you choose. KeePass, KeePassXC and other apps that read KDBX can open it.',
     how: [
+      'You type the password twice, and it needs at least 8 characters, so a slip does not leave a file nobody can open.',
       'The database uses Argon2id to protect its password. Before it is saved, WM Pass reads it back and checks that every login came through intact.',
       'Items of other kinds keep their fields, with a WM Pass kind field saying what they were.',
     ],

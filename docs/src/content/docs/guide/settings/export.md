@@ -56,6 +56,8 @@ Writes a new KeePass database (KDBX 4) protected by a password you choose. KeePa
 
 #### How it works
 
+You type the password twice, and it needs at least 8 characters, so a slip does not leave a file nobody can open.
+
 The database uses Argon2id to protect its password. Before it is saved, WM Pass reads it back and checks that every login came through intact.
 
 Items of other kinds keep their fields, with a WM Pass kind field saying what they were.

@@ -46,7 +46,7 @@ Drag a place to move it, or use its arrow to move it down one. The minus button 
 
 **All items** cannot be removed.
 
-In a narrow window the sidebar gives way to tabs along the bottom: All items, Codes, Generator and Settings. Those do not change.
+In a narrow window the sidebar opens from the button beside the search box, and tabs along the bottom lead to All items, Codes, Generator and Settings. Those tabs do not change.
 
 #### On Android
 
@@ -134,7 +134,7 @@ Shows the sidebar beside the list. Off gives the list and the item more room.
 
 #### Limits
 
-A narrow window has no sidebar, whatever this is set to. Its tabs move to the bottom.
+In a narrow window the sidebar is never beside the list, whatever this is set to. The button beside the search box opens it over the list.
 
 See also [Sidebar](/guide/settings/navigation/#setting-tabs), [Keyboard shortcuts](/guide/settings/shortcuts/).
 
@@ -171,7 +171,7 @@ Which page you see after unlocking: the first one in the sidebar, or the one you
 | Choice | What it does |
 | --- | --- |
 | First page | Starts on the first place in the sidebar. |
-| Last page used | Starts on the page you used last. |
+| Last page used | Starts on the page you used last, if it is still there. |
 
 #### On Android
 

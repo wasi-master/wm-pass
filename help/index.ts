@@ -53,18 +53,33 @@ export function topicById(id: string): Topic | undefined {
   return BY_ID.get(id);
 }
 
+/** What the extension has and the web vault, which shares its screens, does not. */
+const EXTENSION_ONLY: ReadonlySet<string> = new Set([
+  'feature.autofill',
+  'feature.passkeys',
+  'feature.bridge',
+  'screen.popup',
+  'page.desktop-link',
+  'action.link_connect',
+  'action.offer_save',
+]);
+
+function has(shells: readonly Shell[] | undefined, shell: Shell): boolean {
+  return !shells || shells.includes(shell) || (shell === 'web' && shells.includes('extension'));
+}
+
 export function availableOn(topic: Topic, shell: Shell): boolean {
-  return !topic.shells || topic.shells.includes(shell);
+  return has(topic.shells, shell) && !(shell === 'web' && EXTENSION_ONLY.has(topic.id));
 }
 
 /** A topic as one platform shows it: its own title, page and words where they differ. */
 export function resolve(topic: Topic, shell: Shell): Topic {
-  const extra = topic.on?.[shell];
+  const extra = topic.on?.[shell] ?? (shell === 'web' ? topic.on?.extension : undefined);
   return extra ? { ...topic, ...extra } : topic;
 }
 
 export function toursFor(shell: Shell): readonly Tour[] {
-  return TOURS.filter((t) => !t.shells || t.shells.includes(shell));
+  return TOURS.filter((t) => has(t.shells, shell));
 }
 
 export function figureById(id: string): Figure | undefined {
@@ -108,7 +123,7 @@ export function validate(): string[] {
     }
   }
   // The phone finds a row's topic by its title on its page, so two topics there cannot share one.
-  for (const shell of ['desktop', 'extension', 'android'] as const) {
+  for (const shell of ['desktop', 'extension', 'web', 'android'] as const) {
     const titles = new Map<string, string>();
     for (const topic of ALL) {
       if (!availableOn(topic, shell)) continue;

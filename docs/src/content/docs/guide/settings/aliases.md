@@ -31,7 +31,7 @@ Makes email addresses to give to sites instead of your real one. You can see whi
 
 The first group works from the address you already have. It needs no service and no network.
 
-The second group uses a forwarding service you have an account with. Each alias it makes is a new address that forwards to your real one, and you can switch any of them off.
+The second group uses a forwarding service you have an account with. Each alias it makes is a new address that forwards to your real one, and you can switch any of them off, or delete it for good.
 
 #### When to use it
 
@@ -225,7 +225,27 @@ The list reloads after each change, so it always shows what the service says.
 
 SimpleLogin only offers a switch that flips the alias. If it was changed somewhere else since the page loaded, it can end up the other way: check the list after it reloads.
 
-See also [Forwarding services](/guide/settings/aliases/#group-aliases-services).
+See also [Forwarding services](/guide/settings/aliases/#group-aliases-services), [Delete an alias](/guide/settings/aliases/#action-alias-delete).
+
+<a id="action-alias-delete"></a>
+
+## Delete an alias
+
+The bin beside each alias. It deletes the alias at the service, once you confirm, and mail to it stops.
+
+#### How it works
+
+The service receives your API key and which alias to delete. The list reloads afterwards.
+
+#### When to use it
+
+For an alias nothing uses any more. If you may want its mail again, switch [forwarding](/guide/settings/aliases/#action-alias-forwarding) off instead.
+
+#### Limits
+
+It cannot be undone here. A site that still has the address can no longer reach you through it, so change it there first.
+
+See also [Forwarding on](/guide/settings/aliases/#action-alias-forwarding), [Forwarding services](/guide/settings/aliases/#group-aliases-services).
 
 <a id="action-use-alias"></a>
 
