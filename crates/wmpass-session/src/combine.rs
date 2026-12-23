@@ -57,14 +57,6 @@ fn gather(vault: &Vault, ids: &[String]) -> Result<Vec<Entry>> {
     Ok(out)
 }
 
-fn otp_of(entry: &Entry) -> Option<&OtpConfig> {
-    match &entry.kind {
-        Kind::Login(login) => login.otp.v.as_ref(),
-        Kind::Otp(otp) => otp.config.v.as_ref(),
-        _ => None,
-    }
-}
-
 fn set_otp(entry: &mut Entry, config: Option<OtpConfig>, at: Hlc) {
     match &mut entry.kind {
         Kind::Login(login) => login.otp = Lww::new(config, at),
@@ -116,7 +108,7 @@ pub fn plan(vault: &Vault, ids: &[String]) -> Result<Value> {
     for spec in fields::fields_of(kind) {
         questions.extend(differ(spec.key, spec.label, spec.secret, &entries, |e| fields::raw(&mut e.clone(), spec.key).map(|(v, _)| v)));
     }
-    questions.extend(differ(OTP, "One-time code", true, &entries, |e| otp_of(e).map(|c| Raw::Secret(c.to_uri()))));
+    questions.extend(differ(OTP, "One-time code", true, &entries, |e| e.otp().map(|c| Raw::Secret(c.to_uri()))));
     questions.extend(differ(NOTES, "Notes", true, &entries, |e| Some(Raw::Secret(e.common.notes.v.clone()))));
     Ok(json!({
         "kind": kind,
@@ -261,8 +253,8 @@ fn fold(entry: &mut Entry, others: &[Entry], kind: &str, merged: &[&str], choice
 
     // The one-time code.
     for other in others {
-        let Some(theirs) = otp_of(other).cloned() else { continue };
-        let mine = otp_of(entry).cloned();
+        let Some(theirs) = other.otp().cloned() else { continue };
+        let mine = entry.otp().cloned();
         if mine.as_ref() == Some(&theirs) {
             continue;
         }

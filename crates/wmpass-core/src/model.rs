@@ -595,6 +595,15 @@ impl Entry {
         self.history.retain(|revision| revision.at > moment);
     }
 
+    /// The one-time code settings, for a kind that has them.
+    pub fn otp(&self) -> Option<&OtpConfig> {
+        match &self.kind {
+            Kind::Login(login) => login.otp.v.as_ref(),
+            Kind::Otp(otp) => otp.config.v.as_ref(),
+            _ => None,
+        }
+    }
+
     /// The login body, if this is a login.
     pub fn login(&self) -> Option<&Login> {
         match &self.kind {
@@ -695,6 +704,14 @@ pub struct LinkedVault {
     pub shared: Option<SharedLink>,
 }
 
+impl LinkedVault {
+    /// Where a removed link is noted among the deleted ids, so a copy of this vault that still
+    /// has the link cannot bring it back. Ids are bare hex, so the prefix keeps the two apart.
+    pub fn tombstone(file: &str) -> Id {
+        format!("linked:{file}")
+    }
+}
+
 /// This person's place in a shared vault. Their keys are kept here, in their own vault.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -728,6 +745,14 @@ pub struct VaultPrefs {
     pub app: BTreeMap<String, Lww<String>>,
     /// Disposable mailboxes kept between visits, by id. `None` is one that was closed.
     pub inboxes: BTreeMap<String, Lww<Option<Inbox>>>,
+}
+
+impl VaultPrefs {
+    /// An app setting that follows the vault, if some device left one that reads as `T`.
+    pub fn synced<T: serde::de::DeserializeOwned>(&self, key: &str) -> Option<T> {
+        let held = self.app.get(key).filter(|value| !value.v.is_empty())?;
+        serde_json::from_str(&held.v).ok()
+    }
 }
 
 /// Merges two maps of values set one key at a time: for each key the later write wins.
@@ -836,6 +861,12 @@ impl VaultDoc {
                 None => self.linked.push(link.clone()),
             }
         }
+        // The same rule as for entries: a link written after its removal was added again.
+        self.linked.retain(|link| {
+            tombstones
+                .get(&LinkedVault::tombstone(&link.file))
+                .is_none_or(|removed| link.at > *removed)
+        });
         self.linked.sort_by(|a, b| a.file.cmp(&b.file));
         if other.slots_at > self.slots_at {
             self.slots = other.slots.clone();

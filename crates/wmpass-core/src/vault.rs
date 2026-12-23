@@ -415,6 +415,52 @@ impl Vault {
         due.iter().flat_map(|id| self.purge(id, now_ms)).collect()
     }
 
+    /// The one-time code to hand out now. A counter-based one is used up by this: the counter
+    /// moves on, and the vault has to be saved before the code is shown. A vault that cannot be
+    /// saved refuses, since the same code would come out again next time.
+    pub fn take_code(&mut self, id: &str, now_ms: u64) -> Result<Secret> {
+        let config = self
+            .get(id)
+            .ok_or_else(|| Error::Invalid("no such entry".into()))?
+            .otp()
+            .ok_or_else(|| Error::Invalid("no one-time codes here".into()))?;
+        let counted = config.is_counter();
+        if counted && self.read_only {
+            return Err(Error::Invalid(
+                "this vault is read-only, so its counter-based code cannot be used up".into(),
+            ));
+        }
+        let code = config.code(now_ms / 1000)?;
+        if counted {
+            self.edit(id, now_ms, |entry, at| {
+                let slot = match &mut entry.kind {
+                    Kind::Login(login) => &mut login.otp,
+                    Kind::Otp(otp) => &mut otp.config,
+                    _ => return,
+                };
+                if let Some(mut config) = slot.v.clone() {
+                    config.advance();
+                    *slot = Lww::new(Some(config), at);
+                }
+            })?;
+        }
+        Ok(code)
+    }
+
+    /// Takes a linked vault off this one for good: other copies of this vault lose the link when
+    /// they merge, rather than bring it back. Returns whether it was there. The linked file
+    /// itself is the caller's to delete, once this vault is saved.
+    pub fn forget_linked(&mut self, file: &str, now_ms: u64) -> bool {
+        let before = self.doc.linked.len();
+        self.doc.linked.retain(|link| link.file != file);
+        let found = self.doc.linked.len() < before;
+        if found {
+            let at = self.clock.tick(now_ms);
+            self.doc.tombstones.insert(LinkedVault::tombstone(file), at);
+        }
+        found
+    }
+
     /// Adds a folder and returns its id.
     pub fn add_folder(&mut self, name: &str, parent: Option<Id>, now_ms: u64) -> Result<Id> {
         let at = self.clock.tick(now_ms);
@@ -749,6 +795,26 @@ impl Vault {
     }
 }
 
+/// The media type a file's name says it has, for a file that came without one.
+pub fn mime_of(name: &str) -> &'static str {
+    let ext = name.rsplit_once('.').map_or("", |(_, ext)| ext).to_ascii_lowercase();
+    match ext.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "bmp" => "image/bmp",
+        "heic" => "image/heic",
+        "heif" => "image/heif",
+        "avif" => "image/avif",
+        "pdf" => "application/pdf",
+        "txt" | "md" => "text/plain",
+        "json" => "application/json",
+        "zip" => "application/zip",
+        _ => "application/octet-stream",
+    }
+}
+
 fn trim_history(entry: &mut Entry, limit: usize) {
     if limit == 0 {
         return;
@@ -777,6 +843,10 @@ fn observe_doc(clock: &mut Clock, doc: &VaultDoc) {
     }
     for at in doc.tombstones.values() {
         clock.observe(*at);
+    }
+    // Without these, a link from a device whose clock runs ahead would outrank its own removal.
+    for link in &doc.linked {
+        clock.observe(link.at);
     }
     for value in doc.prefs.tag_icons.values().chain(doc.prefs.app.values()) {
         clock.observe(value.at);
@@ -1308,6 +1378,106 @@ mod tests {
         // A setting written after the merge outranks what came in.
         let at = c.tick(2500);
         assert!(at > a.doc.prefs.app["layout"].at);
+    }
+
+    fn link(vault: &mut Vault, file: &str, now_ms: u64) {
+        let at = vault.tick(now_ms);
+        vault.doc.linked.push(LinkedVault { file: file.into(), name: "Work".into(), at, ..LinkedVault::default() });
+    }
+
+    fn files(vault: &Vault) -> Vec<&str> {
+        vault.doc.linked.iter().map(|l| l.file.as_str()).collect()
+    }
+
+    #[test]
+    fn a_forgotten_link_stays_gone_by_file_and_by_delta() {
+        let mut a = fast_vault(1);
+        link(&mut a, "inner", 1000);
+        link(&mut a, "other", 1000);
+        let file = a.save().unwrap();
+        let copy = |device| Vault::from_file(&file, VaultKey::from_bytes(*a.key().expose_for_hardware_wrap()), device).unwrap();
+        let (mut b, mut c) = (copy(2), copy(3));
+
+        assert!(a.forget_linked("inner", 2000));
+        assert!(!a.forget_linked("inner", 2001), "it is gone already");
+        assert_eq!(files(&a), vec!["other"]);
+
+        // A copy that still has the link does not bring it back, and loses its own.
+        a.merge_file(&b.save().unwrap()).unwrap();
+        assert_eq!(files(&a), vec!["other"]);
+        b.merge_file(&a.save().unwrap()).unwrap();
+        assert_eq!(files(&b), vec!["other"]);
+
+        // The same over the local network, whichever side goes first.
+        let back = c.delta_for(&a.digests().unwrap()).unwrap();
+        a.apply_delta(back).unwrap();
+        assert_eq!(files(&a), vec!["other"]);
+        let delta = a.delta_for(&c.digests().unwrap()).unwrap();
+        c.apply_delta(delta).unwrap();
+        assert_eq!(files(&c), vec!["other"]);
+        assert_eq!(a.state_hash().unwrap(), c.state_hash().unwrap());
+    }
+
+    #[test]
+    fn a_link_added_again_after_it_was_forgotten_survives() {
+        let mut a = fast_vault(1);
+        link(&mut a, "shared", 1000);
+        let mut b = Vault::from_file(&a.save().unwrap(), VaultKey::from_bytes(*a.key().expose_for_hardware_wrap()), 2).unwrap();
+        a.forget_linked("shared", 2000);
+        b.merge_file(&a.save().unwrap()).unwrap();
+        assert!(files(&b).is_empty());
+        // The clock here runs behind, and the new link still counts as later.
+        link(&mut b, "shared", 500);
+        a.merge_file(&b.save().unwrap()).unwrap();
+        assert_eq!(files(&a), vec!["shared"]);
+        b.merge_file(&a.save().unwrap()).unwrap();
+        assert_eq!(files(&b), vec!["shared"]);
+    }
+
+    #[test]
+    fn a_link_from_a_clock_ahead_can_still_be_forgotten() {
+        let mut ahead = fast_vault(1);
+        link(&mut ahead, "inner", 9_000_000);
+        let file = ahead.save().unwrap();
+        let mut here = Vault::from_file(&file, VaultKey::from_bytes(*ahead.key().expose_for_hardware_wrap()), 2).unwrap();
+        here.forget_linked("inner", 1000);
+        here.merge_file(&file).unwrap();
+        assert!(files(&here).is_empty());
+    }
+
+    #[test]
+    fn taking_a_counter_code_uses_it_up_and_a_timed_one_changes_nothing() {
+        use crate::otp::{OtpConfig, OtpKind};
+        let mut vault = fast_vault(1);
+        let at = vault.tick(1000);
+        let mut entry = login_entry("Bank", "me", "pw", at);
+        let mut config = OtpConfig::totp("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ");
+        config.kind = OtpKind::Hotp { counter: 0 };
+        entry.login_mut().unwrap().otp = Lww::new(Some(config.clone()), at);
+        let id = vault.add(entry, 1000).unwrap();
+        // The values RFC 4226 lists for this seed.
+        assert_eq!(vault.take_code(&id, 2000).unwrap().expose(), "755224");
+        assert_eq!(vault.take_code(&id, 2000).unwrap().expose(), "287082");
+        assert_eq!(vault.get(&id).unwrap().otp().unwrap().kind, OtpKind::Hotp { counter: 2 });
+
+        vault.read_only = true;
+        assert!(vault.take_code(&id, 2000).is_err(), "the counter could not be saved");
+        assert_eq!(vault.get(&id).unwrap().otp().unwrap().kind, OtpKind::Hotp { counter: 2 });
+
+        config.kind = OtpKind::Totp { period: 30 };
+        vault.edit(&id, 3000, |entry, at| entry.login_mut().unwrap().otp = Lww::new(Some(config), at)).unwrap();
+        let before = vault.get(&id).unwrap().clone();
+        assert!(vault.take_code(&id, 4000).is_ok(), "a timed code needs no saving");
+        assert_eq!(*vault.get(&id).unwrap(), before);
+    }
+
+    #[test]
+    fn a_name_says_its_media_type() {
+        assert_eq!(mime_of("scan.PNG"), "image/png");
+        assert_eq!(mime_of("holiday.tar.jpeg"), "image/jpeg");
+        for plain in ["png", "notes", "x.", "x.exe", ""] {
+            assert_eq!(mime_of(plain), "application/octet-stream", "{plain}");
+        }
     }
 
     #[test]

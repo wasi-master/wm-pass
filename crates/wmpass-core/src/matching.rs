@@ -102,6 +102,21 @@ pub fn matcher_from_address(address: &str) -> SiteMatcher {
     }
 }
 
+/// What a website typed by hand is saved as, the same in every app: an address as it stands, a
+/// bare host with `https://` before it, and an app's address as the app. The https form is never
+/// offered on plain http, so a site without https needs its `http://` typed. `None` when nothing
+/// was typed.
+pub fn matcher_from_typed(text: &str) -> Option<SiteMatcher> {
+    let text = text.trim();
+    if text.is_empty() {
+        return None;
+    }
+    Some(match matcher_from_address(text) {
+        SiteMatcher::Url(bare) if !bare.contains("://") => SiteMatcher::Url(format!("https://{bare}")),
+        matcher => matcher,
+    })
+}
+
 /// A matcher as it is meant: an app saved as a website address reads as the app. Entries
 /// imported before importers knew these forms keep them, so they are read this way.
 pub fn normalized_matcher(matcher: &SiteMatcher) -> SiteMatcher {
@@ -420,6 +435,26 @@ mod tests {
         for site in ["x.com", "payment.bkash.app", "co.uk", "me.com", "https://com.example.org/", "github.com/login", "localhost"] {
             assert_eq!(app_of_address(site), None, "{site}");
         }
+    }
+
+    #[test]
+    fn a_typed_website_is_saved_one_way() {
+        let url = |text: &str| Some(SiteMatcher::Url(text.into()));
+        assert_eq!(matcher_from_typed(" example.com "), url("https://example.com"));
+        assert_eq!(matcher_from_typed("nas.local:5000/login"), url("https://nas.local:5000/login"));
+        assert_eq!(matcher_from_typed("router"), url("https://router"));
+        assert_eq!(matcher_from_typed("http://example.com/a"), url("http://example.com/a"));
+        for app in ["com.bkash.customerapp", "androidapp://com.bkash.customerapp"] {
+            assert_eq!(
+                matcher_from_typed(app),
+                Some(SiteMatcher::AndroidApp { package: "com.bkash.customerapp".into(), cert_sha256: None }),
+                "{app}"
+            );
+        }
+        assert_eq!(matcher_from_typed("  "), None);
+        let entry = login(vec![matcher_from_typed("example.com").unwrap()]);
+        assert_eq!(match_entry(&entry, web("https://example.com/")), Some(MatchLevel::Exact));
+        assert_eq!(match_entry(&entry, web("http://example.com/")), None);
     }
 
     #[test]

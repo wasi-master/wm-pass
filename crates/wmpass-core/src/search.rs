@@ -8,6 +8,7 @@ use std::collections::HashSet;
 
 use crate::health::entry_domains;
 use crate::model::{Entry, Id, Kind};
+use crate::vault::Vault;
 
 const DAY_MS: u64 = 86_400_000;
 
@@ -85,7 +86,15 @@ impl Query {
             } else if let Some((key, value)) = lower.split_once(':') {
                 match key {
                     "tag" => Some(Term::Tag(value.to_owned())),
-                    "kind" => Some(Term::Kind(value.to_owned())),
+                    // The words the apps show for two kinds whose stored names differ.
+                    "kind" => Some(Term::Kind(
+                        match value {
+                            "license" => "licence",
+                            "code" => "otp",
+                            other => other,
+                        }
+                        .to_owned(),
+                    )),
                     "site" => Some(Term::Site(value.to_owned())),
                     "folder" => Some(Term::Folder(value.to_owned())),
                     "has" => Some(Term::Has(value.to_owned())),
@@ -107,6 +116,14 @@ impl Query {
             terms.push(term.unwrap_or(Term::Text(lower)));
         }
         Self { terms }
+    }
+
+    /// Whether the query filters on the password checks, which take a moment to run, so
+    /// [`Context::flags`] is worth filling.
+    pub fn wants_health(&self) -> bool {
+        ["weak", "reused", "breached", "old", "duplicate"]
+            .iter()
+            .any(|flag| self.wants(flag))
     }
 
     /// Whether the query asks for trashed or shelved entries, which are otherwise left out.
@@ -147,6 +164,12 @@ pub struct Context<'a> {
 pub trait FolderNames: std::fmt::Debug {
     /// The name of a folder.
     fn folder_name(&self, id: &str) -> Option<String>;
+}
+
+impl FolderNames for Vault {
+    fn folder_name(&self, id: &str) -> Option<String> {
+        self.doc.folders.get(id).map(|folder| folder.name.v.clone())
+    }
 }
 
 fn subsequence_score(needle: &str, haystack: &str) -> Option<u32> {
@@ -470,6 +493,46 @@ mod tests {
         assert_eq!(ids("has:totp"), vec!["hub"]);
         assert_eq!(ids("git -hub"), vec!["lab"]);
         assert_eq!(ids("\"city bank\""), vec!["bank"]);
+    }
+
+    #[test]
+    fn kinds_answer_to_the_words_the_apps_show() {
+        let mut entries = fixture();
+        entries[1].kind = Kind::Licence(crate::model::Licence::default());
+        entries[2].kind = Kind::Otp(crate::model::Otp::default());
+        let found = |query: &str| {
+            let context = Context { now_ms: NOW, ..Context::default() };
+            search(&entries, &Query::parse(query), &context).iter().map(|e| e.id.clone()).collect::<Vec<_>>()
+        };
+        for query in ["kind:license", "kind:licence", "KIND:License"] {
+            assert_eq!(found(query), vec!["lab"], "{query}");
+        }
+        for query in ["kind:code", "kind:otp"] {
+            assert_eq!(found(query), vec!["bank"], "{query}");
+        }
+    }
+
+    #[test]
+    fn folders_and_health_words_work_from_a_vault_alone() {
+        let mut vault = crate::vault::test_support::fast_vault(1);
+        let folder = vault.add_folder("Work", None, NOW).unwrap();
+        let at = vault.tick(NOW);
+        let mut filed = login_entry("Mail", "me", "password", at);
+        filed.common.folder = Lww::new(Some(folder), at);
+        let filed = vault.add(filed, NOW).unwrap();
+        vault.add(login_entry("Bank", "me", "xK9#mP2$vL7@qR4!tN8&", at), NOW).unwrap();
+        let find = |text: &str| {
+            let query = Query::parse(text);
+            let flags = query
+                .wants_health()
+                .then(|| crate::health::report(&vault, &crate::health::Choices::held_by(&vault).input(NOW)).flags());
+            let context = Context { now_ms: NOW, flags: flags.as_ref(), folder_name: Some(&vault) };
+            search(vault.doc.entries.values(), &query, &context).iter().map(|e| e.id.clone()).collect::<Vec<_>>()
+        };
+        assert_eq!(find("folder:work"), vec![filed.clone()]);
+        assert_eq!(find("weak"), vec![filed]);
+        assert!(find("folder:home").is_empty());
+        assert!(!Query::parse("weakest tag:old").wants_health());
     }
 
     #[test]

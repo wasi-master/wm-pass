@@ -89,6 +89,23 @@ impl Default for KdfParams {
 }
 
 impl KdfParams {
+    /// The settings for a new vault on a computer with this much memory, in GiB. More memory
+    /// makes each guess dearer, but the vault still has to open on the owner's phone. The
+    /// default when the size is not known.
+    pub fn for_memory(gib: f64) -> Self {
+        let base = Self::default();
+        let mib = if gib >= 6.0 {
+            256
+        } else if gib >= 4.0 {
+            128
+        } else if gib > 0.0 {
+            64
+        } else {
+            return base;
+        };
+        Self { m_kib: mib * 1024, ..base }
+    }
+
     /// Refuses settings a tampered or hostile header could use against us.
     pub fn check(self) -> Result<Self> {
         let ok = (KDF_MIN_M_KIB..=KDF_MAX_M_KIB).contains(&self.m_kib)
@@ -285,6 +302,15 @@ pub fn padme(len: u64) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_vaults_memory_follows_the_computers() {
+        let mib = |gib: f64| KdfParams::for_memory(gib).check().unwrap().m_kib / 1024;
+        assert_eq!((mib(1.9), mib(3.9), mib(4.0), mib(5.9), mib(6.0), mib(64.0)), (64, 64, 128, 128, 256, 256));
+        for unknown in [0.0, -1.0, f64::NAN] {
+            assert_eq!(KdfParams::for_memory(unknown), KdfParams::default());
+        }
+    }
 
     #[test]
     fn argon2id_matches_rfc_9106_shape_and_is_deterministic() {

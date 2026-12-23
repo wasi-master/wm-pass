@@ -190,6 +190,11 @@ impl OtpConfig {
         u32::try_from(period - unix_seconds % period).ok()
     }
 
+    /// Whether showing a code uses it up, as a HOTP one does.
+    pub fn is_counter(&self) -> bool {
+        matches!(self.kind, OtpKind::Hotp { .. })
+    }
+
     /// Moves a HOTP counter on. Does nothing for other kinds.
     pub fn advance(&mut self) {
         if let OtpKind::Hotp { counter } = &mut self.kind {

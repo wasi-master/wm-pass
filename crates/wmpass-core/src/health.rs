@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use crate::matching::{host_of, registrable_domain};
 use crate::model::{Entry, Id, Kind, Lww, SiteMatcher};
+use crate::search::Flags;
 use crate::strength;
 use crate::vault::Vault;
 
@@ -26,6 +27,55 @@ pub struct HealthInput {
     /// Leaves out logins saved only for addresses on the local network, such as a router's
     /// page, which a firewall already keeps from the internet.
     pub skip_local: bool,
+}
+
+/// The owner's choices about the checks. The apps leave them among the settings that follow the
+/// vault, so anything that opens the file can count the way the Health page does.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Choices {
+    /// Entries left out of one check, as in [`HealthInput::ignored`].
+    pub ignored: BTreeMap<String, BTreeSet<Id>>,
+    /// As in [`HealthInput::skip_local`].
+    pub skip_local: bool,
+    /// Checks not listed at all, by the names in [`HealthInput::ignored`]. They still count
+    /// towards the score.
+    pub hidden: BTreeSet<String>,
+}
+
+impl Choices {
+    /// The choices a vault carries, or the apps' defaults where it carries none.
+    pub fn held_by(vault: &Vault) -> Self {
+        let prefs = &vault.doc.prefs;
+        let listed = |key: &str| prefs.synced::<String>(key).unwrap_or_default();
+        let mut ignored: BTreeMap<String, BTreeSet<Id>> = BTreeMap::new();
+        for pair in listed("health_ignored").split(',') {
+            if let Some((check, id)) = pair.split_once(':')
+                && !check.is_empty()
+                && !id.is_empty()
+            {
+                ignored.entry(check.to_owned()).or_default().insert(id.to_owned());
+            }
+        }
+        Self {
+            ignored,
+            skip_local: prefs.synced("health_skip_local").unwrap_or(true),
+            hidden: listed("health_hidden")
+                .split(',')
+                .filter(|check| !check.is_empty())
+                .map(str::to_owned)
+                .collect(),
+        }
+    }
+
+    /// What the report needs to follow these choices.
+    pub fn input(self, now_ms: u64) -> HealthInput {
+        HealthInput {
+            now_ms,
+            ignored: self.ignored,
+            skip_local: self.skip_local,
+            ..HealthInput::default()
+        }
+    }
 }
 
 /// Whether a host is on the local network: a private, loopback or link-local address, a name
@@ -85,6 +135,19 @@ pub struct HealthReport {
     pub expiring: Vec<Id>,
     /// 0 to 100.
     pub score: u8,
+}
+
+impl HealthReport {
+    /// The report as the search's health words read it.
+    pub fn flags(&self) -> Flags {
+        Flags {
+            weak: self.weak.iter().cloned().collect(),
+            reused: self.reused.iter().flatten().cloned().collect(),
+            breached: self.breached.iter().map(|(id, _)| id.clone()).collect(),
+            old: self.old.iter().cloned().collect(),
+            duplicate: self.duplicates.iter().flatten().cloned().collect(),
+        }
+    }
 }
 
 fn matcher_domain(matcher: &SiteMatcher) -> Option<String> {
@@ -632,6 +695,39 @@ mod tests {
         assert_eq!(trimmed.score, 100);
         assert!(is_local_host("localhost") && is_local_host("10.0.0.2") && is_local_host("fd00::1"));
         assert!(!is_local_host("example.com") && !is_local_host("8.8.8.8"));
+    }
+
+    #[test]
+    fn the_choices_come_from_the_settings_the_vault_carries() {
+        let mut vault = fast_vault(1);
+        let mail = add(&mut vault, "Mail", Some("https://mail.example"), "me", "password");
+        let shop = add(&mut vault, "Shop", Some("https://shop.example"), "me", "letmein");
+        let router = add(&mut vault, "Router", Some("http://192.168.0.1"), "admin", "admin");
+        let weak = |vault: &Vault| report(vault, &Choices::held_by(vault).input(NOW)).weak;
+        let sorted = |mut ids: Vec<Id>| {
+            ids.sort();
+            ids
+        };
+        assert_eq!(weak(&vault), sorted(vec![mail.clone(), shop.clone()]), "local logins are left out unless asked for");
+
+        // As the apps write them: each value is JSON text, and a list is joined by commas.
+        let at = vault.tick(NOW);
+        let mut hold = |key: &str, value: &str| vault.doc.prefs.app.insert(key.into(), Lww::new(value.into(), at));
+        hold("health_ignored", &format!("\"weak:{mail},old:{shop},,junk,:x,weak:\""));
+        hold("health_skip_local", "false");
+        hold("health_hidden", "\"old,twofactor\"");
+        assert_eq!(weak(&vault), sorted(vec![shop.clone(), router]));
+        let choices = Choices::held_by(&vault);
+        assert_eq!(choices.ignored.len(), 2);
+        assert_eq!(choices.ignored["old"], BTreeSet::from([shop]));
+        assert_eq!(choices.hidden, BTreeSet::from(["old".to_owned(), "twofactor".to_owned()]));
+
+        // Taken back out, or not what it should be: the defaults again.
+        let mut hold = |key: &str, value: &str| vault.doc.prefs.app.insert(key.into(), Lww::new(value.into(), at));
+        hold("health_ignored", "");
+        hold("health_skip_local", "\"no\"");
+        hold("health_hidden", "7");
+        assert_eq!(Choices::held_by(&vault), Choices { ignored: BTreeMap::new(), skip_local: true, hidden: BTreeSet::new() });
     }
 
     #[test]

@@ -725,11 +725,12 @@ fn linked_method(method: &str) -> Option<bool> {
         "entry.list", "entry.get", "entry.reveal", "entry.reveal_custom", "entry.reveal_question", "entry.reveal_history",
         "otp.codes", "otp.code", "folder.list", "health.report", "categorise.suggest", "tags.icons",
         "match.web", "match.fill", "match.app", "passkey.list", "wifi.qr", "gen.for_site",
-        "related.find", "related.apps", "site.change_password", "entries.merge_plan", "site.probe_change_password",
+        "related.find", "related.apps", "site.read", "site.change_password", "entries.merge_plan", "site.probe_change_password",
     ];
     const CHANGES: &[&str] = &[
         "entry.create", "entry.set", "entry.set_secret", "entry.common", "entry.convert",
-        "entry.custom_set", "entry.custom_meta", "entry.custom_remove", "entry.question_set", "entry.otp_set",
+        "entry.custom_set", "entry.custom_meta", "entry.custom_remove", "entry.question_set",
+        "entry.question_meta", "entry.question_remove", "entry.otp_set",
         "entry.trash", "entry.restore", "entry.purge", "entry.duplicate", "entries.bulk", "entries.merge",
         "health.merge_duplicates", "folder.add", "folder.rename", "folder.remove", "tags.set_icon",
         "otp.hotp_next", "categorise.all", "prefs.sync",
@@ -747,7 +748,7 @@ fn linked_method(method: &str) -> Option<bool> {
 fn row(value: Value) -> Value {
     let entry = value.get("entry").cloned().unwrap_or_default();
     let mut shown = HashMap::new();
-    for key in ["id", "title", "subtitle", "icon", "color", "site", "has_password", "has_otp"] {
+    for key in ["id", "title", "subtitle", "icon", "color", "site", "has_password", "has_otp", "hotp"] {
         if let Some(field) = entry.get(key) {
             shown.insert(key, field.clone());
         }
@@ -770,7 +771,9 @@ mod tests {
         assert_eq!(linked_method("breach.check"), Some(false));
         assert_eq!(linked_method("entry.set"), Some(true));
         assert_eq!(linked_method("entries.bulk"), Some(true));
-        for kept in ["vault.save", "vault.export_key", "vault.change_password", "vault.rekey", "slot.add", "export.file", "kdbx", "shared.create", "vault.open", "wipe", "ssh.agent_sign", "attachment.open", "remote.sync"] {
+        assert_eq!(linked_method("entry.question_meta"), Some(true));
+        assert_eq!(linked_method("entry.question_remove"), Some(true));
+        for kept in ["vault.save", "vault.export_key", "vault.change_password", "vault.rekey", "slot.add", "export.file", "kdbx", "shared.create", "linked.forget", "vault.open", "wipe", "ssh.agent_sign", "attachment.open", "remote.sync"] {
             assert_eq!(linked_method(kept), None, "{kept}");
         }
     }

@@ -5,6 +5,7 @@ use diceware_wordlists::Wordlist;
 use serde::{Deserialize, Serialize};
 
 use crate::crypto::random_below;
+use crate::matching::{host_of, registrable_domain};
 use crate::{Error, Result, Secret};
 
 const LOWER: &str = "abcdefghijklmnopqrstuvwxyz";
@@ -542,7 +543,7 @@ fn class_chars(token: &str) -> Option<String> {
 /// Parses `minlength: 8; required: lower, upper; allowed: [-];`.
 pub fn parse_site_rules(text: &str) -> SiteRules {
     let mut rules = SiteRules::default();
-    for clause in text.split(';') {
+    for clause in split_outside_sets(text, ';') {
         let Some((key, value)) = clause.split_once(':') else {
             continue;
         };
@@ -551,7 +552,7 @@ pub fn parse_site_rules(text: &str) -> SiteRules {
             "maxlength" => rules.max_length = value.trim().parse().ok(),
             "max-consecutive" => rules.max_consecutive = value.trim().parse().ok(),
             "required" => {
-                let joined: String = split_classes(value)
+                let joined: String = split_outside_sets(value, ',')
                     .iter()
                     .filter_map(|t| class_chars(t))
                     .collect();
@@ -562,7 +563,7 @@ pub fn parse_site_rules(text: &str) -> SiteRules {
             "allowed" => {
                 rules
                     .allowed
-                    .extend(split_classes(value).iter().filter_map(|t| class_chars(t)));
+                    .extend(split_outside_sets(value, ',').iter().filter_map(|t| class_chars(t)));
             }
             _ => {}
         }
@@ -570,7 +571,8 @@ pub fn parse_site_rules(text: &str) -> SiteRules {
     rules
 }
 
-fn split_classes(value: &str) -> Vec<String> {
+/// Splits at `separator`, except inside `[...]`, where it is a character like any other.
+fn split_outside_sets(value: &str, separator: char) -> Vec<String> {
     let mut out = Vec::new();
     let (mut current, mut in_set) = (String::new(), false);
     for ch in value.chars() {
@@ -583,7 +585,7 @@ fn split_classes(value: &str) -> Vec<String> {
                 in_set = false;
                 current.push(ch);
             }
-            ',' if !in_set => out.push(std::mem::take(&mut current)),
+            ch if ch == separator && !in_set => out.push(std::mem::take(&mut current)),
             other => current.push(other),
         }
     }
@@ -595,11 +597,40 @@ fn split_classes(value: &str) -> Vec<String> {
 
 static BUNDLED_RULES: &str = include_str!("../../../data/password-rules.json");
 
-/// The bundled rules for a registrable domain or host, if any.
-pub fn rules_for_site(domain: &str) -> Option<SiteRules> {
+/// The bundled rules for a site, if any: a host or an address, tried as it is and then under
+/// each name above it, up to its registrable domain.
+pub fn rules_for_site(site: &str) -> Option<SiteRules> {
     let all: serde_json::Value = serde_json::from_str(BUNDLED_RULES).ok()?;
-    let text = all.get(domain)?.get("password-rules")?.as_str()?;
-    Some(parse_site_rules(text))
+    let host = host_of(site)?;
+    let domain = registrable_domain(&host);
+    let mut name = host.as_str();
+    loop {
+        if let Some(rules) = all.get(name) {
+            return Some(parse_site_rules(rules.get("password-rules")?.as_str()?));
+        }
+        if name == domain {
+            return None;
+        }
+        name = name.split_once('.')?.1;
+    }
+}
+
+/// The characters of a set a password is made from. Spaces are left out, since a form or a
+/// clipboard may trim one off an end, and so is anything not on every keyboard.
+fn typable(set: &str) -> Vec<char> {
+    set.chars().filter(char::is_ascii_graphic).collect()
+}
+
+/// Entropy of a password of `length` made under a site's rules, in bits, counted as
+/// [`entropy_bits`] counts a plain one.
+pub fn site_entropy_bits(rules: &SiteRules, length: usize) -> f64 {
+    let mut every: Vec<char> = rules.required.iter().chain(&rules.allowed).flat_map(|set| typable(set)).collect();
+    every.sort_unstable();
+    every.dedup();
+    if every.is_empty() {
+        every = classes(&PasswordSpec::default()).concat();
+    }
+    length as f64 * (every.len() as f64).log2()
 }
 
 /// A password that satisfies a site's rules, keeping the length as long as they let it.
@@ -614,7 +645,7 @@ pub fn password_for_rules(rules: &SiteRules, wanted_length: u32) -> Result<Secre
     let mut pools: Vec<Vec<char>> = rules
         .required
         .iter()
-        .map(|set| set.chars().collect())
+        .map(|set| typable(set))
         .collect();
     if rules.required.is_empty() && rules.allowed.is_empty() {
         return password(&PasswordSpec {
@@ -624,7 +655,7 @@ pub fn password_for_rules(rules: &SiteRules, wanted_length: u32) -> Result<Secre
         });
     }
     let mut every: Vec<char> = pools.iter().flatten().copied().collect();
-    every.extend(rules.allowed.iter().flat_map(|set| set.chars()));
+    every.extend(rules.allowed.iter().flat_map(|set| typable(set)));
     every.sort_unstable();
     every.dedup();
     pools.retain(|pool| !pool.is_empty());
@@ -932,6 +963,40 @@ mod tests {
     }
 
     #[test]
+    fn a_set_keeps_its_semicolons_and_commas() {
+        let rules = parse_site_rules("minlength: 8; required: lower; required: [!,;:[^]]; allowed: digit, [;]; maxlength: 9;");
+        assert_eq!(rules.required, vec![LOWER.to_owned(), "!,;:[^]".to_owned()]);
+        assert_eq!(rules.allowed, vec![DIGITS.to_owned(), ";".to_owned()]);
+        assert_eq!((rules.min_length, rules.max_length), (Some(8), Some(9)));
+    }
+
+    #[test]
+    fn a_subdomain_takes_its_sites_rules_and_its_own_come_first() {
+        assert!(rules_for_site("costco.com").is_some());
+        assert_eq!(rules_for_site("signin.costco.com"), rules_for_site("costco.com"));
+        assert_eq!(rules_for_site("https://www.costco.com/login?x=1"), rules_for_site("costco.com"));
+        assert_ne!(rules_for_site("prepaid.bankofamerica.com"), rules_for_site("bankofamerica.com"));
+        assert_eq!(rules_for_site("a.prepaid.bankofamerica.com"), rules_for_site("prepaid.bankofamerica.com"));
+        // One tenant's rules are not its neighbour's, and an address is no domain.
+        assert!(rules_for_site("lsacsso.b2clogin.com").is_some());
+        assert!(rules_for_site("other.b2clogin.com").is_none());
+        for none in ["192.168.1.1", "router", "", "co.uk"] {
+            assert!(rules_for_site(none).is_none(), "{none}");
+        }
+    }
+
+    #[test]
+    fn site_passwords_hold_nothing_a_form_may_trim_or_a_keyboard_lacks() {
+        // Allows any printable character, the space among them.
+        let rules = rules_for_site("apple.com").unwrap();
+        for _ in 0..200 {
+            assert!(password_for_rules(&rules, 63).unwrap().expose().chars().all(|c| c.is_ascii_graphic()));
+        }
+        assert!((site_entropy_bits(&rules, 10) - 10.0 * 94f64.log2()).abs() < 1e-9);
+        assert!((site_entropy_bits(&SiteRules::default(), 10) - entropy_bits(&Recipe::Password(PasswordSpec { length: 10, ..PasswordSpec::default() }))).abs() < 1e-9);
+    }
+
+    #[test]
     fn bundled_rules_load_and_every_entry_can_be_met() {
         let all: serde_json::Value = serde_json::from_str(BUNDLED_RULES).unwrap();
         let map = all.as_object().unwrap();
@@ -941,7 +1006,14 @@ mod tests {
         for (site, value) in map {
             let text = value["password-rules"].as_str().unwrap();
             let rules = parse_site_rules(text);
-            assert!(password_for_rules(&rules, 20).is_ok(), "{site}: {text}");
+            let made = password_for_rules(&rules, 20).unwrap_or_else(|e| panic!("{site}: {text}: {e}"));
+            // Every clause was read, and the value has a character from each required set.
+            assert_eq!(rules.required.len(), text.matches("required:").count(), "{site}: {text}");
+            for set in &rules.required {
+                assert!(made.expose().chars().any(|c| set.contains(c)), "{site}: {text}");
+            }
+            let limit = rules.max_length.unwrap_or(u32::MAX);
+            assert!(made.expose().len() <= limit as usize, "{site}: {text}");
         }
     }
 }

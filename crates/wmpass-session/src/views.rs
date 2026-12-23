@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use wmpass_core::format::FactorKind;
 use wmpass_core::model::{Entry, FieldKind, Kind, SiteMatcher};
-use wmpass_core::vault::hex;
+use wmpass_core::vault::{hex, mime_of};
 use wmpass_core::{health, otp};
 
 use crate::fields::{self, FieldSpec, Shown};
@@ -43,6 +43,9 @@ pub struct Summary {
     pub has_password: bool,
     /// Whether it makes one-time codes.
     pub has_otp: bool,
+    /// Whether those codes are counter-based. One is used up when it is given out, so it comes
+    /// from `otp.hotp_next`, never from filling.
+    pub hotp: bool,
     /// Whether it holds passkeys.
     pub has_passkey: bool,
     /// Number of attachments.
@@ -88,6 +91,7 @@ pub fn summary(entry: &Entry) -> Summary {
         trashed: entry.is_trashed(),
         has_password,
         has_otp,
+        hotp: entry.otp().is_some_and(otp::OtpConfig::is_counter),
         has_passkey,
         attachments: entry.common.attachments.v.len(),
         modified_ms: entry.latest().ms,
@@ -348,7 +352,8 @@ pub fn detail(entry: &Entry) -> Detail {
             .map(|a| AttachmentView {
                 blob: a.blob.clone(),
                 name: a.name.clone(),
-                mime: a.mime.clone(),
+                // Some apps saved files without a type; the name still tells a picture.
+                mime: if a.mime.is_empty() { mime_of(&a.name).to_owned() } else { a.mime.clone() },
                 size: a.size,
             })
             .collect(),

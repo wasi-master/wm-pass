@@ -14,8 +14,8 @@ use wmpass_core::matching::{self, MatchLevel, Target};
 use wmpass_core::model::{Entry, Field, Kind, LinkedVault, Lww, Reminders, SharedLink, SiteMatcher};
 use wmpass_core::otp::OtpConfig;
 use wmpass_core::sharing::{self, Manifest, MemberKeys, MemberPublic};
-use wmpass_core::search::{self, Context, Flags, FolderNames, Query};
-use wmpass_core::vault::{Freshness, OpenOutcome, Vault, check_freshness, hex, new_id, open_set, unhex};
+use wmpass_core::search::{self, Context, Query};
+use wmpass_core::vault::{Freshness, OpenOutcome, Vault, check_freshness, hex, mime_of, new_id, open_set, unhex};
 use wmpass_core::{Error, Secret, categorise, emergency, health, io, passkey, recovery, related, ssh, strength, wifi};
 use zeroize::Zeroizing;
 
@@ -146,6 +146,8 @@ struct Session {
     dirty: bool,
     shelf_open: bool,
     health: Option<health::HealthReport>,
+    /// The breach counts that report was given, for making it again when only a choice changed.
+    breached: BTreeMap<String, u64>,
     pending_import: Option<io::Imported>,
     remote: Option<crate::remote::Remote>,
     unreadable: usize,
@@ -158,6 +160,7 @@ impl Session {
             dirty: false,
             shelf_open: false,
             health: None,
+            breached: BTreeMap::new(),
             pending_import: None,
             remote: None,
             unreadable: 0,
@@ -167,6 +170,7 @@ impl Session {
     fn touched(&mut self) {
         self.dirty = true;
         self.health = None;
+        self.breached.clear();
     }
 
     fn entry(&self, id: &str) -> Result<&Entry, SessionError> {
@@ -190,27 +194,16 @@ impl Session {
         Ok(())
     }
 
-    fn report(&mut self, now_ms: u64, old_after_days: u32) -> &health::HealthReport {
-        let vault = &self.vault;
+    /// The last report, or one made with the choices the vault carries.
+    fn report(&mut self, now_ms: u64) -> &health::HealthReport {
+        let (vault, breached) = (&self.vault, &self.breached);
         self.health.get_or_insert_with(|| {
-            health::report(
-                vault,
-                &health::HealthInput {
-                    now_ms,
-                    old_after_days,
-                    ..health::HealthInput::default()
-                },
-            )
+            let input = health::HealthInput {
+                breached: breached.clone(),
+                ..health::Choices::held_by(vault).input(now_ms)
+            };
+            health::report(vault, &input)
         })
-    }
-}
-
-#[derive(Debug)]
-struct Names<'a>(&'a Vault);
-
-impl FolderNames for Names<'_> {
-    fn folder_name(&self, id: &str) -> Option<String> {
-        self.0.doc.folders.get(id).map(|f| f.name.v.clone())
     }
 }
 
@@ -225,6 +218,8 @@ pub struct Service {
 #[derive(Deserialize, Default)]
 #[serde(default)]
 struct KdfArg {
+    /// The computer's memory in GiB, to choose `m_kib` by when it is not given.
+    memory_gib: Option<f64>,
     m_kib: Option<u32>,
     t: Option<u32>,
     p: Option<u32>,
@@ -232,7 +227,7 @@ struct KdfArg {
 
 impl KdfArg {
     fn config(&self) -> Result<KdfConfig, SessionError> {
-        let base = KdfParams::default();
+        let base = self.memory_gib.map_or_else(KdfParams::default, KdfParams::for_memory);
         let params = KdfParams {
             m_kib: self.m_kib.unwrap_or(base.m_kib),
             t: self.t.unwrap_or(base.t),
@@ -411,23 +406,6 @@ fn level_name(level: MatchLevel) -> &'static str {
         MatchLevel::Domain => "domain",
         MatchLevel::Exact => "exact",
     }
-}
-
-fn health_flags(report: &health::HealthReport) -> Flags {
-    Flags {
-        weak: report.weak.iter().cloned().collect(),
-        reused: report.reused.iter().flatten().cloned().collect(),
-        breached: report.breached.iter().map(|(id, _)| id.clone()).collect(),
-        old: report.old.iter().cloned().collect(),
-        duplicate: report.duplicates.iter().flatten().cloned().collect(),
-    }
-}
-
-/// Which words in a query need the password checks, which take a moment to run.
-fn wants_health(query: &str) -> bool {
-    query
-        .split_whitespace()
-        .any(|word| ["weak", "reused", "breached", "old", "duplicate"].contains(&word.to_lowercase().as_str()))
 }
 
 fn sort_rows(rows: &mut [views::Summary], sort: &str) {
@@ -785,16 +763,25 @@ impl Service {
                     length: u32,
                 }
                 let a: A = parse(call.args)?;
+                let wanted = a.length.clamp(8, 1024);
                 let rules = generator::rules_for_site(&a.domain);
-                let value = match &rules {
-                    Some(rules) => generator::password_for_rules(rules, a.length.max(8))?,
-                    None => generator::password(&generator::PasswordSpec {
-                        length: a.length.max(8),
-                        ..generator::PasswordSpec::default()
-                    })?,
+                let (value, bits) = match &rules {
+                    Some(rules) => {
+                        let value = generator::password_for_rules(rules, wanted)?;
+                        let bits = generator::site_entropy_bits(rules, value.expose().len());
+                        (value, bits)
+                    }
+                    None => {
+                        let recipe = Recipe::Password(generator::PasswordSpec {
+                            length: wanted,
+                            ..generator::PasswordSpec::default()
+                        });
+                        (generator::generate(&recipe)?, generator::entropy_bits(&recipe))
+                    }
                 };
                 Ok(Reply {
-                    json: json!({"site_rules": rules.is_some()}).to_string(),
+                    // The rules can ask for another length than the one wanted.
+                    json: json!({"site_rules": rules.is_some(), "length": value.expose().len(), "bits": bits}).to_string(),
                     secret: Some(Zeroizing::new(value.expose().as_bytes().to_vec())),
                     blobs: Vec::new(),
                 })
@@ -830,6 +817,31 @@ impl Service {
                     "url": wmpass_core::change_password::url(&a.site),
                     "ask": wmpass_core::change_password::ask(&a.site),
                 })))
+            }
+            // Websites as typed, read one way for every app: what each is saved as, its host, and
+            // the domain a sign-in there belongs to, which an address or a local name has none
+            // of. Null for an empty line, so the answers keep the order asked.
+            "site.read" => {
+                #[derive(Deserialize, Default)]
+                #[serde(default)]
+                struct A {
+                    sites: Vec<String>,
+                }
+                let a: A = parse(call.args)?;
+                let rows: Vec<Option<Value>> = a
+                    .sites
+                    .iter()
+                    .map(|site| {
+                        let matcher = matching::matcher_from_typed(site)?;
+                        let web = matches!(matcher, SiteMatcher::Url(_));
+                        Some(json!({
+                            "matcher": matcher,
+                            "host": web.then(|| matching::host_of(site)).flatten(),
+                            "domain": web.then(|| related::registrable(site)).flatten(),
+                        }))
+                    })
+                    .collect();
+                Ok(Reply::view(json!(rows)))
             }
             "strength.assess" => {
                 #[derive(Deserialize, Default)]
@@ -912,7 +924,20 @@ impl Service {
                 });
                 Ok(Reply::of(&found)?)
             }
-            "related.apps" => Ok(Reply::of(&related::known_apps())?),
+            // The names of well-known apps: of the packages asked about, or all of them.
+            "related.apps" => {
+                #[derive(Deserialize, Default)]
+                #[serde(default)]
+                struct A {
+                    packages: Option<Vec<String>>,
+                }
+                let a: A = parse(call.args)?;
+                let mut apps = related::known_apps();
+                if let Some(packages) = &a.packages {
+                    apps.retain(|app| packages.contains(&app.package));
+                }
+                Ok(Reply::of(&apps)?)
+            }
             // A `WIFI:` text read from a QR code. The password comes back as the secret.
             "wifi.parse" => {
                 let network = wifi::parse(text(call.secret)?).ok_or_else(|| invalid("that is not a Wi-Fi network"))?;
@@ -1015,7 +1040,11 @@ impl Service {
                     name: String,
                 }
                 let a: A = parse(call.args)?;
-                session.vault.doc.name = a.name;
+                let name = a.name.trim();
+                if name.is_empty() {
+                    return Err(invalid("a vault has a name"));
+                }
+                name.clone_into(&mut session.vault.doc.name);
                 session.dirty = true;
                 Ok(Reply::ok())
             }
@@ -1252,11 +1281,15 @@ impl Service {
                     ..Reply::default()
                 })
             }
+            // Removes a nested vault, leaves a shared one or cancels a join that is waiting, on
+            // every device. Save this vault before deleting the file: the key goes with the link.
             "linked.forget" => {
                 let a: SharedArgs = parse(call.args)?;
-                session.vault.doc.linked.retain(|l| l.file != a.file);
-                session.dirty = true;
-                Ok(Reply::ok())
+                let forgotten = session.vault.forget_linked(&a.file, now);
+                if forgotten {
+                    session.dirty = true;
+                }
+                Ok(Reply::view(json!({"forgotten": forgotten})))
             }
             // ---- vaults shared with other people ----
             "shared.create" => {
@@ -1343,6 +1376,11 @@ impl Service {
                 link.name = text_of("name")?;
                 link.at = at;
                 let file = link.file.clone();
+                // The link moved to the invitation's file. Without this, a device that still has
+                // the one that was waiting would bring it back.
+                if file != a.file {
+                    session.vault.doc.tombstones.insert(LinkedVault::tombstone(&a.file), at);
+                }
                 session.dirty = true;
                 Ok(Reply::view(json!({"file": file})))
             }
@@ -1389,16 +1427,12 @@ impl Service {
                     sort: String,
                 }
                 let a: A = parse(call.args)?;
-                let mut flags = None;
-                if wants_health(&a.query) {
-                    flags = Some(health_flags(session.report(now, 365)));
-                }
                 let query = Query::parse(&a.query);
-                let names = Names(&session.vault);
+                let flags = query.wants_health().then(|| session.report(now).flags());
                 let context = Context {
                     now_ms: now,
                     flags: flags.as_ref(),
-                    folder_name: Some(&names),
+                    folder_name: Some(&session.vault),
                 };
                 let shelf_open = session.shelf_open;
                 let mut rows: Vec<views::Summary> = search::search(
@@ -1495,13 +1529,13 @@ impl Service {
                     if a.ids.as_ref().is_some_and(|ids| !ids.contains(&entry.id)) {
                         continue;
                     }
-                    let Some(config) = otp_of(entry) else {
+                    let Some(config) = entry.otp() else {
                         continue;
                     };
                     let view = views::otp_view(config);
                     // A code on screen is meant to be read, and it lasts seconds. HOTP
                     // has to be asked for, since showing it uses it up.
-                    let code = if view.kind == "hotp" {
+                    let code = if config.is_counter() {
                         None
                     } else {
                         Some(config.code(seconds)?.expose().to_owned())
@@ -1531,38 +1565,22 @@ impl Service {
                 let a: Id = parse(call.args)?;
                 let seconds = now / 1000;
                 let entry = session.entry(&a.id)?;
-                let config = otp_of(entry).ok_or_else(|| invalid("no one-time codes here"))?;
+                let config = entry.otp().ok_or_else(|| invalid("no one-time codes here"))?;
                 Ok(Reply {
                     json: json!({"seconds_left": config.seconds_left(seconds)}).to_string(),
                     secret: Some(Zeroizing::new(config.code(seconds)?.expose().as_bytes().to_vec())),
                     blobs: Vec::new(),
                 })
             }
+            // The code to hand out when someone asks for one. A counter-based code is used up by
+            // it, so the vault has to be saved; a vault that cannot be is refused.
             "otp.hotp_next" => {
                 let a: Id = parse(call.args)?;
-                let seconds = now / 1000;
-                let code = {
-                    let entry = session.entry(&a.id)?;
-                    otp_of(entry)
-                        .ok_or_else(|| invalid("no one-time codes here"))?
-                        .code(seconds)?
-                };
-                session.vault.edit(&a.id, now, |entry, at| match &mut entry.kind {
-                    Kind::Login(login) => {
-                        if let Some(mut config) = login.otp.v.clone() {
-                            config.advance();
-                            login.otp = Lww::new(Some(config), at);
-                        }
-                    }
-                    Kind::Otp(otp) => {
-                        if let Some(mut config) = otp.config.v.clone() {
-                            config.advance();
-                            otp.config = Lww::new(Some(config), at);
-                        }
-                    }
-                    _ => {}
-                })?;
-                session.touched();
+                let counted = session.entry(&a.id)?.otp().is_some_and(OtpConfig::is_counter);
+                let code = session.vault.take_code(&a.id, now)?;
+                if counted {
+                    session.touched();
+                }
                 Ok(Reply::secret(code.expose()))
             }
             "folder.list" => {
@@ -1585,6 +1603,7 @@ impl Service {
                     skip_local: bool,
                 }
                 let a: A = parse(call.args)?;
+                session.breached.clone_from(&a.breached);
                 session.health = Some(health::report(
                     &session.vault,
                     &health::HealthInput {
@@ -1595,7 +1614,7 @@ impl Service {
                         skip_local: a.skip_local,
                     },
                 ));
-                let report = session.report(now, 365);
+                let report = session.report(now);
                 Ok(Reply::view(json!({
                     "weak": report.weak,
                     "reused": report.reused,
@@ -1726,6 +1745,9 @@ impl Service {
                 let changed = changes.len();
                 if changed > 0 {
                     let at = session.vault.tick(now);
+                    if changes.iter().any(|(key, _)| key.starts_with("health_")) {
+                        session.health = None;
+                    }
                     for (key, text) in changes {
                         session.vault.doc.prefs.app.insert(key, Lww::new(text, at));
                     }
@@ -1760,9 +1782,11 @@ impl Service {
                 let Kind::Login(login) = &entry.kind else {
                     return Err(invalid("that entry is not a login"));
                 };
-                let code = match otp_of(entry) {
-                    Some(config) => Some(config.code(seconds)?),
-                    None => None,
+                // Filling changes nothing, so a counter-based code, which is used up once given
+                // out, is left for the owner to ask for.
+                let code = match entry.otp() {
+                    Some(config) if !config.is_counter() => Some(config.code(seconds)?),
+                    _ => None,
                 };
                 let filled = Zeroizing::new(serde_json::to_vec(&json!({
                     "username": login.username.v,
@@ -2092,6 +2116,44 @@ impl Service {
                 session.touched();
                 Ok(Reply::ok())
             }
+            // A security question's wording, keeping its answer.
+            "entry.question_meta" => {
+                #[derive(Deserialize, Default)]
+                #[serde(default)]
+                struct A {
+                    id: String,
+                    index: usize,
+                    question: String,
+                }
+                let a: A = parse(call.args)?;
+                let question = a.question.trim();
+                if question.is_empty() {
+                    return Err(invalid("a security question has some text"));
+                }
+                let mut list = questions_of(session.entry(&a.id)?, a.index)?.to_vec();
+                if list[a.index].name != question {
+                    list[a.index].name = question.to_owned();
+                    set_questions(&mut session.vault, &a.id, list, now)?;
+                    session.touched();
+                }
+                Ok(Reply::ok())
+            }
+            // The ones after it move down by one, so several go from the highest index down, after
+            // every other change that names an index.
+            "entry.question_remove" => {
+                #[derive(Deserialize, Default)]
+                #[serde(default)]
+                struct A {
+                    id: String,
+                    index: usize,
+                }
+                let a: A = parse(call.args)?;
+                let mut list = questions_of(session.entry(&a.id)?, a.index)?.to_vec();
+                list.remove(a.index);
+                set_questions(&mut session.vault, &a.id, list, now)?;
+                session.touched();
+                Ok(Reply::ok())
+            }
             "entry.otp_set" => {
                 #[derive(Deserialize, Default)]
                 #[serde(default)]
@@ -2334,7 +2396,8 @@ impl Service {
                 }
                 let a: A = parse(call.args)?;
                 session.entry(&a.id)?;
-                let (record, sealed) = Vault::seal_attachment(&a.name, &a.mime, blob(&call, 0)?)?;
+                let mime = if a.mime.is_empty() { mime_of(&a.name) } else { &a.mime };
+                let (record, sealed) = Vault::seal_attachment(&a.name, mime, blob(&call, 0)?)?;
                 let name = record.blob.clone();
                 session.vault.edit(&a.id, now, |entry, at| {
                     let mut list = entry.common.attachments.v.clone();
@@ -2724,12 +2787,22 @@ fn child_key_bytes(child: &Vault) -> Zeroizing<Vec<u8>> {
     Zeroizing::new(child.key().expose_for_hardware_wrap().to_vec())
 }
 
-fn otp_of(entry: &Entry) -> Option<&OtpConfig> {
-    match &entry.kind {
-        Kind::Login(login) => login.otp.v.as_ref(),
-        Kind::Otp(otp) => otp.config.v.as_ref(),
-        _ => None,
-    }
+/// A login's security questions, refusing an index that names none of them.
+fn questions_of(entry: &Entry, index: usize) -> Result<&[Field], SessionError> {
+    entry
+        .login()
+        .map(|login| login.questions.v.as_slice())
+        .filter(|list| index < list.len())
+        .ok_or_else(|| invalid("that question is gone"))
+}
+
+fn set_questions(vault: &mut Vault, id: &str, list: Vec<Field>, now_ms: u64) -> Result<(), SessionError> {
+    vault.edit(id, now_ms, |entry, at| {
+        if let Some(login) = entry.login_mut() {
+            login.questions = Lww::new(list, at);
+        }
+    })?;
+    Ok(())
 }
 
 fn match_rows(vault: &Vault, target: Target<'_>) -> Reply {

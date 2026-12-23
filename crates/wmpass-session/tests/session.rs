@@ -697,3 +697,230 @@ fn common_values_ride_with_the_fields() {
     assert!(field("card", "issuer")["suggestions"].as_array().unwrap().contains(&json!("Visa")));
     assert!(field("login", "username").get("suggestions").is_none(), "a field without any leaves them out");
 }
+
+fn text_of(reply: &Reply) -> String {
+    String::from_utf8(reply.secret.as_ref().unwrap().to_vec()).unwrap()
+}
+
+/// The seed RFC 4226 lists its codes for: 755224, 287082, 359152 and so on.
+const HOTP: &[u8] = b"otpauth://hotp/Bank:me?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&counter=0";
+
+#[test]
+fn a_counter_code_is_used_up_once_by_asking_and_never_by_filling() {
+    let mut s = Service::new(1);
+    let h = new_vault(&mut s);
+    let id = login(&mut s, h);
+    let page = json!({"id": id, "url": "https://example.com/login"});
+    secret_call(&mut s, "entry.otp_set", h, json!({"id": id}), b"JBSWY3DPEHPK3PXP");
+    let timed: Value = serde_json::from_str(&text_of(&call(&mut s, "match.fill", h, page.clone()))).unwrap();
+    assert_eq!(timed["code"].as_str().unwrap().len(), 6);
+    assert_eq!(json_of(&call(&mut s, "entry.list", h, json!({})))[0]["hotp"], false);
+
+    secret_call(&mut s, "entry.otp_set", h, json!({"id": id}), HOTP);
+    call(&mut s, "vault.save", h, json!({}));
+    let row = json_of(&call(&mut s, "entry.list", h, json!({})))[0].clone();
+    assert_eq!((&row["has_otp"], &row["hotp"]), (&json!(true), &json!(true)));
+    assert_eq!(json_of(&call(&mut s, "match.web", h, json!({"url": page["url"]})))[0]["entry"]["hotp"], true);
+    for _ in 0..2 {
+        let filled: Value = serde_json::from_str(&text_of(&call(&mut s, "match.fill", h, page.clone()))).unwrap();
+        assert_eq!(filled["password"], PASSWORD_MARKER);
+        assert!(filled["code"].is_null(), "a fill hands out no counter code");
+    }
+    assert_eq!(json_of(&call(&mut s, "vault.info", h, json!({})))["dirty"], false, "filling changes nothing");
+
+    assert_eq!(text_of(&call(&mut s, "otp.hotp_next", h, json!({"id": id}))), "755224");
+    assert_eq!(json_of(&call(&mut s, "vault.info", h, json!({})))["dirty"], true);
+    assert_eq!(text_of(&call(&mut s, "otp.hotp_next", h, json!({"id": id}))), "287082");
+
+    // The counter is in the file, so a restart does not repeat a code.
+    let file = call(&mut s, "vault.save", h, json!({})).blobs[0].clone();
+    let key = call(&mut s, "vault.key_for_wrapping", h, json!({})).secret.unwrap();
+    s.lock_all();
+    let blobs: [&[u8]; 1] = [&file];
+    let open = s.call("vault.open_key", Call { secret: &key, blobs: &blobs, ..Call::default() }).unwrap();
+    let h = json_of(&open)["handle"].as_u64().unwrap();
+    assert_eq!(text_of(&call(&mut s, "otp.hotp_next", h, json!({"id": id}))), "359152");
+}
+
+#[test]
+fn a_security_question_is_reworded_and_removed_by_its_place() {
+    let mut s = Service::new(1);
+    let h = new_vault(&mut s);
+    let id = login(&mut s, h);
+    for (question, answer) in [("First pet", "Rex"), ("Street", "Elm"), ("School", "Oak")] {
+        secret_call(&mut s, "entry.question_set", h, json!({"id": id, "question": question}), answer.as_bytes());
+    }
+    let questions = |s: &mut Service| json_of(&call(s, "entry.get", h, json!({"id": id})))["questions"].clone();
+    let answer = |s: &mut Service, index: usize| text_of(&call(s, "entry.reveal_question", h, json!({"id": id, "index": index})));
+
+    call(&mut s, "entry.question_meta", h, json!({"id": id, "index": 0, "question": " First pet's name "}));
+    assert_eq!(questions(&mut s), json!(["First pet's name", "Street", "School"]));
+    assert_eq!(answer(&mut s, 0), "Rex", "the answer stays");
+
+    call(&mut s, "entry.question_remove", h, json!({"id": id, "index": 1}));
+    assert_eq!(questions(&mut s), json!(["First pet's name", "School"]));
+    assert_eq!(answer(&mut s, 1), "Oak");
+
+    let mut refused = |method: &str, args: Value| {
+        let args = args.to_string();
+        s.call(method, Call { handle: h, args: &args, ..Call::default() }).unwrap_err().code
+    };
+    assert_eq!(refused("entry.question_meta", json!({"id": id, "index": 2, "question": "x"})), "invalid");
+    assert_eq!(refused("entry.question_meta", json!({"id": id, "index": 0, "question": "  "})), "invalid");
+    assert_eq!(refused("entry.question_remove", json!({"id": id, "index": 2})), "invalid");
+    assert_eq!(questions(&mut s).as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn a_file_without_a_type_gets_one_from_its_name() {
+    let mut s = Service::new(1);
+    let h = new_vault(&mut s);
+    let id = login(&mut s, h);
+    let file: [&[u8]; 1] = [b"not really a picture"];
+    for args in [json!({"id": id, "name": "scan.PNG", "mime": ""}), json!({"id": id, "name": "scan.png", "mime": "image/x-own"})] {
+        let args = args.to_string();
+        s.call("attachment.add", Call { handle: h, args: &args, blobs: &file, now_ms: 5, ..Call::default() }).unwrap();
+    }
+    let list = json_of(&call(&mut s, "entry.get", h, json!({"id": id})))["attachment_list"].clone();
+    assert_eq!(list[0]["mime"], "image/png");
+    assert_eq!(list[1]["mime"], "image/x-own", "a type that was given stays");
+}
+
+#[test]
+fn an_older_untyped_file_shows_a_type_without_being_changed() {
+    use wmpass_core::model::{Attachment, Entry, Lww};
+    let mut entry = Entry::default();
+    let record = Attachment { blob: "b".into(), name: "photo.jpg".into(), ..Attachment::default() };
+    entry.common.attachments = Lww::new(vec![record], wmpass_core::clock::Hlc::default());
+    let shown = wmpass_session::detail(&entry);
+    assert_eq!(shown.attachment_list[0].mime, "image/jpeg");
+    assert_eq!(entry.common.attachments.v[0].mime, "");
+}
+
+#[test]
+fn a_forgotten_vault_does_not_come_back_from_another_device() {
+    let mut s = Service::new(1);
+    let h = new_vault(&mut s);
+    let args = format!(r#"{{"name":"Inner",{FAST}}}"#);
+    let made = s.call("linked.create", Call { handle: h, args: &args, secret: b"inner", now_ms: 2000, ..Call::default() }).unwrap();
+    let file = json_of(&made)["file"].as_str().unwrap().to_owned();
+    let waiting = json_of(&call(&mut s, "shared.join_code", h, json!({"my_name": "Me"})))["file"].as_str().unwrap().to_owned();
+    let other = call(&mut s, "vault.save", h, json!({})).blobs[0].clone();
+    assert_eq!(json_of(&call(&mut s, "linked.list", h, json!({}))).as_array().unwrap().len(), 2);
+
+    for gone in [&file, &waiting] {
+        assert_eq!(json_of(&call(&mut s, "linked.forget", h, json!({"file": gone})))["forgotten"], true);
+    }
+    assert_eq!(json_of(&call(&mut s, "linked.forget", h, json!({"file": file})))["forgotten"], false);
+    let blobs: [&[u8]; 1] = [&other];
+    s.call("vault.merge", Call { handle: h, blobs: &blobs, now_ms: 3000, ..Call::default() }).unwrap();
+    assert_eq!(json_of(&call(&mut s, "linked.list", h, json!({}))), json!([]));
+}
+
+#[test]
+fn an_accepted_invitation_leaves_no_waiting_one_behind() {
+    let mut s = Service::new(1);
+    let owner = new_vault(&mut s);
+    let made = call(&mut s, "shared.create", owner, json!({"name": "Family", "my_name": "Ann"}));
+    let shared = json_of(&made)["file"].as_str().unwrap().to_owned();
+    let guest = new_vault(&mut s);
+    let join = json_of(&call(&mut s, "shared.join_code", guest, json!({"my_name": "Ben"})));
+    // Another of the guest's devices took this copy while the invitation was on its way.
+    let early = call(&mut s, "vault.save", guest, json!({})).blobs[0].clone();
+    let args = json!({"file": shared, "code": join["code"]}).to_string();
+    let manifest: [&[u8]; 1] = [&made.blobs[1]];
+    let added = s.call("shared.add_member", Call { handle: owner, args: &args, blobs: &manifest, now_ms: 5, ..Call::default() }).unwrap();
+    call(&mut s, "shared.accept", guest, json!({"file": join["file"], "code": json_of(&added)["invite"]}));
+    let blobs: [&[u8]; 1] = [&early];
+    s.call("vault.merge", Call { handle: guest, blobs: &blobs, now_ms: 9, ..Call::default() }).unwrap();
+    let links = json_of(&call(&mut s, "linked.list", guest, json!({})));
+    assert_eq!(links.as_array().unwrap().len(), 1, "{links}");
+    assert_eq!(links[0]["file"], shared);
+
+    // Left, then invited again: the new link is the later one, so it stays.
+    call(&mut s, "linked.forget", guest, json!({"file": shared}));
+    let join = json_of(&call(&mut s, "shared.join_code", guest, json!({"my_name": "Ben"})));
+    call(&mut s, "shared.accept", guest, json!({"file": join["file"], "code": json_of(&added)["invite"]}));
+    let file = call(&mut s, "vault.save", guest, json!({})).blobs[0].clone();
+    let blobs: [&[u8]; 1] = [&file];
+    s.call("vault.merge", Call { handle: guest, blobs: &blobs, now_ms: 10, ..Call::default() }).unwrap();
+    assert_eq!(json_of(&call(&mut s, "linked.list", guest, json!({})))[0]["file"], shared);
+}
+
+#[test]
+fn a_site_password_follows_the_rules_of_the_domain_above() {
+    let mut s = Service::new(1);
+    // Costco takes 8 to 16 characters, one of each kind.
+    let made = call(&mut s, "gen.for_site", 0, json!({"domain": "signin.costco.com", "length": 40}));
+    let value = text_of(&made);
+    let view = json_of(&made);
+    assert_eq!((&view["site_rules"], &view["length"]), (&json!(true), &json!(16)));
+    assert!(view["bits"].as_f64().unwrap() > 90.0);
+    assert_eq!(value.len(), 16);
+    assert!(value.chars().any(|c| c.is_ascii_punctuation()) && value.chars().any(|c| c.is_ascii_digit()));
+    let plain = call(&mut s, "gen.for_site", 0, json!({"domain": "https://no-such-site.example/a", "length": 24}));
+    assert_eq!(json_of(&plain)["site_rules"], false);
+    assert_eq!(text_of(&plain).len(), 24);
+}
+
+#[test]
+fn typed_websites_are_read_one_way() {
+    let mut s = Service::new(1);
+    let sites = json!({"sites": ["m.facebook.com/login", "http://192.168.1.1", "", "com.bkash.customerapp"]});
+    let rows = json_of(&call(&mut s, "site.read", 0, sites));
+    assert_eq!(rows[0], json!({"matcher": {"Url": "https://m.facebook.com/login"}, "host": "m.facebook.com", "domain": "facebook.com"}));
+    assert_eq!(rows[1], json!({"matcher": {"Url": "http://192.168.1.1"}, "host": "192.168.1.1", "domain": null}));
+    assert!(rows[2].is_null());
+    assert_eq!(rows[3]["matcher"]["AndroidApp"]["package"], "com.bkash.customerapp");
+    assert!(rows[3]["host"].is_null() && rows[3]["domain"].is_null());
+}
+
+#[test]
+fn app_names_come_for_the_packages_asked_about() {
+    let mut s = Service::new(1);
+    let some = json_of(&call(&mut s, "related.apps", 0, json!({"packages": ["com.facebook.orca", "com.example.nothing"]})));
+    assert_eq!(some, json!([{"package": "com.facebook.orca", "name": "Messenger"}]));
+    assert!(json_of(&call(&mut s, "related.apps", 0, json!({}))).as_array().unwrap().len() > 300);
+}
+
+#[test]
+fn searching_for_weak_follows_the_choices_the_vault_carries() {
+    let mut s = Service::new(1);
+    let h = new_vault(&mut s);
+    let mut weak = |title: &str, site: &str| {
+        let reply = call(&mut s, "entry.create", h, json!({"kind": "login", "title": title, "sites": [{"Url": site}]}));
+        let id = json_of(&reply)["id"].as_str().unwrap().to_owned();
+        secret_call(&mut s, "entry.set_secret", h, json!({"id": id, "field": "password"}), b"password1");
+        id
+    };
+    let mail = weak("Mail", "https://mail.example.com");
+    let shop = weak("Shop", "https://shop.example.com");
+    weak("Router", "http://192.168.1.1");
+    let titles = |s: &mut Service| {
+        let rows = json_of(&call(s, "entry.list", h, json!({"query": "weak", "sort": "title"})));
+        rows.as_array().unwrap().iter().map(|r| r["title"].as_str().unwrap().to_owned()).collect::<Vec<_>>()
+    };
+    assert_eq!(titles(&mut s), vec!["Mail", "Shop"], "as the Health page counts them");
+    call(&mut s, "prefs.sync", h, json!({"values": {"health_ignored": format!("weak:{mail},old:{shop}"), "health_skip_local": false}}));
+    assert_eq!(titles(&mut s), vec!["Router", "Shop"]);
+
+    // A choice made after the report keeps the breaches it was given.
+    call(&mut s, "health.report", h, json!({"breached": {shop.clone(): 3}}));
+    call(&mut s, "prefs.sync", h, json!({"values": {"health_ignored": ""}}));
+    let rows = json_of(&call(&mut s, "entry.list", h, json!({"query": "breached"})));
+    assert_eq!(rows[0]["id"], shop);
+}
+
+#[test]
+fn a_vault_keeps_a_name_and_its_memory_follows_the_computers() {
+    let mut s = Service::new(1);
+    let reply = s
+        .call("vault.create", Call { args: r#"{"name":"Test","kdf":{"memory_gib":2.0}}"#, secret: b"master", now_ms: 1000, ..Call::default() })
+        .unwrap();
+    let h = json_of(&reply)["handle"].as_u64().unwrap();
+    assert_eq!(json_of(&call(&mut s, "vault.info", h, json!({})))["kdf"]["m_kib"], 64 * 1024);
+    call(&mut s, "vault.rename", h, json!({"name": " Home "}));
+    let err = s.call("vault.rename", Call { handle: h, args: r#"{"name":"  "}"#, ..Call::default() }).unwrap_err();
+    assert_eq!(err.code, "invalid");
+    assert_eq!(json_of(&call(&mut s, "vault.info", h, json!({})))["name"], "Home");
+}
