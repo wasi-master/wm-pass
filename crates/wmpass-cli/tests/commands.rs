@@ -189,6 +189,51 @@ fn recover_sets_a_new_password() {
     assert_eq!(opened(&place.vault, BETTER).unwrap().doc.entries.len(), 1);
 }
 
+#[test]
+fn recovering_leaves_the_kit_and_a_duress_password_alone() {
+    let place = Place::new(|_| {});
+    let v = place.vault.to_str().unwrap();
+    // The first place is freed, and the kit takes it.
+    said(place.cmd("slots add", &["--label", "Second"]).env("WMPASS_NEW_PASSWORD", BETTER));
+    said(&mut place.with(BETTER, &["slots", "remove", v, "1"]));
+    let shares = said(&mut place.with(BETTER, &["shares", v, "--threshold", "2", "--total", "2"]));
+    let shares: Vec<&str> = shares.lines().filter_map(|l| l.split_once(": ").map(|(_, s)| s)).filter(|s| s.starts_with("WMPS1-")).collect();
+    let trap = "marble-canyon-whisper-orbit-7";
+    said(place.with(BETTER, &["duress", v, "lock"]).env("WMPASS_NEW_PASSWORD", trap));
+
+    assert!(failed(place.cmd("recover", &shares).env("WMPASS_NEW_PASSWORD", trap)).contains("already in use"));
+    said(place.cmd("recover", &shares).env("WMPASS_NEW_PASSWORD", GOOD));
+    assert_eq!(place.ok("slots list", &[]), "1  Emergency access\n2  Second\n3  Duress\n4  Master password\n");
+    assert!(opened(&place.vault, BETTER).is_some() && opened(&place.vault, trap).is_none());
+    let newest = "copper-lantern-drift-saddle-2";
+    said(place.cmd("recover", &shares).env("WMPASS_NEW_PASSWORD", newest));
+    assert!(opened(&place.vault, newest).is_some() && opened(&place.vault, GOOD).is_none());
+}
+
+#[test]
+fn a_folder_named_vaults_does_not_make_what_is_beside_it_the_apps() {
+    let place = Place::app(|vault| {
+        login(vault, "Mail", "x");
+    });
+    let root = place.vault.clone();
+    let mine = root.join("vaults/personal");
+    std::fs::rename(root.join("vaults/0a0a"), &mine).unwrap();
+    std::fs::create_dir_all(root.join("accounts")).unwrap();
+    std::fs::write(root.join("accounts/2024.csv"), b"mine").unwrap();
+    let v = mine.to_str().unwrap();
+    let said_so = place.with(GOOD, &["duress", v, "wipe"]).env("WMPASS_NEW_PASSWORD", "wipes").output().unwrap();
+    assert!(said_so.status.success() && String::from_utf8_lossy(&said_so.stderr).contains("only looks like a wrong password"));
+    let before = files(&root);
+    assert_eq!(failed(&mut place.with("wipes", &["ls", v])), "wrong password\n");
+    assert_eq!(files(&root), before);
+
+    // One the app would have named is wiped, and still nothing beside it.
+    std::fs::rename(&mine, root.join("vaults/0a0a")).unwrap();
+    assert_eq!(place.with("wipes", &["ls", root.to_str().unwrap()]).output().unwrap().status.code(), Some(1));
+    assert!(!root.join("vaults/0a0a").exists());
+    assert_eq!(std::fs::read(root.join("accounts/2024.csv")).unwrap(), b"mine");
+}
+
 const WITH_FILE: &str = r#"<?xml version="1.0" encoding="utf-8" standalone="yes"?>
 <KeePassFile>
   <Meta><Binaries><Binary ID="0">a2V5IGRhdGE=</Binary></Binaries></Meta>

@@ -484,9 +484,10 @@ impl App {
 
     fn recovered(&mut self, path: &std::path::Path, shares: &[Zeroizing<String>], password: &str) {
         match engine::recover(path, shares, password, self.prefs.device) {
-            Ok(engine) => {
+            Ok(mut engine) => {
+                let shares = if engine.kits() > 0 { ". The shares still work: Unlock methods can remove them" } else { "" };
                 self.enter(Box::new(engine), None, path);
-                self.say(Level::Good, "Open again, with the new password. The shares still work: Unlock methods can remove them");
+                self.say(Level::Good, format!("Open again, with the new password{shares}"));
             }
             Err(e) => self.say(Level::Bad, e),
         }

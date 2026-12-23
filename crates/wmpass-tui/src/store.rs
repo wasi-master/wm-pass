@@ -110,6 +110,11 @@ pub const SYNCED: [&str; 18] = [
     "gen_show_bits",
 ];
 
+/// The reveal time older versions saved whether or not anyone chose it. It stays on this computer
+/// as it is, since a secret must not stay on screen longer than the file says, but it is not
+/// left in a vault that holds no time of its own, where it would look chosen.
+pub const REVEAL_OLD: u32 = 20;
+
 /// The longest time a shown secret can stay, in seconds, other than until the item is left.
 pub const REVEAL_MOST: u32 = 3600;
 
@@ -272,24 +277,11 @@ impl Prefs {
         state_dir().map(|dir| dir.join("tui.json"))
     }
 
-    /// The preferences a file holds. The 20 seconds older versions showed a secret for, saved
-    /// whether or not anyone chose them, give way to the apps' 45; `auto_tag` is in every file
-    /// written since. Left alone, they would travel to the apps as if chosen here.
-    fn parse(bytes: &[u8]) -> Option<Self> {
-        let raw: Value = serde_json::from_slice(bytes).ok()?;
-        let old = raw.get("auto_tag").is_none();
-        let mut prefs: Self = serde_json::from_value(raw).ok()?;
-        if old && prefs.reveal_seconds == 20 {
-            prefs.reveal_seconds = Self::default().reveal_seconds;
-        }
-        Some(prefs)
-    }
-
     /// Reads the preferences, or the defaults when there are none.
     pub fn load() -> Self {
         let mut prefs: Self = Self::path()
             .and_then(|path| fs::read(path).ok())
-            .and_then(|bytes| Self::parse(&bytes))
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
             .unwrap_or_default();
         if prefs.device == 0 {
             let mut bytes = [0u8; 4];
@@ -416,11 +408,11 @@ fn restrict(path: &Path) {
 fn restrict(_path: &Path) {}
 
 /// Where a vault's attachments live: beside it, as the command line keeps them, or under
-/// `blobs/` for a vault in the desktop app's folder.
+/// `blobs/` for a vault in the desktop app's folder, one nested in another included.
 pub fn blob_dir(vault: &Path) -> PathBuf {
-    match (crate::app_folder::root_of(vault), vault.file_name()) {
+    match (crate::app_folder::root_of(vault).or_else(|| crate::app_folder::linked_root_of(vault)), vault.file_name()) {
         (Some(root), Some(name)) => root.join("blobs").join(name),
-        _ => vault.with_extension("blobs"),
+        _ => crate::app_folder::misplaced_blobs(vault).unwrap_or_else(|| vault.with_extension("blobs")),
     }
 }
 
@@ -469,11 +461,13 @@ mod tests {
     }
 
     #[test]
-    fn the_old_reveal_time_gives_way_and_a_chosen_one_stays() {
-        let old = Prefs::parse(br#"{"reveal_seconds": 20, "lock_minutes": 9}"#).expect("old");
-        assert_eq!((old.reveal_seconds, old.lock_minutes), (45, 9));
-        assert_eq!(Prefs::parse(br#"{"reveal_seconds": 60}"#).expect("old").reveal_seconds, 60);
-        assert_eq!(Prefs::parse(br#"{"reveal_seconds": 20, "auto_tag": true}"#).expect("new").reveal_seconds, 20);
+    fn a_saved_reveal_time_stays_and_a_new_install_has_the_apps() {
+        for old in [r#"{"reveal_seconds": 20, "lock_minutes": 9}"#, r#"{"reveal_seconds": 20, "auto_tag": true}"#] {
+            assert_eq!(serde_json::from_str::<Prefs>(old).expect("old").reveal_seconds, REVEAL_OLD);
+        }
+        assert_eq!(serde_json::from_str::<Prefs>(r#"{"reveal_seconds": 60}"#).expect("old").reveal_seconds, 60);
+        assert_eq!(serde_json::from_str::<Prefs>("{}").expect("new").reveal_seconds, 45);
+        assert_eq!(Prefs::default().reveal_seconds, 45);
     }
 
     #[test]

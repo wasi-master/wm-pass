@@ -17,6 +17,7 @@ use crate::editor::{Editor, Slot, date_text};
 use crate::engine::{Code, Secret};
 use crate::generator::Knob;
 use crate::glyphs::Glyph;
+use crate::handover::{HandoverUi, Step};
 use crate::input::Input;
 use crate::settings::{self, Look, Setting};
 use crate::join::{QUIET, Qr};
@@ -653,7 +654,7 @@ fn draw_header(frame: &mut Frame, area: Rect, ui: &mut VaultUi, theme: &Theme, a
         notes.push(soft_pill(theme, &format!("{} shelf open", theme.g.get(Glyph::Hidden)), theme.warn, theme.bg));
     }
     if says {
-        notes.push(vec![Span::styled(ui.engine.name.clone(), theme.title())]);
+        notes.push(vec![Span::styled(whereabouts(ui), theme.title())]);
     }
 
     let names: Vec<(String, String)> = Tab::ALL
@@ -801,11 +802,16 @@ fn draw_sidebar(frame: &mut Frame, area: Rect, ui: &mut VaultUi, theme: &Theme, 
     card
 }
 
+/// The vault's name, after that of the one it is nested in.
+fn whereabouts(ui: &VaultUi) -> String {
+    ui.engine.nested_in().map_or_else(|| ui.engine.name.clone(), |outer| format!("{outer} › {}", ui.engine.name))
+}
+
 /// The vault's name and what is counting down, at the foot of the sidebar. Answers what is left
 /// for the rest of it.
 fn draw_vault_card(frame: &mut Frame, inner: Rect, ui: &VaultUi, theme: &Theme, around: &Around<'_>) -> Rect {
     let cells = inner.width.saturating_sub(if theme.flat() { 0 } else { 3 });
-    let mut lines = vec![Line::from(Span::styled(fit(&ui.engine.name, usize::from(cells)), theme.title()))];
+    let mut lines = vec![Line::from(Span::styled(fit(&whereabouts(ui), usize::from(cells)), theme.title()))];
     let mut countdown = |what: &str, icon: Glyph, left: String, ratio: f64, colour: Color| {
         let label = format!("{} {what}", theme.g.get(icon));
         let gap = usize::from(cells).saturating_sub(width(&label) + width(&left));
@@ -1641,6 +1647,8 @@ fn setting_value(setting: Setting, ui: &VaultUi, theme: &Theme, prefs: &crate::s
             let listed = all.clone().filter(|(_, _, check)| !prefs.health_hidden.iter().any(|hidden| hidden == check)).count();
             (format!("{listed} of {}", all.count()), None)
         }
+        Setting::Nested if ui.engine.nested_in().is_some() => ("go back".to_owned(), None),
+        Setting::Nested if ui.engine.app_folder().is_none() => ("app vault only".to_owned(), None),
         Setting::Panic if ui.engine.app_folder().is_none() => ("app vault only".to_owned(), None),
         Setting::IntoApp if ui.engine.app_folder().is_some() => ("already there".to_owned(), None),
         _ => (String::new(), setting.synced_toggle().and_then(|key| prefs.synced(key).as_bool())),
@@ -1757,7 +1765,7 @@ fn draw_settings(frame: &mut Frame, area: Rect, ui: &mut VaultUi, theme: &Theme,
                     foot.push(Line::from(vec![Span::styled(pad(if n == 0 { label } else { "" }, 8), theme.dim()), Span::styled(part, theme.body())]));
                 }
             };
-            fact("Name", ui.engine.name.clone());
+            fact("Name", whereabouts(ui));
             fact("Items", ui.info.as_ref().map_or(ui.total, |i| i.entries).to_string());
             fact("File", ui.engine.path().display().to_string());
             fact("App", format!("WM Pass {}", env!("CARGO_PKG_VERSION")));
@@ -1960,6 +1968,7 @@ fn draw_overlay(frame: &mut Frame, area: Rect, overlay: &mut Overlay, theme: &Th
         }
         Overlay::Editor(editor) => draw_editor(frame, area, editor, theme, ui),
         Overlay::Link(link) => draw_link(frame, area, link, theme),
+        Overlay::Handover(ui) => draw_handover(frame, area, ui, theme),
         Overlay::Restore(ui) => draw_restore(frame, area, ui, theme),
         Overlay::Notice { title, body, scroll } => {
             let lines = wrapped(body.as_str(), 70, true);
@@ -2251,7 +2260,7 @@ fn draw_help(frame: &mut Frame, area: Rect, theme: &Theme, scroll: &mut u16) {
     let height = 34.min(area.height.saturating_sub(2));
     let inner = popup(frame, area, 100, height, theme, &format!("{} Keys", theme.g.get(Glyph::Keys)), theme.primary);
     let groups: [(&str, &[(&str, &str)]); 7] = [
-        ("Anywhere", &[("1-5", "go to a tab"), (": or ^K", "commands"), ("^L", "lock now"), ("^T", "themes"), ("?", "this list"), ("q", "quit")]),
+        ("Anywhere", &[("1-5", "go to a tab"), (": or ^K", "commands"), ("^L", "lock now"), ("^O", "nested vaults, and back"), ("^T", "themes"), ("?", "this list"), ("q", "quit")]),
         ("Moving", &[("↑↓ or j k", "move"), ("←→ or h l", "pane"), ("Tab", "next pane"), ("g G", "top, bottom"), ("Enter", "open")]),
         ("Search", &[("/", "search"), ("Esc", "clear"), ("tag:work", "by tag"), ("kind:card", "by kind"), ("has:otp", "with codes"), ("weak reused old", "health")]),
         ("In the editor", &[("Tab ⇧Tab", "next, back"), ("^S Esc", "save, cancel"), ("^N ^X", "add, remove a field"), ("^O", "hide a field's value"), ("^G ^R", "make password or key, show"), ("→", "take the value offered")]),
@@ -2408,70 +2417,150 @@ fn draw_wifi_code(frame: &mut Frame, area: Rect, ssid: &str, qr: &Qr, theme: &Th
     hint_bar(frame, kit::row(below, below.height.saturating_sub(1)), theme, &[("Esc", "close")], Alignment::Center);
 }
 
+/// Choices side by side, over as many rows of `room` columns as they need, with the one taken
+/// standing out.
+fn choice_rows<'a>(labels: &[&'a str], at: usize, room: usize, theme: &Theme) -> Vec<Vec<Span<'a>>> {
+    let mut rows: Vec<Vec<Span>> = vec![Vec::new()];
+    let mut used = 0;
+    for (n, label) in labels.iter().enumerate() {
+        let spans = if n == at { strong_pill(theme, label, theme.primary) } else { vec![Span::styled(format!(" {label} "), theme.dim())] };
+        let cells: usize = spans.iter().map(Span::width).sum();
+        if used > 0 && used + cells > room {
+            rows.push(Vec::new());
+            used = 0;
+        }
+        used += cells;
+        if let Some(row) = rows.last_mut() {
+            row.extend(spans);
+        }
+    }
+    rows
+}
+
 fn draw_restore(frame: &mut Frame, area: Rect, ui: &crate::restore::RestoreUi, theme: &Theme) {
-    use crate::restore::{Field as F, Stage as S};
+    use crate::restore::{Field as F, Kind, Need, Stage as S, Trust};
+    const LABEL: usize = 14;
+    const WIDTH: u16 = 76;
     let rows = ui.fields().len() as u16;
-    let inner = popup(frame, area, 76, (rows + 10).max(16), theme, "Restore from a backup location", theme.primary);
+    let inner = popup(frame, area, WIDTH, (rows + 14).max(18), theme, "Restore from a backup location", theme.primary);
     let [body, foot] = Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).areas(inner);
     let body = body.inner(Margin::new(u16::from(theme.flat()), 0));
     let text = Style::new().fg(theme.text);
+    let cells = usize::from(body.width);
+    let words = |lines: &mut Vec<Line>, what: &str, style: Style| lines.extend(wrapped(what, cells, true).into_iter().map(|l| Line::from(Span::styled(l, style))));
     let mut lines: Vec<Line> = Vec::new();
     let mut cursor = None;
     let keys: Vec<(&str, &str)> = match &ui.stage {
         S::Form | S::Busy(_) => {
-            lines.push(Line::from(Span::styled("Copies are encrypted; the vault opens with its master password.", theme.dim())));
-            lines.push(Line::default());
-            let label_w = 14usize;
-            let value_w = usize::from(body.width).saturating_sub(label_w + 3).max(4);
+            let value_w = cells.saturating_sub(LABEL + 3).max(4);
+            let kinds: Vec<&str> = Kind::ALL.iter().map(|k| k.label()).collect();
+            let kind_at = Kind::ALL.iter().position(|k| *k == ui.kind).unwrap_or(0);
+            // Each line of the form, and the row it starts on.
+            let mut form: Vec<Line> = Vec::new();
+            let mut focus_row = 0;
             for field in ui.fields() {
                 let focused = ui.focus == field && matches!(ui.stage, S::Form);
+                if ui.focus == field {
+                    focus_row = form.len();
+                }
                 let mark = Span::styled(if focused { "▌ " } else { "  " }, theme.brand());
-                let label = Span::styled(format!("{:<label_w$} ", field.label(ui.kind)), if focused { theme.brand() } else { theme.dim() });
-                let value = match ui.input(field) {
-                    None => {
-                        let kinds: Vec<Span> = crate::restore::Kind::ALL
-                            .iter()
-                            .flat_map(|k| {
-                                if *k == ui.kind { strong_pill(theme, k.label(), theme.primary) } else { vec![Span::styled(format!(" {} ", k.label()), theme.dim())] }
-                            })
-                            .collect();
-                        lines.push(Line::from([vec![mark, label], kinds].concat()));
-                        continue;
+                let label = Span::styled(format!("{:<LABEL$} ", field.label(ui.kind)), if focused { theme.brand() } else { theme.dim() });
+                let choices = field.choices(ui.kind);
+                if field == F::Kind || !choices.is_empty() {
+                    let (labels, at) = if field == F::Kind { (kinds.clone(), kind_at) } else { (choices.iter().map(|c| c.1).collect(), ui.choice(field)) };
+                    for (n, row) in choice_rows(&labels, at, value_w, theme).into_iter().enumerate() {
+                        let lead = if n == 0 { vec![mark.clone(), label.clone()] } else { vec![Span::raw(" ".repeat(LABEL + 3))] };
+                        form.push(Line::from([lead, row].concat()));
                     }
-                    Some(input) if input.is_empty() => Span::styled(field.hint().to_owned(), theme.faint()),
-                    Some(input) => {
+                    continue;
+                }
+                let value = match ui.input(field) {
+                    Some(input) if !input.is_empty() => {
                         let shown: String = if field.secret() { "•".repeat(input.text().chars().count()) } else { input.text().to_owned() };
                         let skip = input.cursor().saturating_sub(value_w.saturating_sub(1));
                         Span::styled(shown.chars().skip(skip).take(value_w).collect::<String>(), text)
                     }
+                    _ => Span::styled(field.hint(ui.kind).to_owned(), theme.faint()),
                 };
                 if focused && let Some(input) = ui.input(field) {
                     let col = input.cursor().min(value_w.saturating_sub(1));
-                    cursor = Some(Position::new(body.x + (label_w + 3 + col) as u16, body.y + lines.len() as u16));
+                    cursor = Some(((LABEL + 3 + col) as u16, form.len()));
                 }
-                lines.push(Line::from(vec![mark, label, value]));
+                form.push(Line::from(vec![mark, label, value]));
             }
-            lines.push(Line::default());
-            if let S::Busy(what) = &ui.stage {
-                lines.push(Line::from(Span::styled(format!("{} {what}", ui.spinner()), theme.brand())));
+            // What is wrong or going on comes first in a small window, then the line being typed.
+            let mut under: Vec<Line> = Vec::new();
+            let keys = if let S::Busy(what) = &ui.stage {
+                under.push(Line::from(Span::styled(format!("{} {what}", ui.spinner()), theme.brand())));
                 vec![("Esc", "stop")]
             } else {
-                if let Some(error) = &ui.error {
-                    lines.push(Line::from(Span::styled(format!("✕ {error}"), Style::new().fg(theme.danger))));
+                match (&ui.error, ui.note()) {
+                    (Some(error), _) => words(&mut under, &format!("✕ {error}"), Style::new().fg(theme.danger)),
+                    (None, Some(note)) => words(&mut under, note, theme.faint()),
+                    (None, None) => {}
                 }
                 let mut keys = vec![("Tab", "next"), ("^S", "look for copies"), ("Esc", "back")];
                 if ui.focus == F::Kind {
                     keys.insert(0, ("←→", "kind"));
+                } else if !ui.focus.choices(ui.kind).is_empty() {
+                    keys.insert(0, ("←→", "change"));
                 }
                 keys
+            };
+            let height = usize::from(body.height);
+            if height >= form.len() + under.len() + 3 {
+                words(&mut lines, "Copies are encrypted; the vault opens with its master password.", theme.dim());
+                lines.push(Line::default());
             }
+            let room = height.saturating_sub(lines.len() + under.len() + 1).max(1);
+            let skip = (focus_row + 1).saturating_sub(room).min(form.len().saturating_sub(room));
+            let top = lines.len();
+            cursor = cursor.filter(|(_, row)| (skip..skip + room).contains(row)).map(|(x, row)| (x, row - skip + top));
+            lines.extend(form.into_iter().skip(skip).take(room));
+            lines.push(Line::default());
+            lines.extend(under);
+            keys
+        }
+        S::Trust { what, fingerprint } => {
+            match what {
+                Trust::Certificate(_) => {
+                    words(&mut lines, "The NAS shows this certificate, which it made itself. Your password has not been sent yet.", text);
+                    lines.push(Line::default());
+                    lines.push(Line::from(Span::styled("SHA-256", theme.dim())));
+                }
+                Trust::HostKey(_) => {
+                    words(&mut lines, "This is the first connection to this server, and it shows this key.", text);
+                    lines.push(Line::default());
+                    lines.push(Line::from(Span::styled("Server key", theme.dim())));
+                }
+            }
+            let chars: Vec<char> = fingerprint.chars().collect();
+            // Whole pairs to a row, so the two can be read side by side.
+            for row in chars.chunks((cells.min(48) / 3).max(4) * 3) {
+                lines.push(Line::from(Span::styled(row.iter().collect::<String>(), Style::new().fg(theme.accent))));
+            }
+            lines.push(Line::default());
+            match what {
+                Trust::Certificate(_) => words(&mut lines, "Compare it with the one in the NAS's own settings, or in a browser that already trusts it. Is it the same?", text),
+                Trust::HostKey(_) => words(&mut lines, "Compare it with the server's own, which ssh-keygen -lf prints there from its .pub key file. Is it the same?", text),
+            }
+            vec![]
+        }
+        S::Ask { need, input } => {
+            words(&mut lines, need.question(), text);
+            lines.push(Line::default());
+            if !matches!(need, Need::Approval { .. }) {
+                let label = if *need == Need::MailboxPassword { "Mailbox password" } else { "Code" };
+                let at = Rect { y: body.y + lines.len() as u16, height: 3, ..body }.intersection(body);
+                let look = BoxLook { label, secret: *need == Need::MailboxPassword, focused: true, placeholder: "" };
+                if let Some(at) = text_box(frame, at, theme, input, &look) {
+                    frame.set_cursor_position(at);
+                }
+            }
+            vec![("Enter", "go on"), ("Esc", "back")]
         }
         S::Copies { list, at } => {
             lines.push(Line::from(Span::styled(format!("{} {} there, newest first. Pick one to restore.", list.len(), if list.len() == 1 { "copy" } else { "copies" }), text)));
-            if let Some(key) = &ui.server_key {
-                lines.push(Line::from(vec![Span::styled("Server key ", theme.dim()), Span::styled(key.clone(), Style::new().fg(theme.accent))]));
-                lines.push(Line::from(Span::styled("Check that it matches your server's before going on.", theme.faint())));
-            }
             lines.push(Line::default());
             let room = usize::from(body.height).saturating_sub(lines.len() + 3).max(1);
             let skip = at.saturating_sub(room - 1);
@@ -2479,19 +2568,143 @@ fn draw_restore(frame: &mut Frame, area: Rect, ui: &crate::restore::RestoreUi, t
                 let picked = n == *at;
                 let base = if picked { theme.selected(true) } else { Style::new() };
                 let row = crate::restore::describe(copy);
-                let pad = usize::from(body.width).saturating_sub(row.chars().count() + 2);
+                let pad = cells.saturating_sub(row.chars().count() + 2);
                 lines.push(Line::from(vec![Span::styled(if picked { "▌ " } else { "  " }, base.fg(theme.primary)), Span::styled(format!("{row}{}", " ".repeat(pad)), base.fg(theme.text))]));
             }
             if let Some(error) = &ui.error {
                 lines.push(Line::default());
-                lines.push(Line::from(Span::styled(format!("✕ {error}"), Style::new().fg(theme.danger))));
+                words(&mut lines, &format!("✕ {error}"), Style::new().fg(theme.danger));
             }
             vec![("↑↓", "move"), ("Enter", "restore"), ("Esc", "back")]
         }
     };
-    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), body);
-    if let Some(at) = cursor {
-        frame.set_cursor_position(at);
+    let used = lines.len() as u16;
+    if used > 0 {
+        frame.render_widget(Paragraph::new(lines), Rect { height: used, ..body }.intersection(body));
+    }
+    if let Some((x, row)) = cursor {
+        frame.set_cursor_position(Position::new(body.x + x, body.y + row as u16));
+    }
+    if matches!(ui.stage, S::Trust { .. }) {
+        buttons(frame, foot, theme, &[('y', "It is the same", Some(theme.primary)), ('n', "No, or not sure", None)], Alignment::Left);
+    } else {
+        hint_bar(frame, foot, theme, &keys, Alignment::Left);
+    }
+}
+
+/// Where a QR code goes in `body` and what is left beside or under it for `words` columns and
+/// `rows` rows of text, with whether it takes big cells. `None` when it does not fit whole: part
+/// of a code is no use to a camera.
+fn seat_qr(body: Rect, qr: &Qr, choice: Option<bool>, words: u16, rows: u16) -> Option<(Rect, Rect, bool)> {
+    let seat = |big: bool| {
+        let (w, h) = qr_size(qr, big);
+        if w + words + 3 <= body.width && h <= body.height {
+            let at = Rect { x: body.x, y: body.y + (body.height - h) / 2, width: w, height: h };
+            Some((at, Rect { x: body.x + w + 3, width: body.width - w - 3, ..body }, big))
+        } else if w <= body.width && h + 1 + rows <= body.height {
+            let at = Rect { x: body.x + (body.width - w) / 2, y: body.y, width: w, height: h };
+            Some((at, Rect { y: body.y + h + 1, height: body.height - h - 1, ..body }, big))
+        } else {
+            None
+        }
+    };
+    let first = choice.unwrap_or(true);
+    seat(first).or_else(|| seat(!first))
+}
+
+fn draw_handover(frame: &mut Frame, area: Rect, ui: &HandoverUi, theme: &Theme) {
+    let title = if matches!(ui.step, Step::Offer { .. }) { "Receive an item" } else { "Send to a device" };
+    let inner = popup(frame, area, area.width, area.height, theme, title, theme.primary);
+    let [body, foot] = Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).areas(inner);
+    let body = body.inner(Margin::new(1, 0));
+    let text = Style::new().fg(theme.text);
+    let strong = text.add_modifier(Modifier::BOLD);
+    let mut keys: Vec<(&str, &str)> = Vec::new();
+    let qr = ui.code().and_then(Qr::new);
+    let mut side = body;
+    if let Some(qr) = &qr
+        && let Some((at, rest, big)) = seat_qr(body, qr, ui.big, 46, 12)
+    {
+        draw_qr(frame, at, qr, big);
+        DREW_BIG.set(big);
+        side = rest;
+        let typing = matches!(ui.step, Step::Offer { .. });
+        let (w, h) = qr_size(qr, !big);
+        if w <= body.width && h <= body.height {
+            keys.push((if typing { "^Z" } else { "z" }, if big { "smaller code" } else { "bigger code" }));
+        }
+    }
+    let shown = side != body;
+    let cells = usize::from(side.width);
+    let words = |lines: &mut Vec<Line>, what: &str, style: Style| lines.extend(wrapped(what, cells, true).into_iter().map(|l| Line::from(Span::styled(l, style))));
+    let mut lines: Vec<Line> = Vec::new();
+    // The code in full or not at all, since what is copied off the screen has to be whole.
+    let code_lines = |code: &str, room: usize| -> Option<Vec<Line>> {
+        let chars: Vec<char> = code.chars().collect();
+        let rows: Vec<Line> = chars.chunks(cells.max(10)).map(|c| Line::from(Span::styled(c.iter().collect::<String>(), Style::new().fg(theme.mid)))).collect();
+        (rows.len() <= room).then_some(rows)
+    };
+    let mut boxed = None;
+    match &ui.step {
+        Step::Offer { text: code, .. } => {
+            words(&mut lines, "On the other device", strong);
+            words(&mut lines, "Open the item, choose Send to a device, and scan or paste this. Then paste here the answer it gives you.", text);
+            words(&mut lines, "This works once and stops in two minutes, and nothing travels over a network.", theme.dim());
+            lines.push(Line::default());
+            let room = usize::from(side.height).saturating_sub(lines.len() + 6);
+            if let Some(rows) = code_lines(code, room) {
+                lines.extend(rows);
+            }
+            let left = ui.seconds_left();
+            lines.push(Line::from(Span::styled(format!("{}:{:02} left", left / 60, left % 60), Style::new().fg(if left < 20 { theme.warn } else { theme.low }))));
+            if !shown {
+                words(&mut lines, "Make the window bigger to see its QR code.", theme.faint());
+            }
+            boxed = Some(("Its answer", "wmpass-share:1:…"));
+            keys.insert(0, ("^Y", "copy the code"));
+            keys.insert(0, ("Enter", "open it"));
+            keys.push(("Esc", "stop"));
+        }
+        Step::Ask { title, .. } => {
+            lines.push(Line::from(vec![Span::styled("Sending  ", theme.dim()), Span::styled(fit(title, cells.saturating_sub(9)), strong)]));
+            lines.push(Line::default());
+            words(&mut lines, "On the other device, choose Sync and accounts, then Receive an item. It shows a code. Paste its text here. Nothing travels over a network.", text);
+            words(&mut lines, "Only a code from that device's own screen will do: whoever made the code can open the item. Attached files and earlier values stay here.", theme.dim());
+            boxed = Some(("The other device's code", "wmpass-offer:1:…"));
+            keys.extend([("Enter", "seal it"), ("Esc", "stop")]);
+        }
+        Step::Sealed { text: code, title } => {
+            lines.push(Line::from(vec![Span::styled("Sealed  ", theme.dim()), Span::styled(fit(title, cells.saturating_sub(8)), strong)]));
+            lines.push(Line::default());
+            words(&mut lines, "Scan or paste this on the other device. It can be opened only there, once.", text);
+            if !shown {
+                words(&mut lines, "It is too long for a QR code in this window. Make the window bigger, or press c to copy it and paste it on the other device.", Style::new().fg(theme.warn));
+            }
+            lines.push(Line::default());
+            let room = usize::from(side.height).saturating_sub(lines.len());
+            match code_lines(code, room) {
+                Some(rows) => lines.extend(rows),
+                None => words(&mut lines, "c copies its text.", theme.dim()),
+            }
+            keys.insert(0, ("c", "copy it"));
+            keys.push(("Enter", "done"));
+        }
+    }
+    let used = (lines.len() as u16).min(side.height);
+    frame.render_widget(Paragraph::new(lines), side);
+    if let Some((label, placeholder)) = boxed {
+        // On a small screen the box stays, over the last of the words.
+        let at = Rect { y: (side.y + used + 1).min(side.bottom().saturating_sub(4)).max(side.y), height: 3, ..side }.intersection(side);
+        frame.render_widget(Clear, at);
+        frame.render_widget(Block::new().style(theme.base()), at);
+        let look = BoxLook { label, secret: false, focused: true, placeholder };
+        if let Some(cursor) = text_box(frame, at, theme, &ui.input, &look) {
+            frame.set_cursor_position(cursor);
+        }
+        if let Some(error) = &ui.error {
+            let under = Rect { y: at.bottom(), height: side.bottom().saturating_sub(at.bottom()).min(2), ..side };
+            frame.render_widget(Paragraph::new(Span::styled(format!("✕ {error}"), Style::new().fg(theme.danger))).wrap(Wrap { trim: true }), under);
+        }
     }
     hint_bar(frame, foot, theme, &keys, Alignment::Left);
 }

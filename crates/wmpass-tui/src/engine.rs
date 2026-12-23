@@ -12,6 +12,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
+use wmpass_core::model::Entry;
+use wmpass_lan::LanError;
+use wmpass_lan::share::{self, ShareReceiver};
 use wmpass_session::{Call, Reply, Service, SessionError};
 use zeroize::Zeroizing;
 
@@ -88,6 +91,8 @@ pub struct OtpInfo {
     pub kind: String,
     pub digits: u32,
     pub period: Option<u32>,
+    /// For an entry's own code: the same text for as long as the same code comes next.
+    pub set_at: Option<String>,
 }
 
 /// An attachment.
@@ -304,6 +309,35 @@ pub struct Engine {
     /// The attachments the vault refers to as last written, which no removal may take: a merged
     /// item and the one in the trash it came from name the same file.
     referenced: HashSet<String>,
+    /// Attachments that changes let go of, until the file is written without them.
+    doomed: Vec<String>,
+    /// Whether the hidden shelf is open.
+    shelf_open: bool,
+    /// The vault this one is nested in, open behind it, while a nested one is on screen.
+    outer: Option<Box<Aside>>,
+}
+
+/// What says which vault an [`Engine`] is working on, for the one put aside.
+#[derive(Debug)]
+struct Aside {
+    handle: u64,
+    path: PathBuf,
+    name: String,
+    read_only: bool,
+    known: Option<(SystemTime, u64)>,
+    digest: Option<[u8; 32]>,
+    referenced: HashSet<String>,
+    doomed: Vec<String>,
+}
+
+/// A vault nested in the open one.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct Nested {
+    pub file: String,
+    pub name: String,
+    /// Shared with other people, through a place only the apps reach.
+    pub shared: bool,
 }
 
 fn reply_json<T: DeserializeOwned>(reply: &Reply) -> Result<T, String> {
@@ -355,6 +389,9 @@ pub fn create(path: &Path, name: &str, password: &[u8], device: u32) -> Result<E
         root: None,
         digest: None,
         referenced: HashSet::new(),
+        doomed: Vec::new(),
+        shelf_open: false,
+        outer: None,
     };
     engine.save()?;
     Ok(engine)
@@ -377,6 +414,9 @@ fn create_in_folder(root: &Path, name: &str, password: &[u8], device: u32) -> Re
         root: Some(root.to_owned()),
         digest: None,
         referenced: HashSet::new(),
+        doomed: Vec::new(),
+        shelf_open: false,
+        outer: None,
     };
     engine.save()?;
     // A decoy that never changes, so a hidden vault's unchanging file is nothing unusual. Its
@@ -433,6 +473,9 @@ fn unlock_folder(root: &Path, password: &[u8], key_file: Option<&[u8]>, device: 
                     root: Some(root.to_owned()),
                     digest: Some(*blake3::hash(file).as_bytes()),
                     referenced: HashSet::new(),
+                    doomed: Vec::new(),
+                    shelf_open: false,
+                    outer: None,
                 }),
                 rollback,
             ))
@@ -494,6 +537,9 @@ pub fn unlock(path: &Path, password: &[u8], key_file: Option<&[u8]>, device: u32
                     root: None,
                     digest: None,
                     referenced: HashSet::new(),
+                    doomed: Vec::new(),
+                    shelf_open: false,
+                    outer: None,
                 }),
                 rollback,
             ))
@@ -531,12 +577,20 @@ impl Engine {
     fn change(&mut self, method: &str, args: &Value, secret: &[u8]) -> Result<Reply, String> {
         self.writable()?;
         let reply = self.call(method, args, secret, &[])?;
+        self.doom(&reply);
         self.save()?;
         Ok(reply)
     }
 
     fn writable(&self) -> Result<(), String> {
-        if self.read_only { Err("this vault is read-only".to_owned()) } else { Ok(()) }
+        if self.read_only {
+            return Err("this vault is read-only".to_owned());
+        }
+        // A nested vault deleted on another device, or with everything else, is not to come back.
+        if self.outer.is_some() && !self.path.is_file() {
+            return Err(format!("{} is no longer on this computer, so nothing was changed", self.name));
+        }
+        Ok(())
     }
 
     /// The desktop app's folder, when this is its vault.
@@ -613,28 +667,155 @@ impl Engine {
 
     /// Writes the vault to its file, taking in anyone else's changes first.
     pub fn save(&mut self) -> Result<(), String> {
+        if self.outer.is_some() {
+            return self.save_nested();
+        }
         if self.known.is_some() || self.digest.is_some() {
             // A rollback is reported by `pull` on its own tick; here the write goes ahead.
             let _ = self.pull();
         }
+        let length = self.write(|_| Ok(()))?;
+        self.cover(length)
+    }
+
+    /// Writes the vault to its file as it is, once `ready` has nothing against it, and says how
+    /// long the file is. [`Engine::cover`] goes with it.
+    fn write(&mut self, ready: impl FnOnce(&Self) -> Result<(), String>) -> Result<usize, String> {
         let reply = self.call("vault.save", &json!({}), &[], &[])?;
         let file = reply.blobs.first().ok_or("nothing came back to write")?;
         let info: Value = reply_json(&reply)?;
-        self.referenced = info["blobs"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_owned)).collect();
-        if let Some(root) = self.root.clone() {
+        ready(self)?;
+        if self.root.is_some() {
             // The app's folder: no backup file beside it, which would be one more file in
             // `vaults/`, and the decoy and the times kept as the app keeps them.
             app_folder::write(&self.path, file)?;
             self.digest = Some(*blake3::hash(file).as_bytes());
-            let length = file.len();
-            store::remember_generation(file, info["generation"].as_u64().unwrap_or(0));
-            let partner = self.view::<Value>("vault.chaff_name", &json!({}))?["name"].as_str().unwrap_or_default().to_owned();
-            return app_folder::cover_tracks(&root, &partner, length, |n| self.chaff(n));
+        } else {
+            store::write_atomic(&self.path, file)?;
+            self.known = store::stamp(&self.path);
         }
-        store::write_atomic(&self.path, file)?;
+        self.written(file, &info);
+        Ok(file.len())
+    }
+
+    /// Keeps the other files in the app's folder in step with a vault file of `length` bytes.
+    fn cover(&mut self, length: usize) -> Result<(), String> {
+        let Some(root) = self.root.clone() else { return Ok(()) };
+        let partner = self.view::<Value>("vault.chaff_name", &json!({}))?["name"].as_str().unwrap_or_default().to_owned();
+        app_folder::cover_tracks(&root, &partner, length, |n| self.chaff(n))
+    }
+
+    /// What a vault file just written changes here: `info` is what came with it.
+    fn written(&mut self, file: &[u8], info: &Value) {
         store::remember_generation(file, info["generation"].as_u64().unwrap_or(0));
-        self.known = store::stamp(&self.path);
+        self.referenced = info["blobs"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_owned)).collect();
+        self.delete_blobs();
+    }
+
+    /// What the vault's file holds, as its hash.
+    fn on_disk(&self) -> Option<[u8; 32]> {
+        std::fs::read(&self.path).ok().map(|file| *blake3::hash(&file).as_bytes())
+    }
+
+    /// Writes a nested vault to its own file, and nothing else: no decoy goes with it, since its
+    /// file is not one of those that say nothing about themselves.
+    fn save_nested(&mut self) -> Result<(), String> {
+        self.writable()?;
+        // Whatever is there and does not merge is some other vault, which this must not replace.
+        self.pull().map_err(|e| format!("the change was not saved: the file on disk is not this vault any more ({e})"))?;
+        let reply = self.call("vault.save", &json!({}), &[], &[])?;
+        let file = reply.blobs.first().ok_or("nothing came back to write")?;
+        let info: Value = reply_json(&reply)?;
+        app_folder::write(&self.path, file)?;
+        self.digest = Some(*blake3::hash(file).as_bytes());
+        self.written(file, &info);
         Ok(())
+    }
+
+    /// The vaults nested in this one, and those shared with other people.
+    pub fn nested(&mut self) -> Result<Vec<Nested>, String> {
+        self.view("linked.list", &json!({}))
+    }
+
+    /// The name of the vault the open one is nested in.
+    pub fn nested_in(&self) -> Option<&str> {
+        self.outer.as_ref().map(|outer| outer.name.as_str())
+    }
+
+    /// The file whose password opens all of this: the vault's own, or that of the one it is in.
+    pub fn door_path(&self) -> &Path {
+        self.outer.as_ref().map_or(&self.path, |outer| &outer.path)
+    }
+
+    /// Trades places with the vault put aside.
+    fn trade(&mut self, aside: &mut Aside) {
+        use std::mem::swap;
+        swap(&mut self.handle, &mut aside.handle);
+        swap(&mut self.path, &mut aside.path);
+        swap(&mut self.name, &mut aside.name);
+        swap(&mut self.read_only, &mut aside.read_only);
+        swap(&mut self.known, &mut aside.known);
+        swap(&mut self.digest, &mut aside.digest);
+        swap(&mut self.referenced, &mut aside.referenced);
+        swap(&mut self.doomed, &mut aside.doomed);
+    }
+
+    /// Goes into a vault nested in this one, which stays open behind it. Every call and every
+    /// write is then the nested vault's until [`Engine::leave_nested`]. Answers the newest
+    /// generation seen here and the file's, when the file is the older.
+    pub fn enter_nested(&mut self, file: &str) -> Result<Option<(u64, u64)>, String> {
+        if self.outer.is_some() {
+            return Err("go back to the vault this one is in first".to_owned());
+        }
+        let link = self.nested()?.into_iter().find(|n| n.file == file).ok_or("that vault is no longer in this one")?;
+        if link.shared {
+            return Err("vaults shared with other people open in the WM Pass apps".to_owned());
+        }
+        let root = self.root.clone().ok_or("nested vaults open from the WM Pass app's folder")?;
+        let path = app_folder::linked_path(&root, file).ok_or("that vault has no proper file name")?;
+        if !path.is_file() {
+            return Err(format!("{} is not on this computer yet. The app brings it when it syncs", link.name));
+        }
+        let sealed = store::read(&path)?;
+        let opened: Value = reply_json(&self.call("linked.open", &json!({"file": file}), &[], &[&sealed])?)?;
+        let generation = opened["generation"].as_u64().unwrap_or(0);
+        let rollback = store::rolled_back(&sealed, generation);
+        store::remember_generation(&sealed, generation);
+        let mut aside = Aside {
+            handle: opened["handle"].as_u64().ok_or("no handle came back")?,
+            path,
+            name: opened["name"].as_str().unwrap_or(&link.name).to_owned(),
+            read_only: opened["read_only"].as_bool().unwrap_or(false),
+            known: None,
+            digest: Some(*blake3::hash(&sealed).as_bytes()),
+            referenced: HashSet::new(),
+            doomed: Vec::new(),
+        };
+        // The shelf shows again only to whoever opens it again.
+        let _ = self.close_shelf();
+        self.trade(&mut aside);
+        self.outer = Some(Box::new(aside));
+        Ok(rollback)
+    }
+
+    /// Wipes the nested vault from memory and goes back to the one it is in. Returns whether
+    /// there was one to leave.
+    pub fn leave_nested(&mut self) -> bool {
+        let Some(mut outer) = self.outer.take() else { return false };
+        let _ = self.call("vault.lock", &json!({}), &[], &[]);
+        self.trade(&mut outer);
+        self.shelf_open = false;
+        true
+    }
+
+    /// Does something with the vault that holds the settings, which a nested one never does.
+    fn with_settings<T>(&mut self, work: impl FnOnce(&mut Self) -> T) -> T {
+        let Some(mut outer) = self.outer.take() else { return work(self) };
+        self.trade(&mut outer);
+        let done = work(self);
+        self.trade(&mut outer);
+        self.outer = Some(outer);
+        done
     }
 
     /// Deletes for good what is due: items past their time in the trash, and those set to destroy
@@ -647,11 +828,11 @@ impl Engine {
         }
         let before = self.info()?.entries;
         let reply = self.call("vault.sweep", &json!({}), &[], &[])?;
+        self.doom(&reply);
         // The reply names only attachments, and an item may have none.
         let gone = before.saturating_sub(self.info()?.entries);
         if gone > 0 {
             self.save()?;
-            self.delete_blobs(&reply);
         }
         Ok(gone)
     }
@@ -668,23 +849,28 @@ impl Engine {
 
     /// The settings other devices left in the vault, by key.
     pub fn synced_settings(&mut self) -> Result<serde_json::Map<String, Value>, String> {
-        self.view("prefs.synced", &json!({}))
+        self.with_settings(|engine| engine.view("prefs.synced", &json!({})))
     }
 
     /// Leaves settings in the vault for the other devices, writing the file if any changed.
     pub fn sync_settings(&mut self, values: serde_json::Map<String, Value>) -> Result<(), String> {
-        if self.read_only || values.is_empty() {
+        if values.is_empty() {
             return Ok(());
         }
-        let reply = self.call("prefs.sync", &json!({ "values": values }), &[], &[])?;
-        let done: Value = reply_json(&reply)?;
-        if done["changed"].as_u64().unwrap_or(0) > 0 {
-            self.save()?;
-        }
-        Ok(())
+        self.with_settings(|engine| {
+            if engine.read_only {
+                return Ok(());
+            }
+            let reply = engine.call("prefs.sync", &json!({ "values": values }), &[], &[])?;
+            let done: Value = reply_json(&reply)?;
+            if done["changed"].as_u64().unwrap_or(0) > 0 {
+                engine.save()?;
+            }
+            Ok(())
+        })
     }
 
-    /// Locks the vault, wiping it from memory.
+    /// Locks the vault, wiping it from memory, and with it the one it is nested in.
     pub fn lock(mut self) {
         let _ = self.call("vault.lock", &json!({}), &[], &[]);
         self.service.lock_all();
@@ -881,18 +1067,22 @@ impl Engine {
         let mut args = if extra.is_object() { extra } else { json!({}) };
         args["ids"] = json!(ids);
         args["op"] = json!(op);
-        let reply = self.change("entries.bulk", &args, &[])?;
-        self.delete_blobs(&reply);
-        Ok(())
+        self.change("entries.bulk", &args, &[]).map(drop)
     }
 
-    /// Deletes the attachments a change let go of, once the file is written without them.
-    fn delete_blobs(&self, reply: &Reply) {
+    /// Notes the attachments a change let go of. They stay until the file is written without
+    /// them, however many tries that takes.
+    fn doom(&mut self, reply: &Reply) {
         let gone: Value = serde_json::from_str(&reply.json).unwrap_or_default();
+        self.doomed.extend(gone["delete_blobs"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_owned)));
+    }
+
+    /// Deletes the attachments nothing in the file just written refers to any more.
+    fn delete_blobs(&mut self) {
         let dir = store::blob_dir(&self.path);
-        for name in gone["delete_blobs"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+        for name in std::mem::take(&mut self.doomed) {
             // Names come from the vault; one with a path in it is not ours to delete.
-            if !name.contains(['/', '\\']) && !name.contains("..") && !self.referenced.contains(name) {
+            if !name.contains(['/', '\\']) && !name.contains("..") && !self.referenced.contains(&name) {
                 let _ = std::fs::remove_file(dir.join(name));
             }
         }
@@ -930,6 +1120,42 @@ impl Engine {
         crate::join::Qr::from_rows(width, view["rows"].as_str().unwrap_or("")).ok_or_else(|| "no QR code came back".to_owned())
     }
 
+    /// Seals an item to another device's code, giving the text only that device can open. Its past
+    /// values, files, folder, tags and links stay behind.
+    pub fn seal_item(&mut self, id: &str, offer: &str) -> Result<String, String> {
+        let sealed = self
+            .service
+            .with_vault(self.handle, |vault| vault.get(id).map(|entry| share::seal_to_offer(offer, entry, now_ms())))
+            .map_err(err)?
+            .ok_or("That item is gone")?;
+        sealed.map_err(|e| match e {
+            LanError::BadCode => "That is not a code from Receive an item".to_owned(),
+            LanError::Expired => "That code has run out. The other device makes a new one".to_owned(),
+            LanError::TooLarge => "This item is too long to hand over by code. Sync the vault, or export it".to_owned(),
+            e => e.to_string(),
+        })
+    }
+
+    /// Adds the item another device sealed to this one's code. Returns its id here.
+    pub fn receive_item(&mut self, receiver: ShareReceiver, answer: &str) -> Result<String, String> {
+        self.writable()?;
+        let entry = receiver.open(answer, now_ms()).map_err(|e| match e {
+            LanError::BadCode => "That does not answer the code that was here".to_owned(),
+            LanError::Expired => "That came too late".to_owned(),
+            e => e.to_string(),
+        })?;
+        // A new id, whatever the other device put there.
+        let entry = Entry { id: String::new(), ..entry };
+        let id = self.service.with_vault(self.handle, |vault| vault.add(entry, now_ms())).map_err(err)?.map_err(|e| e.to_string())?;
+        self.service.touch(self.handle).map_err(err)?;
+        if let Err(e) = self.save() {
+            // The other device is asked again, so an item left here would come twice.
+            let _ = self.call("entries.bulk", &json!({"ids": [id], "op": "purge"}), &[], &[]);
+            return Err(e);
+        }
+        Ok(id)
+    }
+
     /// The items a tag is on, in the lists and on the shelf when it is open.
     fn holders(&mut self, tag: &str) -> Result<Vec<String>, String> {
         Ok(self.list("", "title")?.into_iter().filter(|r| r.tags.iter().any(|t| t == tag)).map(|r| r.id).collect())
@@ -960,11 +1186,14 @@ impl Engine {
 
     /// Opens the hidden shelf, which asks for the password again.
     pub fn open_shelf(&mut self, password: &[u8]) -> Result<(), String> {
-        self.call("shelf.open", &json!({}), password, &[]).map(drop)
+        self.call("shelf.open", &json!({}), password, &[])?;
+        self.shelf_open = true;
+        Ok(())
     }
 
     /// Closes the hidden shelf.
     pub fn close_shelf(&mut self) -> Result<(), String> {
+        self.shelf_open = false;
         self.call("shelf.close", &json!({}), &[], &[]).map(drop)
     }
 
@@ -1020,6 +1249,7 @@ impl Engine {
 
     /// Applies the import just read. Returns what was added and what was already there.
     pub fn import_apply(&mut self) -> Result<(u64, u64), String> {
+        self.writable()?;
         let reply = self.call("import.apply", &json!({}), &[], &[])?;
         let report: Value = reply_json(&reply)?;
         let names: Vec<String> = report["blob_names"]
@@ -1067,6 +1297,7 @@ impl Engine {
 
     /// Adds a file to an entry.
     pub fn add_attachment(&mut self, id: &str, file: &Path) -> Result<(), String> {
+        self.writable()?;
         let data = Zeroizing::new(store::read(file)?);
         let name = file.file_name().map_or_else(|| "file".to_owned(), |n| n.to_string_lossy().into_owned());
         let reply = self.call("attachment.add", &json!({"id": id, "name": name, "mime": wmpass_core::vault::mime_of(&name)}), &[], &[&data])?;
@@ -1084,9 +1315,7 @@ impl Engine {
 
     /// Takes a file off an entry and deletes it.
     pub fn remove_attachment(&mut self, id: &str, blob: &str) -> Result<(), String> {
-        let reply = self.change("attachment.remove", &json!({"id": id, "blob": blob}), &[])?;
-        self.delete_blobs(&reply);
-        Ok(())
+        self.change("attachment.remove", &json!({"id": id, "blob": blob}), &[]).map(drop)
     }
 }
 
@@ -1196,6 +1425,35 @@ mod tests {
         let args = json!({"ids": [kept], "op": "trash"}).to_string();
         again.service.call("entries.bulk", Call { args: &args, handle: again.handle, now_ms: long_ago, ..Call::default() }).expect("trash");
         assert_eq!(again.sweep().expect("sweep"), 0);
+    }
+
+    #[test]
+    fn a_file_whose_item_is_gone_goes_with_the_first_write_that_works() {
+        let dir = tempfile::tempdir().expect("dir");
+        let path = dir.path().join("t.wmvault");
+        let mut engine = create(&path, "Test", b"pw", 1).expect("create");
+        let file = dir.path().join("scan.pdf");
+        std::fs::write(&file, b"a scan").expect("file");
+        let none = serde_json::Map::new();
+        for title in ["Due", "Purged"] {
+            let id = engine.create("note", title, &none, &[]).expect("note");
+            engine.add_attachment(&id, &file).expect("attach");
+            if title == "Due" {
+                engine.set_common(&id, json!({"destroy_at_ms": now_ms() - 1000})).expect("destroy");
+            }
+        }
+        let left = |engine: &Engine| std::fs::read_dir(store::blob_dir(engine.path())).expect("blobs").count();
+        // Something in the way of the file it is written through.
+        let tmp = dir.path().join("t.wmvault.tmp");
+        std::fs::create_dir(&tmp).expect("folder");
+        assert!(engine.sweep().is_err());
+        let purged = engine.list("Purged", "").expect("list")[0].id.clone();
+        assert!(engine.bulk(&[purged], "purge", json!({})).is_err());
+        assert_eq!(left(&engine), 2, "the file on disk still has both");
+        std::fs::remove_dir(&tmp).expect("clear");
+        assert_eq!(engine.sweep().expect("again"), 0, "nothing more is due");
+        engine.create("note", "Later", &none, &[]).expect("note");
+        assert_eq!(left(&engine), 0);
     }
 
     #[test]

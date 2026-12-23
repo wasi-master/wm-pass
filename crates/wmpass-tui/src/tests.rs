@@ -603,6 +603,17 @@ fn print_join_screens() {
     println!("{}", screen(&mut app, 110, 30));
     app.overlay = Some(Overlay::Link(Box::new(LinkUi::at_stage(Role::Send, Stage::Digits { code: "482913".into(), peer: "Pixel 9".into() }))));
     println!("{}", screen(&mut app, 110, 30));
+    let other = tempfile::tempdir().expect("dir");
+    let mut offered = App::over(vault(other.path()));
+    offered.command(crate::app::Command::ReceiveItem);
+    println!("{}\n{}", screen(&mut offered, 130, 40), screen(&mut offered, 80, 24));
+    let offer = handed(&offered);
+    app.overlay = None;
+    app.command(crate::app::Command::SendItem);
+    println!("{}", screen(&mut app, 100, 30));
+    typed(&mut app, &offer);
+    press(&mut app, KeyCode::Enter);
+    println!("{}\n{}", screen(&mut app, 100, 30), screen(&mut app, 200, 65));
 }
 
 #[test]
@@ -1218,6 +1229,28 @@ fn a_shown_secret_can_stay_until_the_item_is_left() {
     assert_eq!(app.prefs.reveal_seconds, 5, "any other time is one that can be read in");
 }
 
+#[test]
+fn an_old_reveal_time_stays_here_and_out_of_the_vault() {
+    let dir = tempfile::tempdir().expect("dir");
+    let mut app = App::over(vault(dir.path()));
+    let held = |app: &mut App| vault_ui(app).engine.synced_settings().expect("held").get("reveal_seconds").cloned();
+    app.prefs.reveal_seconds = crate::store::REVEAL_OLD;
+    app.pull_for_test();
+    assert_eq!((app.prefs.reveal_seconds, held(&mut app)), (20, None), "kept here, and not passed on as if chosen");
+
+    // One the vault holds wins, and is not written over.
+    let from_phone = serde_json::Map::from_iter([("reveal_seconds".to_owned(), serde_json::json!(10))]);
+    vault_ui(&mut app).engine.sync_settings(from_phone).expect("sync");
+    app.pull_for_test();
+    assert_eq!((app.prefs.reveal_seconds, held(&mut app)), (10, Some(serde_json::json!(10))));
+
+    // Chosen here, it travels like any other.
+    app.command(crate::app::Command::RevealSeconds);
+    retype(&mut app, "20");
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(held(&mut app), Some(serde_json::json!(20)));
+}
+
 /// Types a password at the door and unlocks.
 fn unlock_at_door(app: &mut App, password: &str) {
     typed(app, password);
@@ -1614,6 +1647,43 @@ fn a_counted_code_on_screen_is_the_one_copied() {
     let codes = ["755224", "287082", "359152", "969429"];
     let at = codes.iter().position(|c| *c == taken.as_str()).expect("one of them");
     assert_eq!(vault_ui(&mut app).engine.hotp_next(&id).expect("next").as_str(), codes[at + 1]);
+}
+
+#[test]
+fn a_taken_code_goes_when_the_items_code_is_replaced() {
+    const OLD: &[u8] = b"otpauth://hotp/Counted?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&counter=0";
+    const NEW: &[u8] = b"otpauth://hotp/Counted?secret=JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP&counter=0";
+    let dir = tempfile::tempdir().expect("dir");
+    let mut engine = vault(dir.path());
+    let id = engine.create("login", "Counted", &serde_json::Map::new(), &[]).expect("login");
+    engine.set_otp(&id, Some(NEW), None).expect("otp");
+    let new = engine.hotp_next(&id).expect("code");
+    engine.set_otp(&id, Some(OLD), None).expect("otp");
+    let path = engine.path().to_owned();
+    let mut app = App::over(engine);
+    pick(&mut app, "Counted");
+    let ui = vault_ui(&mut app);
+    let old = ui.take_code(&id, true).expect("code");
+    // Another change to the item leaves it on screen.
+    ui.engine.set_common(&id, json!({"favourite": true})).expect("changed");
+    ui.reload();
+    assert_eq!(ui.take_code(&id, true).expect("code"), old);
+
+    ui.engine.set_otp(&id, Some(NEW), None).expect("otp");
+    ui.reload();
+    assert!(ui.code.as_ref().is_some_and(|c| c.code.is_none()), "nothing is shown until one is taken");
+    let taken = ui.take_code(&id, true).expect("code");
+    assert_eq!(taken, new);
+
+    // The same when it is replaced elsewhere, by a code that comes from the time.
+    let engine::Unlock::Opened(mut other, _) = engine::unlock(&path, b"master-pw", None, 8).expect("opens") else { panic!("did not open") };
+    other.set_otp(&id, Some(b"JBSWY3DPEHPK3PXP"), None).expect("otp");
+    app.pull_for_test();
+    let ui = vault_ui(&mut app);
+    ui.engine.pull().expect("pull");
+    ui.reload();
+    let shown = ui.code.as_ref().and_then(|c| c.code.clone()).expect("a live code");
+    assert_ne!(shown.as_str(), taken.as_str());
 }
 
 #[test]
@@ -2147,4 +2217,394 @@ fn a_kit_that_cannot_be_written_shows_its_shares() {
     ctrl(&mut app, 'c');
     app.lock("");
     assert!(app.overlay.is_none() && !screen(&mut app, 120, 60).contains("WMPS1"));
+}
+
+/// What a camera reads off the QR code on screen, each half of a cell being one square of it.
+fn scanned(app: &mut App, width: u16, height: u16) -> String {
+    let mut terminal = Terminal::new(TestBackend::new(width, height)).expect("terminal");
+    terminal.draw(|frame| crate::draw::draw(frame, app)).expect("draw");
+    let buffer = terminal.backend().buffer();
+    let black = ratatui::style::Color::Indexed(16);
+    let scale = 4;
+    let mut image = rqrr::PreparedImage::prepare_from_greyscale(usize::from(width) * scale, usize::from(height) * 2 * scale, |x, y| {
+        let (col, half) = (x / scale, y / scale);
+        let cell = &buffer[(col as u16, (half / 2) as u16)];
+        let colour = if cell.symbol() == "▀" && half % 2 == 0 { cell.fg } else { cell.bg };
+        if colour == black { 0 } else { 255 }
+    });
+    let grids = image.detect_grids();
+    assert_eq!(grids.len(), 1, "one code on screen");
+    grids[0].decode().expect("decode").1
+}
+
+/// The code a handover shows, as text.
+fn handed(app: &App) -> String {
+    let Some(Overlay::Handover(ui)) = &app.overlay else { panic!("no handover") };
+    ui.code().expect("a code").to_owned()
+}
+
+fn run_named(app: &mut App, name: &str) {
+    press(app, KeyCode::Char(':'));
+    typed(app, name);
+    press(app, KeyCode::Enter);
+}
+
+#[test]
+fn one_item_goes_from_one_vault_to_another_by_two_codes() {
+    let (here, there) = (tempfile::tempdir().expect("dir"), tempfile::tempdir().expect("dir"));
+    let mut sender = App::over(vault(here.path()));
+    let mut receiver = App::over(Box::new(engine::create(&there.path().join("o.wmvault"), "Other", b"pw", 4).expect("create")));
+
+    run_named(&mut receiver, "receive an item");
+    let offer = handed(&receiver);
+    let shown = screen(&mut receiver, 150, 60);
+    assert!(shown.contains("On the other device") && shown.contains("choose Send to a device") && shown.contains("2:00 left"), "{shown}");
+    assert_eq!(scanned(&mut receiver, 150, 60), offer, "the drawn code reads as its text");
+    let small = screen(&mut receiver, 80, 24);
+    assert!(small.contains("Its answer"), "{small}");
+
+    // GitHub is picked, and it is what goes.
+    run_named(&mut sender, "send to a device");
+    assert!(screen(&mut sender, 120, 30).contains("GitHub"));
+    typed(&mut sender, "not a code");
+    press(&mut sender, KeyCode::Enter);
+    assert!(screen(&mut sender, 120, 30).contains("not a code from Receive an item"));
+    // A terminal may break a long line where it wraps.
+    let (first, rest) = offer.split_at(20);
+    typed(&mut sender, &format!("{first}  {rest}"));
+    press(&mut sender, KeyCode::Enter);
+    let sealed = handed(&sender);
+    assert!(sealed.starts_with("wmpass-share:1:"), "{sealed}");
+    let shown = screen(&mut sender, 80, 24);
+    assert!(shown.contains("too long for a QR code in this window") && !shown.contains(PASSWORD), "{shown}");
+    assert_eq!(scanned(&mut sender, 240, 90), sealed);
+
+    // The first code pasted back is no answer, and does not use this one up.
+    typed(&mut receiver, &offer);
+    press(&mut receiver, KeyCode::Enter);
+    assert_eq!(handed(&receiver), offer);
+    typed(&mut receiver, &sealed);
+    press(&mut receiver, KeyCode::Enter);
+    assert!(receiver.overlay.is_none(), "{:?}", receiver.overlay);
+    let shown = screen(&mut receiver, 140, 40);
+    assert!(shown.contains("GitHub is here") && shown.contains("octo"), "{shown}");
+    let path = {
+        let Screen::Vault(ui) = &receiver.screen else { panic!("locked") };
+        ui.engine.path().to_owned()
+    };
+    let engine::Unlock::Opened(mut again, _) = engine::unlock(&path, b"pw", None, 5).expect("opens") else { panic!("did not open") };
+    let rows = again.list("", "").expect("list");
+    assert_eq!(rows.len(), 1);
+    assert!(rows[0].tags.is_empty(), "tags stay behind");
+    assert_eq!(again.reveal(&engine::Secret::Field("password".into()), &rows[0].id).expect("password").as_str(), PASSWORD);
+
+    // The same answer opens nothing twice.
+    run_named(&mut receiver, "receive an item");
+    let second = handed(&receiver);
+    typed(&mut receiver, &sealed);
+    press(&mut receiver, KeyCode::Enter);
+    assert_ne!(handed(&receiver), second, "a failed answer brings a new code");
+    assert!(screen(&mut receiver, 150, 60).contains("Here is a new code"));
+}
+
+#[test]
+fn a_handover_code_runs_out_and_some_vaults_take_none() {
+    let dir = tempfile::tempdir().expect("dir");
+    let mut app = App::over(vault(dir.path()));
+    run_named(&mut app, "receive an item");
+    let first = handed(&app);
+    app.tick();
+    assert_eq!(handed(&app), first);
+    if let Some(Overlay::Handover(ui)) = &mut app.overlay {
+        ui.run_out();
+    }
+    app.tick();
+    assert_ne!(handed(&app), first);
+    assert!(screen(&mut app, 150, 60).contains("That code ran out"));
+    press(&mut app, KeyCode::Esc);
+    assert!(app.overlay.is_none());
+    if let Screen::Vault(ui) = &mut app.screen {
+        ui.engine.read_only = true;
+    }
+    run_named(&mut app, "receive an item");
+    assert!(app.overlay.is_none());
+    ctrl(&mut app, 'l');
+}
+
+/// A NAS that answers as DSM does, over plain HTTP, wanting a code at sign-in and holding one copy.
+fn fake_nas(copy: Vec<u8>) -> String {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("listen");
+    let address = format!("http://{}", listener.local_addr().expect("address"));
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let mut asked = Vec::new();
+            let mut part = [0u8; 4096];
+            // The whole request: its head, and the body the head says follows.
+            let asked = loop {
+                let n = stream.read(&mut part).unwrap_or(0);
+                asked.extend_from_slice(&part[..n]);
+                let text = String::from_utf8_lossy(&asked).into_owned();
+                let body = text.split_once("\r\n\r\n").map(|(head, body)| {
+                    let length = head.lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").and_then(|v| v.trim().parse::<usize>().ok()));
+                    body.len() >= length.unwrap_or(0)
+                });
+                if n == 0 || body == Some(true) {
+                    break text;
+                }
+            };
+            let json = |body: &str| ("application/json", body.as_bytes().to_vec());
+            let (kind, body) = if asked.contains("SYNO.API.Auth") {
+                if asked.contains("482913") || asked.contains("device-1") {
+                    json(r#"{"success":true,"data":{"sid":"s1","did":"device-1"}}"#)
+                } else {
+                    json(r#"{"success":false,"error":{"code":403}}"#)
+                }
+            } else if asked.contains("SYNO.FileStation.List") {
+                json(r#"{"success":true,"data":{"total":1,"files":[{"name":"wmpass-backup-20261104-093000.wmbackup","isdir":false,"additional":{"size":9}}]}}"#)
+            } else if asked.contains("SYNO.FileStation.Download") {
+                ("application/octet-stream", copy.clone())
+            } else {
+                json(r#"{"success":false,"error":{"code":100}}"#)
+            };
+            let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+            let _ = stream.write_all(&body);
+        }
+    });
+    address
+}
+
+#[test]
+fn a_vault_comes_back_from_a_nas_that_wants_a_code() {
+    let dir = tempfile::tempdir().expect("dir");
+    let made = vault(dir.path());
+    let server = fake_nas(std::fs::read(made.path()).expect("vault file"));
+    let mut app = App::over(made);
+    ctrl(&mut app, 'l');
+    ctrl(&mut app, 'b');
+    for _ in 0..6 {
+        press(&mut app, KeyCode::Right);
+    }
+    let form = screen(&mut app, 100, 30);
+    for word in ["Synology", "Proton Drive", "nas.local or", "Certificate", "The NAS's own", "Restore into"] {
+        assert!(form.contains(word), "{word}\n{form}");
+    }
+    let root = dir.path().join("restored");
+    for line in [&server, "me", "nas-password", "/home/Drive/WM Pass"] {
+        press(&mut app, KeyCode::Tab);
+        typed(&mut app, line);
+    }
+    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Tab);
+    typed(&mut app, &root.to_string_lossy());
+    let form = screen(&mut app, 100, 30);
+    assert!(!form.contains("nas-password"), "{form}");
+    press(&mut app, KeyCode::Enter);
+    settle(&mut app);
+    let asked = screen(&mut app, 100, 30);
+    assert!(asked.contains("authenticator shows") && asked.contains("Code"), "{asked}");
+    typed(&mut app, "482913");
+    press(&mut app, KeyCode::Enter);
+    settle(&mut app);
+    let listed = screen(&mut app, 100, 30);
+    assert!(listed.contains("1 copy there") && listed.contains("2026-11-04 09:30 UTC"), "{listed}");
+    press(&mut app, KeyCode::Enter);
+    settle(&mut app);
+    assert!(app.overlay.is_none(), "{:?}", app.overlay);
+    assert!(matches!(engine::unlock(&root, b"master-pw", None, 9), Ok(engine::Unlock::Opened(..))));
+}
+
+#[test]
+#[ignore = "prints screens to look at"]
+fn print_restore_screens() {
+    let dir = tempfile::tempdir().expect("dir");
+    let mut app = App::over(vault(dir.path()));
+    ctrl(&mut app, 'l');
+    ctrl(&mut app, 'b');
+    for _ in 0..crate::restore::Kind::ALL.len() {
+        println!("{}", screen(&mut app, 84, 30));
+        press(&mut app, KeyCode::Right);
+    }
+    println!("{}", screen(&mut app, 60, 16));
+}
+
+/// The app's folder with a vault in it, another nested in that, and an item in each.
+/// Answers the nested one's file name.
+fn nested_folder(root: &std::path::Path) -> (Box<engine::Engine>, String) {
+    use wmpass_session::{Call, Service};
+    let made = engine::create(root, "Personal", b"master-pw", 3).expect("create");
+    let path = made.path().to_owned();
+    made.lock();
+    // The apps make nested vaults, through the same engine.
+    let mut service = Service::new(4);
+    let file = std::fs::read(&path).expect("file");
+    let now = engine::now_ms();
+    let opened = service.call("vault.open", Call { args: "{}", secret: b"master-pw", blobs: &[&file], now_ms: now, ..Call::default() }).expect("open");
+    let handle = serde_json::from_str::<serde_json::Value>(&opened.json).expect("json")["handle"].as_u64().expect("handle");
+    let args = json!({"name": "Work", "kdf": {"m_kib": 64 * 1024}}).to_string();
+    let linked = service.call("linked.create", Call { handle, args: &args, secret: b"work-pw", now_ms: now, ..Call::default() }).expect("nested");
+    let name = serde_json::from_str::<serde_json::Value>(&linked.json).expect("json")["file"].as_str().expect("name").to_owned();
+    crate::app_folder::write(&crate::app_folder::linked_path(root, &name).expect("plain"), &linked.blobs[0]).expect("write");
+    let saved = service.call("vault.save", Call { handle, args: "{}", now_ms: now, ..Call::default() }).expect("save");
+    crate::app_folder::write(&path, &saved.blobs[0]).expect("write");
+    let engine::Unlock::Opened(mut engine, _) = engine::unlock(root, b"master-pw", None, 3).expect("opens") else { panic!("did not open") };
+    engine.create("note", "At home", &serde_json::Map::new(), &[]).expect("note");
+    (engine, name)
+}
+
+/// Every file under a folder but door state, with what it holds.
+fn contents(root: &std::path::Path) -> std::collections::BTreeMap<std::path::PathBuf, Vec<u8>> {
+    let mut out = std::collections::BTreeMap::new();
+    let mut left = vec![root.to_owned()];
+    while let Some(dir) = left.pop() {
+        for entry in std::fs::read_dir(&dir).expect("folder").flatten() {
+            let path = entry.path();
+            if path.is_dir() { left.push(path) } else { drop(out.insert(path.clone(), std::fs::read(&path).expect("file"))) }
+        }
+    }
+    out
+}
+
+fn titles(app: &mut App) -> Vec<String> {
+    let Screen::Vault(ui) = &mut app.screen else { panic!("locked") };
+    ui.engine.list("", "").expect("list").into_iter().map(|r| r.title).collect()
+}
+
+#[test]
+fn a_nested_vault_opens_saves_to_its_own_file_and_comes_back() {
+    let dir = tempfile::tempdir().expect("dir");
+    let root = dir.path();
+    let (engine, file) = nested_folder(root);
+    let parent = engine.path().to_owned();
+    let mut app = App::over(engine);
+    let before = contents(root);
+    ctrl(&mut app, 'o');
+    assert!(screen(&mut app, 100, 30).contains("Work"));
+    press(&mut app, KeyCode::Enter);
+    assert!(titles(&mut app).is_empty(), "nothing of the outer one shows");
+    assert!(screen(&mut app, 120, 34).contains("Personal › Work"));
+    assert_eq!(contents(root), before, "opening one writes nothing");
+
+    let child = crate::app_folder::linked_path(root, &file).expect("plain");
+    let attached = dir.path().join("plan.txt");
+    std::fs::write(&attached, b"plans").expect("file");
+    let Screen::Vault(ui) = &mut app.screen else { panic!("locked") };
+    let id = ui.engine.create("note", "At work", &serde_json::Map::new(), &[]).expect("note");
+    ui.engine.add_attachment(&id, &attached).expect("attached");
+    let after = contents(root);
+    let changed: Vec<_> = after.iter().filter(|(path, bytes)| before.get(*path) != Some(bytes) && **path != attached).map(|(path, _)| path.clone()).collect();
+    assert_eq!(changed.len(), 2, "{changed:?}");
+    assert!(changed.contains(&child) && changed.iter().any(|p| p.starts_with(root.join("blobs").join(&file))), "{changed:?}");
+    let blob = ui.engine.detail(&id).expect("item").attachment_list[0].blob.clone();
+    assert_eq!(ui.engine.open_attachment(&id, &blob).expect("opens").as_slice(), b"plans");
+
+    // What belongs to the outer vault is not done to this one.
+    for name in ["Change the vault password", "Rename the vault", "Add a new device", "Duress", "Emergency kit", "Open a vault nested"] {
+        run_named(&mut app, name);
+        assert!(app.overlay.is_none(), "{name}");
+        assert!(app.toast.as_ref().is_some_and(|t| t.text.contains("Personal")), "{name}");
+    }
+
+    ctrl(&mut app, 'o');
+    assert_eq!(titles(&mut app), ["At home"]);
+    let Screen::Vault(ui) = &mut app.screen else { panic!("locked") };
+    assert_eq!((ui.engine.path(), ui.engine.nested_in()), (parent.as_path(), None));
+    ui.engine.create("note", "Back home", &serde_json::Map::new(), &[]).expect("note");
+    assert_eq!(std::fs::read(&child).expect("file"), after[&child], "nor does the outer one write to it");
+    app.command(crate::app::Command::LeaveNested);
+    assert_eq!(titles(&mut app).len(), 2, "there is nothing further out");
+
+    ctrl(&mut app, 'o');
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(titles(&mut app), ["At work"]);
+}
+
+#[test]
+fn locking_a_nested_vault_drops_both_and_asks_for_the_outer_one() {
+    let dir = tempfile::tempdir().expect("dir");
+    let (engine, _) = nested_folder(dir.path());
+    let parent = engine.path().to_string_lossy().into_owned();
+    let mut app = App::over(engine);
+    ctrl(&mut app, 'o');
+    press(&mut app, KeyCode::Enter);
+    app.prefs.lock_minutes = 5;
+    assert!(app.idle_for_test(std::time::Duration::from_secs(301)));
+    app.tick();
+    let Screen::Door(door) = &app.screen else { panic!("still open") };
+    assert_eq!(door.path.text(), parent, "the box names the vault a password opens");
+    typed(&mut app, "master-pw");
+    press(&mut app, KeyCode::Enter);
+    app.finish_for_test();
+    assert_eq!(titles(&mut app), ["At home"]);
+}
+
+#[test]
+fn a_nested_vault_takes_in_changes_and_never_comes_back_from_a_wipe() {
+    let dir = tempfile::tempdir().expect("dir");
+    let root = dir.path();
+    let (mut here, file) = nested_folder(root);
+    let engine::Unlock::Opened(mut there, _) = engine::unlock(root, b"master-pw", None, 8).expect("opens") else { panic!("did not open") };
+    here.enter_nested(&file).expect("opens");
+    assert!(here.enter_nested(&file).is_err(), "one at a time");
+    there.enter_nested(&file).expect("opens");
+    here.create("note", "From here", &serde_json::Map::new(), &[]).expect("note");
+    there.create("note", "From there", &serde_json::Map::new(), &[]).expect("note");
+    assert!(here.pull().expect("merges"));
+    assert_eq!(here.list("", "").expect("list").len(), 2);
+
+    // Settings live in the outer vault, whichever is on screen.
+    let mut values = serde_json::Map::new();
+    values.insert("tui_theme".into(), "paper".into());
+    let child = crate::app_folder::linked_path(root, &file).expect("plain");
+    let was = std::fs::read(&child).expect("file");
+    here.sync_settings(values).expect("synced");
+    assert_eq!(here.synced_settings().expect("settings")["tui_theme"], "paper");
+    assert_eq!(std::fs::read(&child).expect("file"), was);
+    assert_eq!(here.name, "Work");
+    assert!(there.leave_nested());
+    there.pull().expect("merges");
+    assert_eq!(there.synced_settings().expect("settings")["tui_theme"], "paper");
+
+    // Some other file in its place is left alone.
+    std::fs::write(&child, b"something else").expect("file");
+    assert!(here.create("note", "Lost", &serde_json::Map::new(), &[]).unwrap_err().contains("not saved"));
+    assert_eq!(std::fs::read(&child).expect("file"), b"something else");
+
+    crate::app_folder::wipe(root);
+    assert!(here.create("note", "Late", &serde_json::Map::new(), &[]).unwrap_err().contains("no longer on this computer"));
+    let attached = root.join("late.txt");
+    std::fs::write(&attached, b"late").expect("file");
+    assert!(here.add_attachment("any", &attached).is_err());
+    assert!(!root.join("linked").exists() && !root.join("blobs").exists());
+}
+
+#[test]
+fn a_nested_vaults_file_name_leads_nowhere_else() {
+    let root = std::path::Path::new("/r");
+    for name in ["", ".", "..", "../vaults/a", "a/b", "a\\b", "/etc/x", "a.part"] {
+        assert_eq!(crate::app_folder::linked_path(root, name), None, "{name}");
+    }
+    assert_eq!(crate::app_folder::linked_path(root, "0a1b"), Some("/r/linked/0a1b".into()));
+    // A folder that only happens to have the name is not the app's.
+    assert_eq!(crate::store::blob_dir(std::path::Path::new("/r/linked/mine.wmvault")), std::path::Path::new("/r/linked/mine.blobs"));
+}
+
+#[test]
+fn a_restore_shows_a_whole_fingerprint_before_it_goes_on() {
+    use crate::restore::{Stage, Trust, certificate_text};
+    let dir = tempfile::tempdir().expect("dir");
+    let mut app = App::over(vault(dir.path()));
+    ctrl(&mut app, 'l');
+    ctrl(&mut app, 'b');
+    // The SHA-256 of nothing at all, as a pin.
+    let pin = "47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=".to_owned();
+    let shown = certificate_text(&pin);
+    let Some(Overlay::Restore(ui)) = &mut app.overlay else { panic!("no form") };
+    ui.stage = Stage::Trust { what: Trust::Certificate(pin), fingerprint: shown.clone() };
+    for (width, height) in [(100, 30), (60, 20)] {
+        let page = screen(&mut app, width, height);
+        let words = page.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(words.contains("Your password has not been sent yet"), "{page}");
+        assert!(shown.split(':').collect::<Vec<_>>().chunks(8).all(|part| page.contains(&part.join(":"))), "{page}");
+    }
 }

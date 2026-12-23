@@ -51,9 +51,9 @@ enum Command {
         /// Where to keep it. Must not exist yet.
         vault: PathBuf,
     },
-    /// Bring a vault onto this computer from a place its backups are kept: WebDAV, S3, SFTP or
-    /// a folder. Lists the copies there, newest first, and restores the one picked. Passwords
-    /// and keys are asked for, never taken as flags.
+    /// Bring a vault onto this computer from a place its backups are kept: a server, a NAS, a
+    /// cloud account, a Git repository, a mailbox or a folder. Lists the copies there, newest
+    /// first, and restores the one picked. Passwords and keys are asked for, never taken as flags.
     #[cfg(feature = "tui")]
     Restore {
         #[command(subcommand)]
@@ -440,11 +440,146 @@ enum Source {
         #[arg(long)]
         host_key: Option<String>,
     },
+    /// A folder on an FTP server, over TLS.
+    Ftp {
+        /// Server name or address.
+        host: String,
+        /// User name.
+        #[arg(long)]
+        user: String,
+        /// Port. 21, or 990 for implicit TLS, if left out.
+        #[arg(long)]
+        port: Option<u16>,
+        /// Folder on the server the copies are in.
+        #[arg(long, default_value = "")]
+        path: String,
+        /// How the connection is encrypted. With `none`, the password goes as text.
+        #[arg(long, default_value = "tls", value_parser = ["tls", "implicit", "none"])]
+        security: String,
+    },
+    /// A Windows or Samba share.
+    Smb {
+        /// Server name or address.
+        host: String,
+        /// Share name.
+        share: String,
+        /// User name.
+        #[arg(long)]
+        user: String,
+        /// Domain or workgroup.
+        #[arg(long, default_value = "")]
+        domain: String,
+        /// Port. 445 if left out.
+        #[arg(long)]
+        port: Option<u16>,
+        /// Folder in the share the copies are in.
+        #[arg(long, default_value = "")]
+        path: String,
+        /// Let an older server sign what it sends without encrypting it.
+        #[arg(long)]
+        allow_unencrypted: bool,
+    },
+    /// An NFS export. NFS takes the ids on trust and does not encrypt.
+    Nfs {
+        /// Server name or address.
+        host: String,
+        /// The export, such as /srv/nfs.
+        export: String,
+        /// Folder in the export the copies are in.
+        #[arg(long, default_value = "")]
+        path: String,
+        /// User id to read as.
+        #[arg(long, default_value_t = 1000)]
+        uid: u32,
+        /// Group id to read as.
+        #[arg(long, default_value_t = 1000)]
+        gid: u32,
+    },
+    /// A folder on a Synology NAS.
+    Synology(NasSource),
+    /// A folder on a QNAP NAS.
+    Qnap(NasSource),
+    /// A folder in a Git repository, through its host. The access token is asked for.
+    Git {
+        /// The repository, as owner/name.
+        repository: String,
+        /// Whose service it is.
+        #[arg(long, default_value = "github", value_parser = ["github", "gitlab", "gitea"])]
+        provider: String,
+        /// The host's address, for one of your own.
+        #[arg(long, default_value = "")]
+        server: String,
+        /// Branch. The default one if left out.
+        #[arg(long, default_value = "")]
+        branch: String,
+        /// Folder in the repository the copies are in.
+        #[arg(long, default_value = "")]
+        path: String,
+    },
+    /// A mailbox, over IMAP.
+    Imap {
+        /// Server name or address.
+        host: String,
+        /// Email address or user name.
+        #[arg(long)]
+        user: String,
+        /// Port. The usual one if left out.
+        #[arg(long)]
+        port: Option<u16>,
+        /// How the connection is encrypted. With `none`, the password goes as text.
+        #[arg(long, default_value = "tls", value_parser = ["tls", "starttls", "none"])]
+        security: String,
+        /// Mailbox the copies are in. "WM Pass backups" if left out.
+        #[arg(long, default_value = "")]
+        mailbox: String,
+    },
+    /// A pCloud account.
+    #[command(name = "pcloud")]
+    PCloud(AccountSource),
+    /// A MEGA account.
+    Mega(AccountSource),
+    /// iCloud Drive.
+    #[command(name = "icloud")]
+    ICloud(AccountSource),
+    /// Proton Drive.
+    Proton(AccountSource),
     /// A folder on this computer, or one another app syncs here.
     Folder {
         /// The folder.
         path: PathBuf,
     },
+}
+
+/// Where the copies are on a NAS.
+#[cfg(feature = "tui")]
+#[derive(clap::Args)]
+struct NasSource {
+    /// The NAS: a name, an address, or either with a port.
+    server: String,
+    /// User name.
+    #[arg(long)]
+    user: String,
+    /// Folder the copies are in, from the top, such as "/home/Drive/WM Pass".
+    #[arg(long)]
+    path: String,
+    /// Accept a certificate the NAS made itself. It is shown first, and nothing is sent until
+    /// you say it is the right one.
+    #[arg(long)]
+    own_certificate: bool,
+    /// The SHA-256 of the NAS's own certificate to expect, rather than being asked about it.
+    #[arg(long)]
+    certificate: Option<String>,
+}
+
+/// Where the copies are in a cloud account.
+#[cfg(feature = "tui")]
+#[derive(clap::Args)]
+struct AccountSource {
+    /// The account's email address or user name.
+    user: String,
+    /// Folder the copies are in. "WM Pass" if left out.
+    #[arg(long, default_value = "")]
+    folder: String,
 }
 
 /// A place's password, asked for. `WMPASS_PLACE_PASSWORD` answers instead, for tests and
@@ -457,9 +592,72 @@ fn place_secret(prompt: &str) -> Result<String, String> {
     rpassword::prompt_password(prompt).map_err(|e| format!("could not read the password: {e}"))
 }
 
+/// Asks for a line, on standard error, so what is listed stays alone on standard output.
+#[cfg(feature = "tui")]
+fn ask(prompt: &str) -> Result<String, String> {
+    use std::io::{BufRead, Write};
+    eprint!("{prompt}");
+    let _ = std::io::stderr().flush();
+    let mut line = String::new();
+    std::io::stdin().lock().read_line(&mut line).map_err(|e| e.to_string())?;
+    Ok(line.trim().to_owned())
+}
+
+/// Whether a person says that a fingerprint is the right one.
+#[cfg(feature = "tui")]
+fn says_yes(prompt: &str) -> Result<bool, String> {
+    Ok(matches!(ask(prompt)?.to_lowercase().as_str(), "y" | "yes"))
+}
+
+/// Settles which certificate a NAS is held to, before anything that signs in is sent to it.
+#[cfg(feature = "tui")]
+fn trust_nas(place: &mut wmpass_tui::restore::Place, expected: Option<&str>) -> Result<(), String> {
+    use std::io::IsTerminal;
+    use wmpass_tui::restore;
+    let Some(pin) = restore::certificate(place)? else { return Ok(()) };
+    let shown = restore::certificate_text(&pin);
+    let plain = |text: &str| text.chars().filter(char::is_ascii_hexdigit).collect::<String>().to_lowercase();
+    match expected {
+        Some(expected) if plain(expected) == plain(&shown) => {}
+        Some(_) => return Err(format!("the NAS shows another certificate: {shown}. Nothing was sent to it")),
+        None => {
+            eprintln!("The NAS made its own certificate, with this SHA-256:\n{shown}");
+            if !std::io::stdin().is_terminal() {
+                return Err("check it, then give it with --certificate. Nothing was sent to the NAS".to_owned());
+            }
+            if !says_yes("Is it the one in the NAS's own settings? [y/N] ")? {
+                return Err("not trusted, and nothing was sent to the NAS".to_owned());
+            }
+        }
+    }
+    restore::trust_certificate(place, &pin);
+    Ok(())
+}
+
+/// Signs in to a place that wants it, asking for a code or a second password as it does.
+#[cfg(feature = "tui")]
+fn sign_in_to(place: &mut wmpass_tui::restore::Place) -> Result<(), String> {
+    use wmpass_tui::restore::{self, Need};
+    let mut step = serde_json::json!({});
+    while let Some(need) = restore::sign_in(place, &step)? {
+        eprintln!("{}.", need.question());
+        let answer = zeroize::Zeroizing::new(match &need {
+            Need::Code { .. } => ask("Code: ")?,
+            Need::MailboxPassword => rpassword::prompt_password("Mailbox password: ").map_err(|e| format!("could not read the password: {e}"))?,
+            Need::Approval { .. } => ask("Press Enter once you have. ")?,
+        });
+        if answer.is_empty() && !matches!(need, Need::Approval { .. }) {
+            return Err("nothing was typed, so the sign-in stopped".to_owned());
+        }
+        step = need.step(&answer);
+    }
+    Ok(())
+}
+
 #[cfg(feature = "tui")]
 fn restore(from: Source, into: Option<PathBuf>, latest: bool, list_only: bool) -> Result<(), String> {
-    use std::io::{BufRead, Write};
+    use serde_json::json;
+    use std::io::{BufRead, IsTerminal, Write};
     use wmpass_tui::restore::{self, Kind, Secrets, Spot};
     use zeroize::Zeroizing;
 
@@ -468,20 +666,39 @@ fn restore(from: Source, into: Option<PathBuf>, latest: bool, list_only: bool) -
         None if list_only => PathBuf::new(),
         None => restore::default_target().ok_or("say where to keep the vault with --into")?,
     };
-    if !list_only && wmpass_tui::app_folder::names(&into).is_ok_and(|n| !n.is_empty()) {
+    if !list_only && wmpass_tui::app_folder::is_taken(&into) {
         return Err(format!("{} already holds a vault; open it, or restore somewhere else with --into", into.display()));
     }
     let mut secrets = Secrets::default();
+    let mut expected = None;
+    let kind = match &from {
+        Source::Webdav { .. } => Kind::WebDav,
+        Source::S3 { .. } => Kind::S3,
+        Source::Sftp { .. } => Kind::Sftp,
+        Source::Ftp { .. } => Kind::Ftp,
+        Source::Smb { .. } => Kind::Smb,
+        Source::Nfs { .. } => Kind::Nfs,
+        Source::Synology(_) => Kind::Synology,
+        Source::Qnap(_) => Kind::Qnap,
+        Source::Git { .. } => Kind::Git,
+        Source::Imap { .. } => Kind::Imap,
+        Source::PCloud(_) => Kind::PCloud,
+        Source::Mega(_) => Kind::Mega,
+        Source::ICloud(_) => Kind::ICloud,
+        Source::Proton(_) => Kind::Proton,
+        Source::Folder { .. } => Kind::Folder,
+    };
+    let extra = |values: serde_json::Value| values.as_object().cloned().unwrap_or_default();
     let spot = match from {
         Source::Webdav { url, user } => {
             if user.is_some() {
                 secrets.password = Zeroizing::new(place_secret("WebDAV password: ")?);
             }
-            Spot { kind: Kind::WebDav, url, user: user.unwrap_or_default(), ..Spot::default() }
+            Spot { kind, url, user: user.unwrap_or_default(), ..Spot::default() }
         }
         Source::S3 { bucket, access_key, endpoint, region, prefix, virtual_host } => {
             secrets.password = Zeroizing::new(place_secret("S3 secret access key: ")?);
-            Spot { kind: Kind::S3, bucket, access_key, endpoint, region, prefix, virtual_host, ..Spot::default() }
+            Spot { kind, bucket, access_key, endpoint, region, prefix, virtual_host, ..Spot::default() }
         }
         Source::Sftp { host, user, port, path, identity, host_key } => {
             match identity {
@@ -492,18 +709,60 @@ fn restore(from: Source, into: Option<PathBuf>, latest: bool, list_only: bool) -
                 }
                 None => secrets.password = Zeroizing::new(place_secret("SFTP password: ")?),
             }
-            Spot { kind: Kind::Sftp, host, user, port, path, host_key: host_key.unwrap_or_default(), ..Spot::default() }
+            Spot { kind, host, user, port, path, host_key: host_key.unwrap_or_default(), ..Spot::default() }
         }
-        Source::Folder { path } => Spot { kind: Kind::Folder, path: path.to_string_lossy().into_owned(), ..Spot::default() },
+        Source::Ftp { host, user, port, path, security } => {
+            secrets.password = Zeroizing::new(place_secret("FTP password: ")?);
+            let port = port.unwrap_or(if security == "implicit" { restore::FTPS_PORT } else { 0 });
+            let extra = extra(json!({"security": security, "secure": security != "none"}));
+            Spot { kind, host, user, port, path, extra, ..Spot::default() }
+        }
+        Source::Smb { host, share, user, domain, port, path, allow_unencrypted } => {
+            secrets.password = Zeroizing::new(place_secret("SMB password: ")?);
+            let extra = extra(json!({"share": share, "domain": domain, "encrypt": !allow_unencrypted}));
+            Spot { kind, host, user, port: port.unwrap_or(0), path, extra, ..Spot::default() }
+        }
+        Source::Nfs { host, export, path, uid, gid } => {
+            let extra = extra(json!({"export": export, "uid": uid, "gid": gid}));
+            Spot { kind, host, path, extra, ..Spot::default() }
+        }
+        Source::Synology(nas) | Source::Qnap(nas) => {
+            secrets.password = Zeroizing::new(place_secret("NAS password: ")?);
+            let extra = extra(json!({"server": nas.server, "own_certificate": nas.own_certificate || nas.certificate.is_some()}));
+            expected = nas.certificate;
+            Spot { kind, user: nas.user, path: nas.path, extra, ..Spot::default() }
+        }
+        Source::Git { repository, provider, server, branch, path } => {
+            secrets.password = Zeroizing::new(place_secret("Access token: ")?);
+            let extra = extra(json!({"repository": repository, "provider": provider, "server": server, "branch": branch}));
+            Spot { kind, path, extra, ..Spot::default() }
+        }
+        Source::Imap { host, user, port, security, mailbox } => {
+            secrets.password = Zeroizing::new(place_secret("Mail password: ")?);
+            let extra = extra(json!({"security": security, "folder": mailbox}));
+            Spot { kind, host, user, port: port.unwrap_or(0), extra, ..Spot::default() }
+        }
+        Source::PCloud(account) | Source::Mega(account) | Source::ICloud(account) | Source::Proton(account) => {
+            secrets.password = Zeroizing::new(place_secret("Password: ")?);
+            Spot { kind, user: account.user, extra: extra(json!({"folder": account.folder})), ..Spot::default() }
+        }
+        Source::Folder { path } => Spot { kind, path: path.to_string_lossy().into_owned(), ..Spot::default() },
     };
     let mut place = spot.place(&secrets);
     drop(secrets);
+    trust_nas(&mut place, expected.as_deref())?;
+    if kind.signs_in() {
+        sign_in_to(&mut place)?;
+    }
     let copies = restore::copies(&mut place)?;
-    if spot.kind == Kind::Sftp
-        && spot.host_key.is_empty()
+    if spot.host_key.is_empty()
         && let Some(key) = restore::fingerprint(&place)
     {
         eprintln!("Server key {key}. Check that it matches your server's.");
+        // A script has nobody to ask, and gives the key with --host-key when it has it.
+        if std::io::stdin().is_terminal() && !says_yes("Does it? [y/N] ")? {
+            return Err("not trusted, so nothing was restored. That server was given your sign-in: change it if the server is not yours".to_owned());
+        }
     }
     if copies.is_empty() {
         return Err("no WM Pass backups there; check the address or folder".to_owned());

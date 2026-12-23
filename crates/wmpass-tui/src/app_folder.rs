@@ -40,9 +40,32 @@ pub fn default_root() -> Option<PathBuf> {
     base.map(|b| b.join(APP_ID))
 }
 
-/// Whether `path` is an app folder rather than a vault file.
+/// What only the app itself puts in its folder, for knowing it by another name.
+const MARKS: [&str; 3] = ["sealed/key", "sealed/places.bin", "sealed/lan.bin"];
+
+/// Whether everything the app would keep in `root` is the app's: it is where the app looks, or the
+/// app has left its marks there. Any other folder may hold files of its owner's by the same names.
+fn is_the_apps(root: &Path) -> bool {
+    let same = |other: &Path| other == root || fs::canonicalize(other).is_ok_and(|a| fs::canonicalize(root).is_ok_and(|b| a == b));
+    root.file_name().is_some_and(|name| name == APP_ID)
+        || default_root().is_some_and(|other| same(&other))
+        || MARKS.iter().any(|mark| root.join(mark).is_file())
+}
+
+/// Whether a file is named as the app names its vaults and decoys, which its owner's are not.
+fn is_random(name: &str) -> bool {
+    !name.is_empty() && name.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// Whether `path` is an app folder rather than a vault file, or a folder that only has one named
+/// `vaults` in it.
 pub fn is_app_folder(path: &Path) -> bool {
-    path.join("vaults").is_dir()
+    path.join("vaults").is_dir() && (!is_taken(path) || names(path).is_ok_and(|n| !n.is_empty()))
+}
+
+/// Whether there is anything at all in `vaults/`, so that nothing new is put among it.
+pub fn is_taken(root: &Path) -> bool {
+    listed(root).is_ok_and(|names| !names.is_empty())
 }
 
 /// The app's folder, if the app has a vault in it.
@@ -50,12 +73,20 @@ pub fn with_vaults() -> Option<PathBuf> {
     default_root().filter(|root| names(root).is_ok_and(|n| !n.is_empty()))
 }
 
-/// The file names in `vaults/`, in the order the app tries them.
-pub fn names(root: &Path) -> std::io::Result<Vec<String>> {
-    let mut out: Vec<String> = fs::read_dir(root.join("vaults"))?
+fn listed(root: &Path) -> std::io::Result<Vec<String>> {
+    Ok(fs::read_dir(root.join("vaults"))?
         .filter_map(|e| e.ok()?.file_name().into_string().ok())
         .filter(|n| !n.starts_with('.') && !n.ends_with(".part"))
-        .collect();
+        .collect())
+}
+
+/// The file names in `vaults/`, in the order the app tries them. In a folder that may not be the
+/// app's, only those it would have given.
+pub fn names(root: &Path) -> std::io::Result<Vec<String>> {
+    let mut out = listed(root)?;
+    if !out.iter().all(|n| is_random(n)) && !is_the_apps(root) {
+        out.retain(|n| is_random(n));
+    }
     out.sort();
     Ok(out)
 }
@@ -73,10 +104,35 @@ pub fn vault_path(root: &Path, name: &str) -> PathBuf {
     root.join("vaults").join(name)
 }
 
-/// The app folder a vault file is in, if it is in one.
+/// The file a vault nested in another is kept in, for the name its link has. `None` when that is
+/// not a plain name: it comes from the vault, and must not lead anywhere else.
+pub fn linked_path(root: &Path, name: &str) -> Option<PathBuf> {
+    let plain = !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'));
+    plain.then(|| root.join("linked").join(name))
+}
+
+/// The app folder a nested vault's file is in, if it is one.
+pub fn linked_root_of(vault: &Path) -> Option<PathBuf> {
+    let parent = vault.parent().filter(|p| p.file_name().is_some_and(|n| n == "linked"))?;
+    parent.parent().filter(|root| is_app_folder(root)).map(Path::to_owned)
+}
+
+/// The app folder a vault file is in, if it is in one. A folder named `vaults` does not make its
+/// parent the app's: the file has a name the app would give it, or the folder is known to be.
 pub fn root_of(vault: &Path) -> Option<PathBuf> {
+    let root = under_vaults(vault)?;
+    (vault.file_name()?.to_str().is_some_and(is_random) || is_the_apps(root)).then(|| root.to_owned())
+}
+
+fn under_vaults(vault: &Path) -> Option<&Path> {
     let parent = vault.parent()?;
-    (parent.file_name()? == "vaults" && vault.extension().is_none()).then(|| parent.parent().map(Path::to_owned)).flatten()
+    (parent.file_name()? == "vaults" && vault.extension().is_none()).then(|| parent.parent()).flatten()
+}
+
+/// Where the attachments of a vault on its own already are, if they were put where the app keeps
+/// its own because the folder it is in is named `vaults`. They are found there still.
+pub fn misplaced_blobs(vault: &Path) -> Option<PathBuf> {
+    Some(under_vaults(vault)?.join("blobs").join(vault.file_name()?)).filter(|dir| dir.is_dir())
 }
 
 /// A new random file name, as the app makes them.
@@ -206,8 +262,35 @@ const WIPED_FILES: [&str; 6] = [
 
 /// A duress password set to wipe: the vaults go, and with them every sign of what was in them,
 /// as in the app. The app's settings stay, apart from the result of the last breach check. One
-/// thing that will not go does not keep the rest.
+/// thing that will not go does not keep the rest. In a folder that may not be the app's, only
+/// what is named as the app names it goes.
 pub fn wipe(root: &Path) {
+    if is_the_apps(root) {
+        wipe_all(root);
+    } else {
+        wipe_named(root);
+    }
+    let door = DoorState::load(root);
+    DoorState { device: door.device, ..DoorState::default() }.save(root);
+}
+
+/// The vaults, decoys and nested vaults with their attachments, by their names.
+fn wipe_named(root: &Path) {
+    for part in ["vaults", "linked"] {
+        for entry in fs::read_dir(root.join(part)).into_iter().flatten().flatten() {
+            let file = entry.file_name();
+            let Some(name) = file.to_str().map(|n| n.strip_suffix(".part").unwrap_or(n)).filter(|n| is_random(n)) else { continue };
+            let _ = fs::remove_file(entry.path());
+            let _ = fs::remove_dir_all(root.join("blobs").join(name));
+        }
+    }
+    // These go only when nothing is left in them.
+    for part in ["vaults", "linked", "blobs"] {
+        let _ = fs::remove_dir(root.join(part));
+    }
+}
+
+fn wipe_all(root: &Path) {
     for part in WIPED_FOLDERS {
         let _ = fs::remove_dir_all(root.join(part));
     }
@@ -223,8 +306,6 @@ pub fn wipe(root: &Path) {
             let _ = write(&path, &text);
         }
     }
-    let door = DoorState::load(root);
-    DoorState { device: door.device, ..DoorState::default() }.save(root);
 }
 
 /// The app's own timers, for using its vault the way it is set to: auto-lock seconds, clipboard
@@ -290,6 +371,41 @@ mod tests {
         assert_eq!((door.device, door.fails, door.retry_at, door.seen.len()), (42, 0, 0, 0));
         // Again, with nothing there to remove.
         wipe(root);
+    }
+
+    #[test]
+    fn a_folder_that_only_holds_vaults_is_not_the_apps() {
+        let dir = tempfile::tempdir().expect("dir");
+        let home = dir.path();
+        let mine = ["accounts/2024.csv", "settings/accounts.json", "settings/places.json", "linked/notes", "blobs/other/x", "vaults/personal"];
+        for file in mine {
+            write(&home.join(file), b"mine").expect("write");
+        }
+        let vault = home.join("vaults/personal");
+        assert!(!is_app_folder(home) && is_taken(home));
+        assert_eq!(root_of(&vault), None);
+        assert_eq!(crate::store::blob_dir(&vault), home.join("vaults/personal.blobs"));
+        write(&home.join("blobs/personal/f1"), b"sealed").expect("write");
+        assert_eq!(crate::store::blob_dir(&vault), home.join("blobs/personal"), "ones already put there are found");
+
+        // The app's own files copied into it are the app's, and nothing beside them is.
+        for file in ["vaults/0123abcd", "vaults/ffff", "vaults/ffff.part", "blobs/0123abcd/f1", "linked/4567", "blobs/4567/f1"] {
+            write(&home.join(file), b"x").expect("write");
+        }
+        assert_eq!(root_of(&home.join("vaults/0123abcd")).as_deref(), Some(home));
+        assert_eq!(names(home).expect("names"), ["0123abcd", "ffff"]);
+        wipe(home);
+        for file in mine {
+            assert_eq!(fs::read(home.join(file)).expect("still there"), b"mine", "{file}");
+        }
+        assert!(home.join("blobs/personal/f1").exists());
+        for gone in ["vaults/0123abcd", "vaults/ffff", "vaults/ffff.part", "blobs/0123abcd", "linked/4567", "blobs/4567"] {
+            assert!(!home.join(gone).exists(), "{gone}");
+        }
+        assert!(!is_app_folder(home));
+        // One with the app's marks is the app's, whatever it is called.
+        write(&home.join("sealed/lan.bin"), b"x").expect("write");
+        assert_eq!(root_of(&vault).as_deref(), Some(home));
     }
 
     #[test]

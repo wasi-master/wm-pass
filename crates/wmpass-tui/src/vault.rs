@@ -191,6 +191,15 @@ const CODE_SHOWN: Duration = Duration::from_secs(15);
 /// stays longer than one that comes back by itself.
 const TAKEN_SHOWN: Duration = Duration::from_secs(60);
 
+/// A counter-based code that was taken.
+#[derive(Debug)]
+struct Taken {
+    value: Zeroizing<String>,
+    at: Instant,
+    /// What the item's code was set to right after, to notice it being set up anew.
+    set_at: Option<String>,
+}
+
 /// The choices about codes that the vault screen is drawn by, from the settings.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CodeLook {
@@ -246,7 +255,7 @@ pub struct VaultUi {
     pub code_shown: HashMap<String, Instant>,
     /// Counter-based codes taken and still on screen, by item. Copying one of these again gives
     /// the same code; only a new one moves the counter.
-    taken: HashMap<String, (Zeroizing<String>, Instant)>,
+    taken: HashMap<String, Taken>,
     pub generator: Generator,
     pub health: Option<Health>,
     pub health_group: usize,
@@ -664,6 +673,7 @@ impl VaultUi {
 
     /// The code shown in the detail pane, fresh.
     pub fn refresh_code(&mut self) {
+        self.forget_replaced();
         self.code = match (&self.detail, self.current_id()) {
             (Some(d), Some(id)) if d.otp.is_some() => self.engine.codes(Some(&[id])).ok().and_then(|mut c| c.pop()),
             _ => None,
@@ -674,10 +684,22 @@ impl VaultUi {
     }
 
     /// Puts a counter-based code that was taken back on its item.
-    fn fill_taken(taken: &HashMap<String, (Zeroizing<String>, Instant)>, code: &mut Code) {
-        if let Some((value, _)) = taken.get(&code.id) {
-            code.code = Some(crate::engine::Wiped::new(value));
+    fn fill_taken(taken: &HashMap<String, Taken>, code: &mut Code) {
+        if let Some(taken) = taken.get(&code.id) {
+            code.code = Some(crate::engine::Wiped::new(&taken.value));
         }
+    }
+
+    /// When an item's counter-based code was last set, if it has one.
+    fn counter_set_at(engine: &mut Engine, id: &str) -> Option<String> {
+        engine.detail(id).ok()?.otp.filter(|otp| otp.kind == "hotp")?.set_at
+    }
+
+    /// Drops the codes taken from items whose code has been replaced since, or was taken again
+    /// on another device: they are no longer the item's.
+    fn forget_replaced(&mut self) {
+        let Self { taken, engine, .. } = self;
+        taken.retain(|id, taken| Self::counter_set_at(engine, id) == taken.set_at);
     }
 
     /// An item's one-time code, to hand out. A counter-based one that is on screen comes out as
@@ -686,11 +708,13 @@ impl VaultUi {
         if !counter {
             return self.engine.reveal(&Secret::Code, id);
         }
-        if let Some((value, _)) = self.taken.get(id) {
-            return Ok(value.clone());
+        self.forget_replaced();
+        if let Some(taken) = self.taken.get(id) {
+            return Ok(taken.value.clone());
         }
         let value = self.engine.hotp_next(id)?;
-        self.taken.insert(id.to_owned(), (value.clone(), Instant::now()));
+        let set_at = Self::counter_set_at(&mut self.engine, id);
+        self.taken.insert(id.to_owned(), Taken { value: value.clone(), at: Instant::now(), set_at });
         if self.current_id().as_deref() == Some(id) {
             self.refresh_code();
         }
@@ -711,7 +735,7 @@ impl VaultUi {
         let before = self.code_shown.len() + self.taken.len();
         self.code_shown.retain(|_, at| at.elapsed() < CODE_SHOWN);
         let taken = self.taken.len();
-        self.taken.retain(|_, (_, at)| at.elapsed() < TAKEN_SHOWN);
+        self.taken.retain(|_, taken| taken.at.elapsed() < TAKEN_SHOWN);
         if taken != self.taken.len() {
             self.refresh_code();
             if self.tab == Tab::Codes {
@@ -723,6 +747,7 @@ impl VaultUi {
 
     /// Every live code, filtered.
     pub fn refresh_codes(&mut self) {
+        self.forget_replaced();
         let filter = self.code_filter.text().to_lowercase();
         let mut codes = self.engine.codes(None).unwrap_or_default();
         codes.retain(|c| {

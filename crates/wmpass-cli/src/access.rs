@@ -10,14 +10,12 @@ use std::path::{Path, PathBuf};
 
 use wmpass_core::format::{FactorKind, FactorOutput, KdfConfig, SlotAction, key_file_factor};
 use wmpass_core::vault::{OpenOutcome, Vault, open_set};
-use wmpass_core::{Error, Secret, emergency};
+use wmpass_core::emergency::{self, KIT_LABEL};
+use wmpass_core::{Error, Secret};
 
 use crate::ask;
 use crate::file::{Opened, open_shared, open_to_change, read_file, write_new};
 use crate::{device, kdf_params, now_ms};
-
-/// The name the engine gives an emergency kit's way in.
-const KIT_LABEL: &str = "Emergency access";
 
 /// Whether a password opens the vault in `bytes`.
 fn opens(bytes: &[u8], password: &Secret, factors: &[FactorOutput]) -> Result<(), String> {
@@ -91,7 +89,6 @@ fn replace(vault: &mut Vault, index: usize, label: &str, password: &Secret, key:
     let now = now_ms();
     let secret = password.expose().as_bytes();
     let factor = key.map(|output| (&FactorKind::KeyFile, output));
-    let taken = vault.doc.slots.get(index).is_some_and(|slot| slot.used);
     let add = |vault: &mut Vault| {
         if key.is_some() {
             free_here(vault, password)?;
@@ -99,20 +96,17 @@ fn replace(vault: &mut Vault, index: usize, label: &str, password: &Secret, key:
         vault.add_slot(secret, label, SlotAction::Open, factor, now).map(drop).map_err(|e| e.to_string())
     };
     let remove = |vault: &mut Vault| vault.remove_slot(index, now).map_err(|e| e.to_string());
-    match (taken, used(vault).len() > 1) {
-        (false, _) => add(vault),
-        // Taken out first, so that its own old password does not count as being in use.
-        (true, true) => {
-            remove(vault)?;
-            add(vault)
-        }
-        // The only way in cannot be taken out, and nothing else can be in use.
-        (true, false) if key.is_none() => vault.change_password(index, secret, now).map_err(|e| e.to_string()),
-        (true, false) => {
-            vault.add_slot(secret, label, SlotAction::Open, factor, now).map_err(|e| e.to_string())?;
-            remove(vault)
-        }
+    // Taken out first, so that its own old password does not count as being in use.
+    if used(vault).len() > 1 {
+        remove(vault)?;
+        return add(vault);
     }
+    // The only way in cannot be taken out, and nothing else can be in use.
+    if key.is_none() {
+        return vault.change_password(index, secret, now).map_err(|e| e.to_string());
+    }
+    vault.add_slot(secret, label, SlotAction::Open, factor, now).map_err(|e| e.to_string())?;
+    remove(vault)
 }
 
 /// Changes the password that was just typed.
@@ -286,7 +280,7 @@ pub fn open_with(vault: &Path, given: Vec<String>) -> Result<Opened, String> {
 }
 
 /// Gives a vault opened with shares a new master password, in its own file or in a new one at
-/// `out`. Its other ways in stay as they are.
+/// `out`, in the place of the one that was lost. Its other ways in stay as they are.
 pub fn recover(mut opened: Opened, out: Option<PathBuf>, weak: bool) -> Result<(), String> {
     if let Some(out) = out.as_ref().filter(|out| out.exists()) {
         return Err(format!("{} already exists", out.display()));
@@ -297,8 +291,7 @@ pub fn recover(mut opened: Opened, out: Option<PathBuf>, weak: bool) -> Result<(
         free_in_folder(&opened, &new)?;
         opened.pull()?;
     }
-    // The first place is the master password's, in every app.
-    replace(&mut opened.vault, 0, "Master password", &new, None)?;
+    opened.vault.set_master_password(new.expose().as_bytes(), now_ms()).map_err(|e| e.to_string())?;
     let Some(out) = out else {
         opened.save_if(|bytes| opens(bytes, &new, &[]))?;
         #[cfg(feature = "tui")]

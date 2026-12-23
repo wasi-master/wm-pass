@@ -177,6 +177,28 @@ fn generate_needs_no_vault() {
 }
 
 #[test]
+fn restoring_from_a_nas_asks_about_its_certificate_first() {
+    let dir = tempfile::tempdir().unwrap();
+    let into = dir.path().join("restored");
+    let nas = |more: &[&str]| {
+        let mut run = cli(dir.path(), "pw");
+        run.env("WMPASS_PLACE_PASSWORD", "nas-pw");
+        run.args(["restore", "synology", "--user", "me", "--path", "/home/x", "--into", into.to_str().unwrap(), "--latest"]).args(more);
+        String::from_utf8(run.assert().failure().get_output().stderr.clone()).unwrap()
+    };
+    // Nothing listens there, so the certificate is as far as it gets.
+    assert_eq!(nas(&["127.0.0.1:1", "--own-certificate"]), "The NAS could not be reached\n");
+    assert_eq!(nas(&["127.0.0.1:1", "--certificate", "AB:CD"]), "The NAS could not be reached\n");
+    assert!(nas(&["http://127.0.0.1:1", "--own-certificate"]).contains("https"));
+    assert!(!into.exists());
+
+    let kinds = stdout(cli(dir.path(), "pw").args(["restore", "--help"]));
+    for kind in ["webdav", "s3", "sftp", "ftp", "smb", "nfs", "synology", "qnap", "git", "imap", "pcloud", "mega", "icloud", "proton", "folder"] {
+        assert!(kinds.contains(&format!("\n  {kind} ")), "{kind}\n{kinds}");
+    }
+}
+
+#[test]
 fn a_vault_comes_back_from_a_backup_location() {
     use wmpass_sinks::backups::{BundleFile, bundle};
     let dir = tempfile::tempdir().unwrap();

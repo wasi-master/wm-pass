@@ -18,6 +18,7 @@ use crate::engine::{self, ImportPreview, Secret, Unlock, Wiped};
 use crate::settings::{self, Look, Setting};
 use crate::draw::Hit;
 use crate::generator::{Generator, Knob, Mode};
+use crate::handover::{HandoverUi, Step};
 use crate::input::Input;
 use crate::link::{LinkUi, Role, Stage};
 use crate::motion::Motion;
@@ -129,6 +130,8 @@ pub enum PickFor {
     /// A ready-made recipe for the generator.
     Preset,
     Access(access::List),
+    /// A vault nested in this one, by its file.
+    Nested,
 }
 
 /// A palette command.
@@ -169,8 +172,12 @@ pub enum Command {
     Icons,
     SyncSettings,
     SkipLocal,
+    SendItem,
+    ReceiveItem,
     AddDevice,
     IntoApp,
+    Nested,
+    LeaveNested,
     LockAfter,
     ClearClipboard,
     Items,
@@ -196,7 +203,7 @@ pub enum Command {
 }
 
 /// Every palette command, with its words and key.
-pub const COMMANDS: [(Command, &str, &str); 59] = [
+pub const COMMANDS: [(Command, &str, &str); 63] = [
     (Command::New, "New item", "n"),
     (Command::Edit, "Edit item", "e"),
     (Command::CopyPassword, "Copy password", "c"),
@@ -224,6 +231,7 @@ pub const COMMANDS: [(Command, &str, &str); 59] = [
     (Command::Remind, "Remind me to change its password", ""),
     (Command::Destroy, "Have the item delete itself", ""),
     (Command::MakeLogin, "Make this code a login", ""),
+    (Command::SendItem, "Send to a device: hand this item over by code", ""),
     (Command::Trash, "Move to the trash", "d"),
     (Command::NewFolder, "New folder", ""),
     (Command::Import, "Import from another app", ""),
@@ -235,8 +243,11 @@ pub const COMMANDS: [(Command, &str, &str); 59] = [
     (Command::Motion, "Animations on or off", ""),
     (Command::SyncSettings, "Sync settings with the vault on or off", ""),
     (Command::SkipLocal, "Leave local addresses out of Health or not", ""),
+    (Command::ReceiveItem, "Receive an item another device sends", ""),
     (Command::AddDevice, "Add a new device: send this vault to it", ""),
     (Command::IntoApp, "Keep this vault in the WM Pass app on this computer", ""),
+    (Command::Nested, "Open a vault nested in this one", "ctrl+o"),
+    (Command::LeaveNested, "Go back to the vault this one is in", "ctrl+o"),
     (Command::LockAfter, "Lock after…", ""),
     (Command::ClearClipboard, "Clear the clipboard after…", ""),
     (Command::RevealSeconds, "Hide a shown secret after…", ""),
@@ -354,6 +365,8 @@ pub enum Overlay {
     Import(ImportPreview),
     /// Moving the vault to or from another device.
     Link(Box<LinkUi>),
+    /// Handing one item to or from another device.
+    Handover(Box<HandoverUi>),
     /// Bringing a vault here from a place its backups are kept.
     Restore(Box<crate::restore::RestoreUi>),
     /// A Wi-Fi network's code, for another phone's camera.
@@ -378,6 +391,7 @@ impl Overlay {
             Self::Restore(_) => 10,
             Self::WifiCode { .. } => 11,
             Self::Notice { .. } => 12,
+            Self::Handover(_) => 13,
         }
     }
 }
@@ -521,6 +535,13 @@ impl App {
         self.key(key);
     }
 
+    /// For tests: as though no key had been pressed for this long. Answers whether the clock goes
+    /// back that far.
+    #[cfg(test)]
+    pub fn idle_for_test(&mut self, time: Duration) -> bool {
+        Instant::now().checked_sub(time).map(|then| self.last_input = then).is_some()
+    }
+
     /// For tests: the slow work a key left for after the next frame.
     #[cfg(test)]
     pub fn finish_for_test(&mut self) {
@@ -630,6 +651,11 @@ impl App {
             // The spinner and the countdown move.
             changed = true;
         }
+        if let Some(Overlay::Handover(ui)) = &mut self.overlay {
+            // The countdown moves.
+            ui.tick();
+            changed = true;
+        }
         if let Some(Overlay::Restore(ui)) = &mut self.overlay {
             // The spinner moves while the place is asked.
             changed |= ui.busy();
@@ -692,7 +718,7 @@ impl App {
     }
 
     /// Takes the settings other devices left in the vault, then leaves any this terminal has
-    /// changed that the vault has never held.
+    /// changed that the vault has never held, but for the reveal time older versions saved unasked.
     fn pull_settings(&mut self) {
         if !self.prefs.sync_settings {
             return;
@@ -707,7 +733,8 @@ impl App {
                 continue;
             }
             let Some(value) = held.get(key) else {
-                if self.prefs.synced(key) != defaults.synced(key) {
+                let old = key == "reveal_seconds" && self.prefs.reveal_seconds == store::REVEAL_OLD;
+                if !old && self.prefs.synced(key) != defaults.synced(key) {
                     missing.insert(key.to_owned(), self.prefs.synced(key));
                 }
                 continue;
@@ -793,7 +820,7 @@ impl App {
         self.overlay = None;
         let door = Door::new(None, &self.prefs.recent);
         if let Screen::Vault(ui) = std::mem::replace(&mut self.screen, Screen::Door(Box::new(door))) {
-            let path = ui.engine.path().to_owned();
+            let path = ui.engine.door_path().to_owned();
             ui.engine.lock();
             if let Screen::Door(door) = &mut self.screen {
                 door.path.set(&path.to_string_lossy());
@@ -920,12 +947,18 @@ impl App {
     }
 
     /// Goes in to a vault that has just been opened from `path`.
-    fn enter(&mut self, mut engine: Box<engine::Engine>, rollback: Option<(u64, u64)>, path: &std::path::Path) {
+    fn enter(&mut self, engine: Box<engine::Engine>, rollback: Option<(u64, u64)>, path: &std::path::Path) {
         self.prefs.remember(path);
-        let name = engine.name.clone();
         if let Some(root) = engine.app_folder() {
             self.follow_app_timers(root);
         }
+        self.show_vault(engine, rollback, "unlocked");
+    }
+
+    /// Puts an open vault on screen from the start, with nothing of the one before it, and says
+    /// what `came` of it.
+    fn show_vault(&mut self, mut engine: Box<engine::Engine>, rollback: Option<(u64, u64)>, came: &str) {
+        let name = engine.name.clone();
         let swept = engine.sweep();
         let mut ui = VaultUi::new(engine);
         ui.generator = Generator::from_prefs(&self.prefs);
@@ -938,8 +971,25 @@ impl App {
                 format!("This copy is older than one seen here (revision {file}, seen {seen}). Check your sync"),
             ),
             (None, Err(e)) => self.say(Level::Warn, format!("What was due to be deleted is still there: {e}")),
-            (None, Ok(0)) => self.say(Level::Good, format!("{name} unlocked")),
-            (None, Ok(n)) => self.say(Level::Good, format!("{name} unlocked. {} due to be deleted went for good", items(n))),
+            (None, Ok(0)) => self.say(Level::Good, format!("{name} {came}")),
+            (None, Ok(n)) => self.say(Level::Good, format!("{name} {came}. {} due to be deleted went for good", items(n))),
+        }
+    }
+
+    /// Goes into a nested vault, or back out of it when `file` is `None`.
+    fn trade_vault(&mut self, file: Option<&str>) {
+        let Screen::Vault(ui) = &mut self.screen else { return };
+        let (rollback, came) = match file {
+            Some(file) => match ui.engine.enter_nested(file) {
+                Ok(rollback) => (rollback, "opened"),
+                Err(e) => return self.say(Level::Bad, e),
+            },
+            None if ui.engine.leave_nested() => (None, "is open again"),
+            None => return self.say(Level::Info, "This vault is not in another one"),
+        };
+        let door = Screen::Door(Box::new(Door::new(None, &self.prefs.recent)));
+        if let Screen::Vault(ui) = std::mem::replace(&mut self.screen, door) {
+            self.show_vault(ui.engine, rollback, came);
         }
     }
 
@@ -991,6 +1041,10 @@ impl App {
             KeyCode::Char(':') => return self.open_palette(),
             KeyCode::Char('t') if ctrl => return self.command(Command::Theme),
             KeyCode::Char('d') if ctrl => return self.command(Command::Duplicate),
+            KeyCode::Char('o') if ctrl => {
+                let inside = ui.engine.nested_in().is_some();
+                return self.command(if inside { Command::LeaveNested } else { Command::Nested });
+            }
             KeyCode::Char('?') => return self.command(Command::Help),
             KeyCode::Char('q') => return self.command(Command::Quit),
             KeyCode::Char(n @ '1'..='5') => {
@@ -1161,7 +1215,44 @@ impl App {
             }
             picked.clone()
         };
+        // Its password, its name and its place are looked after from the vault it is in.
+        if let Some(outer) = ui.engine.nested_in()
+            && matches!(
+                command,
+                Command::ChangePassword
+                    | Command::Rekey
+                    | Command::Unlocks
+                    | Command::Duress
+                    | Command::Kit
+                    | Command::RenameVault
+                    | Command::AddDevice
+                    | Command::IntoApp
+            )
+        {
+            let text = format!("That is for {outer}, which this vault is in. ctrl+o goes back to it");
+            return self.say(Level::Info, text);
+        }
         match command {
+            Command::Nested => {
+                if let Some(outer) = ui.engine.nested_in() {
+                    let text = format!("Go back to {outer} first, with ctrl+o");
+                    return self.say(Level::Info, text);
+                }
+                if ui.engine.app_folder().is_none() {
+                    return self.say(Level::Info, "Only the WM Pass app's vault can have others in it");
+                }
+                let held = match ui.engine.nested() {
+                    Ok(held) => held,
+                    Err(e) => return self.say(Level::Bad, e),
+                };
+                let items: Vec<(String, String)> = held.iter().filter(|n| !n.shared).map(|n| (n.file.clone(), n.name.clone())).collect();
+                if items.is_empty() {
+                    let shared = !held.is_empty();
+                    return self.say(Level::Info, if shared { "Vaults shared with other people open in the WM Pass apps" } else { "No vault is nested in this one. The WM Pass apps make them" });
+                }
+                self.overlay = Some(Overlay::Pick { title: "Open a nested vault".into(), items, at: 0, then: PickFor::Nested });
+            }
+            Command::LeaveNested => self.trade_vault(None),
             Command::New => {
                 let glyphs = self.theme.g;
                 let items = vault::KINDS.iter().map(|(k, name)| ((*k).to_owned(), format!("{}  {name}", glyphs.kind(k)))).collect();
@@ -1589,6 +1680,22 @@ impl App {
                     }
                     Err(e) => self.say(Level::Bad, e),
                 }
+            }
+            Command::SendItem => {
+                let Some(detail) = &ui.detail else {
+                    return self.say(Level::Info, "Pick an item first");
+                };
+                if ui.in_trash() {
+                    return self.say(Level::Info, "Bring the item back from the trash first");
+                }
+                let (id, title) = (detail.row.id.clone(), detail.row.title.clone());
+                self.overlay = Some(Overlay::Handover(Box::new(HandoverUi::send(id, title))));
+            }
+            Command::ReceiveItem => {
+                if ui.engine.read_only {
+                    return self.say(Level::Info, "This vault is read-only");
+                }
+                self.overlay = Some(Overlay::Handover(Box::new(HandoverUi::receive())));
             }
             Command::AddDevice => {
                 if let Screen::Vault(ui) = &self.screen {
@@ -2081,6 +2188,7 @@ impl App {
                 Some(keep) => keep,
                 None => return,
             },
+            Overlay::Handover(ui) => self.handover_key(ui, key),
             Overlay::Restore(ui) => match ui.key(key) {
                 crate::restore::Outcome::Stay => true,
                 crate::restore::Outcome::Close => false,
@@ -2543,6 +2651,7 @@ impl App {
                 }
             }
             PickFor::Access(list) => self.access_picked(list, &choice),
+            PickFor::Nested => self.trade_vault(Some(&choice)),
             PickFor::HealthChecks => {
                 self.prefs.hide_check(&choice, !self.prefs.health_hidden.contains(&choice));
                 self.prefs.save();
@@ -2997,6 +3106,10 @@ impl App {
             Setting::Duress => self.command(Command::Duress),
             Setting::Kit => self.command(Command::Kit),
             Setting::VaultName => self.command(Command::RenameVault),
+            Setting::Nested => {
+                let inside = ui.engine.nested_in().is_some();
+                self.command(if inside { Command::LeaveNested } else { Command::Nested });
+            }
             Setting::TrashDays => {
                 let now = ui.info.as_ref().map_or(0, |i| i.trash_days);
                 self.overlay = Some(number("Empty the trash after", "Days. 0 keeps things until you empty it", now, PromptFor::TrashDays));
@@ -3010,6 +3123,7 @@ impl App {
             Setting::Import => self.command(Command::Import),
             Setting::Export => self.command(Command::Export),
             Setting::MergeFile => self.command(Command::MergeFile),
+            Setting::ReceiveItem => self.command(Command::ReceiveItem),
             Setting::AddDevice => self.command(Command::AddDevice),
             Setting::IntoApp => self.command(Command::IntoApp),
             Setting::Panic => self.command(Command::Panic),
@@ -3123,6 +3237,53 @@ impl App {
             }
             _ => Some(true),
         }
+    }
+
+    /// A key while one item is handed over. Returns whether the screen stays.
+    fn handover_key(&mut self, ui: &mut HandoverUi, key: KeyEvent) -> bool {
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        // With a box on screen, letters go in it.
+        let typing = !matches!(ui.step, Step::Sealed { .. });
+        match key.code {
+            KeyCode::Esc => false,
+            KeyCode::Char('y') if ctrl => self.copy_handover(ui),
+            KeyCode::Char('c' | 'y') if !typing => self.copy_handover(ui),
+            KeyCode::Char('z') if ctrl || !typing => {
+                // Flip whatever was drawn last; with no choice yet, that was what fitted.
+                ui.big = Some(!ui.big.unwrap_or(self.link_drew_big));
+                true
+            }
+            KeyCode::Enter if !typing => false,
+            KeyCode::Enter => {
+                let Screen::Vault(vault) = &mut self.screen else { return false };
+                if matches!(ui.step, Step::Ask { .. }) {
+                    ui.seal(&mut vault.engine);
+                    return true;
+                }
+                let Some(id) = ui.open(&mut vault.engine) else { return true };
+                vault.reload();
+                vault.show_entry(&id);
+                let title = vault.detail.as_ref().map_or_else(|| "The item".to_owned(), |d| d.row.title.clone());
+                self.say(Level::Good, format!("{title} is here"));
+                false
+            }
+            _ => {
+                if typing && ui.input.key(key) == crate::input::Edit::Changed {
+                    ui.error = None;
+                }
+                true
+            }
+        }
+    }
+
+    /// Copies the code a handover shows. It holds nothing anyone else can open, so it is not
+    /// cleared again.
+    fn copy_handover(&mut self, ui: &HandoverUi) -> bool {
+        if let Some(code) = ui.code() {
+            let route = self.clip.copy(code, false, Duration::ZERO);
+            self.copied(if matches!(ui.step, Step::Sealed { .. }) { "Sealed item" } else { "Code" }, route, false);
+        }
+        true
     }
 
     fn mouse(&mut self, mouse: MouseEvent) {

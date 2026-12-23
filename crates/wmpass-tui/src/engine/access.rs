@@ -4,6 +4,8 @@
 //! The engine keeps the last way in, but counts one that only locks or wipes as a way in too. So
 //! nothing is taken away here unless the password just typed still opens what is left.
 
+use wmpass_core::emergency::KIT_LABEL;
+
 use super::{
     BTreeMap, Call, Deserialize, Engine, HashSet, Path, PathBuf, Service, Value, Zeroizing, app_folder, err, json, kdf, now_ms, reply_json, store,
 };
@@ -22,9 +24,6 @@ impl Slot {
         if self.label.trim().is_empty() { format!("Password {}", self.index + 1) } else { self.label.clone() }
     }
 }
-
-/// The name the engine gives an emergency kit's way in.
-const KIT_LABEL: &str = "Emergency access";
 
 /// What a password does when it is typed at the door.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -284,11 +283,30 @@ impl Engine {
         self.writable()?;
         self.free_in_folder(password, false)?;
         // What others wrote comes in now: under the new key their file can no longer be read.
+        let found = self.on_disk();
         self.pull()?;
+        self.rekey_over(password, found)
+    }
+
+    /// The rest of a rekey, with everything in the file as `found` taken in. Making the key takes
+    /// a moment, and a file written in it by another program stays, as does the old key then.
+    fn rekey_over(&mut self, password: &str, found: Option<[u8; 32]>) -> Result<(), String> {
         let partner = self.view::<Value>("vault.chaff_name", &json!({}))?["name"].as_str().unwrap_or_default().to_owned();
-        self.call("vault.rekey", &json!({"kdf": kdf()}), password.as_bytes(), &[])?;
-        let unwritten = |e: String| format!("The file still opens with the old password: {e}. The new one is written with the next change");
-        self.save().map_err(unwritten)?;
+        let mut old = self.twin()?;
+        let written = self.call("vault.rekey", &json!({"kdf": kdf()}), password.as_bytes(), &[]).and_then(|_| {
+            self.write(|engine| {
+                let same = engine.on_disk() == found;
+                same.then_some(()).ok_or_else(|| "another program changed the vault meanwhile. Try again".to_owned())
+            })
+        });
+        if written.is_err() {
+            std::mem::swap(&mut self.handle, &mut old);
+            if self.shelf_open {
+                let _ = self.call("shelf.open_verified", &json!({}), &[], &[]);
+            }
+        }
+        let _ = self.call_on(old, "vault.lock", &json!({}), &[], &[]);
+        let length = written.map_err(|e| format!("Nothing was changed, and the old password still opens the vault: {e}"))?;
         // Nothing of the old goes before the new file is seen to open.
         let file = store::read(&self.path)?;
         if !answers(&mut self.service, &[&file], password)? {
@@ -301,11 +319,24 @@ impl Engine {
                 if !partner.is_empty() && !partner.contains(['/', '\\']) {
                     let _ = std::fs::remove_file(app_folder::vault_path(&root, &partner));
                 }
-                app_folder::cover_times(&root)
+                self.cover(length).map_err(|e| format!("The vault has its new password and key, but its decoy could not be written: {e}"))
             }
             // Written once more, as the copy kept beside it still opens with the old password.
-            None => self.save(),
+            None => {
+                let ours = Some(*blake3::hash(&file).as_bytes());
+                let same = |engine: &Self| (engine.on_disk() == ours).then_some(()).ok_or_else(|| "another program changed the vault meanwhile".to_owned());
+                self.write(same)
+                    .map(drop)
+                    .map_err(|e| format!("The vault has its new password and key, but the copy kept beside it still opens with the old password: {e}"))
+            }
         }
+    }
+
+    /// The vault as it is now, opened once more under its key, and what to call it by.
+    fn twin(&mut self) -> Result<u64, String> {
+        let file = self.as_it_is()?;
+        let key = self.call("vault.key_for_wrapping", &json!({}), &[], &[])?.secret.ok_or("no key came back")?;
+        self.call_on(self.handle, "vault.open_key", &json!({}), &key, &[&file])?["handle"].as_u64().ok_or_else(|| "no handle came back".to_owned())
     }
 
     /// Splits a new key to the vault into shares, any `needed` of which open it.
@@ -363,6 +394,9 @@ fn open_shared(path: &Path, shares: &[Zeroizing<String>], device: u32) -> Result
                     path,
                     root,
                     referenced: HashSet::new(),
+                    doomed: Vec::new(),
+                    shelf_open: false,
+                    outer: None,
                 });
             }
             Err(e) => why = err(e),
@@ -387,12 +421,12 @@ pub fn check_shares(path: &Path, shares: &[Zeroizing<String>], device: u32) -> R
     }
 }
 
-/// Opens the vault with shares of its key and gives it a new master password. Its other ways in
-/// stay as they are.
+/// Opens the vault with shares of its key and gives it a new master password, in the place of the
+/// one that was lost. Its other ways in stay as they are.
 pub fn recover(path: &Path, shares: &[Zeroizing<String>], password: &str, device: u32) -> Result<Engine, String> {
     let mut engine = open_shared(path, shares, device)?;
     engine.free_in_folder(password, false)?;
-    engine.change("vault.change_password", &json!({"index": 0}), password.as_bytes())?;
+    engine.change("emergency.set_password", &json!({}), password.as_bytes())?;
     if let Some(root) = engine.app_folder() {
         let mut door = app_folder::DoorState::load(root);
         door.opened();
@@ -523,6 +557,43 @@ mod tests {
     }
 
     #[test]
+    fn a_rekey_never_writes_over_what_came_meanwhile_or_keeps_a_key_it_could_not_write() {
+        let dir = tempfile::tempdir().expect("dir");
+        let root = dir.path().join("app");
+        std::fs::create_dir_all(&root).expect("root");
+        let none = serde_json::Map::new();
+        for path in [dir.path().join("t.wmvault"), root] {
+            let mut engine = create(&path, "Personal", b"first", 1).expect("create");
+            let shelved = engine.create("note", "Shelved", &none, &[]).expect("note");
+            engine.set_common(&shelved, json!({"hidden": true})).expect("hidden");
+            engine.open_shelf(b"first").expect("shelf");
+
+            // Another program writes the file while the key is being made.
+            let found = engine.on_disk();
+            opened(&path, "first", None).expect("opens").create("note", "Meanwhile", &none, &[]).expect("note");
+            let theirs = engine.on_disk();
+            let refused = engine.rekey_over("new one", found).unwrap_err();
+            assert!(refused.contains("Nothing was changed") && refused.contains("another program"), "{refused}");
+            assert_eq!(engine.on_disk(), theirs);
+            assert_eq!(engine.list("hidden", "").expect("list").len(), 1, "the shelf stays as it was");
+
+            // The file cannot be written.
+            let name = engine.path().file_name().expect("name").to_string_lossy().into_owned();
+            let through = engine.path().with_file_name(name + if engine.app_folder().is_some() { ".part" } else { ".tmp" });
+            std::fs::create_dir(&through).expect("folder");
+            assert!(engine.rekey("new one").unwrap_err().contains("Nothing was changed"));
+            std::fs::remove_dir(&through).expect("clear");
+            engine.create("note", "After", &none, &[]).expect("note");
+            assert!(opened(&path, "new one", None).is_none());
+            assert_eq!(opened(&path, "first", None).expect("opens").list("", "").expect("list").len(), 2);
+
+            engine.rekey("new one").expect("rekey");
+            assert!(opened(&path, "first", None).is_none());
+            assert_eq!(opened(&path, "new one", None).expect("opens").list("", "").expect("list").len(), 2);
+        }
+    }
+
+    #[test]
     fn a_new_key_in_the_apps_folder_replaces_its_decoy() {
         let dir = tempfile::tempdir().expect("dir");
         let root = dir.path();
@@ -629,5 +700,31 @@ mod tests {
             assert!(opened(&path, "after", None).is_some());
             assert!(opened(&path, "first", None).is_none());
         }
+    }
+
+    #[test]
+    fn a_recovery_leaves_the_kit_and_a_lockout_password_where_they_are() {
+        let dir = tempfile::tempdir().expect("dir");
+        let path = dir.path().join("t.wmvault");
+        let mut engine = create(&path, "Personal", b"first", 1).expect("create");
+        engine.add_slot(&proof("first"), Way::Open, "Second", "second", None).expect("second");
+        let master = engine.slots().expect("slots")[0].clone();
+        engine.remove_slot(&proof("second"), &master).expect("removed");
+        let shares = engine.emergency_kit(2, 2).expect("kit");
+        engine.add_slot(&proof("second"), Way::Lock, "Lockout", "locks", None).expect("lock");
+        assert_eq!(engine.slots().expect("slots")[0].label, KIT_LABEL);
+
+        assert!(recover(&path, &shares, "locks", 5).unwrap_err().contains("already in use"));
+        let mut back = recover(&path, &shares, "after", 5).expect("recovers");
+        let names: Vec<String> = back.slots().expect("slots").iter().map(Slot::name).collect();
+        assert_eq!(names, [KIT_LABEL, "Second", "Lockout", "Master password"]);
+        assert!(opened(&path, "after", None).is_some() && opened(&path, "second", None).is_some());
+        assert_eq!(check_shares(&path, &shares, 5).expect("tries"), None, "the shares still work");
+        assert!(back.add_slot(&proof("after"), Way::Open, "", "locks", None).unwrap_err().contains("already in use"));
+
+        // Lost again: now there is a master password to replace.
+        let back = recover(&path, &shares, "later", 5).expect("recovers");
+        assert!(opened(&path, "after", None).is_none() && opened(&path, "later", None).is_some());
+        drop(back);
     }
 }
