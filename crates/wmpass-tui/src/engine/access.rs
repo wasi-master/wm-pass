@@ -7,7 +7,7 @@
 use wmpass_core::emergency::KIT_LABEL;
 
 use super::{
-    BTreeMap, Call, Deserialize, Engine, HashSet, Path, PathBuf, Service, Value, Zeroizing, app_folder, err, json, kdf, now_ms, reply_json, store,
+    BTreeMap, Call, Deserialize, Engine, HashSet, Path, PathBuf, Service, Value, Zeroizing, app_folder, err, held, json, kdf, now_ms, reply_json, store,
 };
 
 /// One way in, by the name its owner gave it.
@@ -96,7 +96,7 @@ fn answers(service: &mut Service, files: &[&[u8]], password: &str) -> Result<boo
 }
 
 impl Engine {
-    fn call_on(&mut self, handle: u64, method: &str, args: &Value, secret: &[u8], blobs: &[&[u8]]) -> Result<Value, String> {
+    pub(super) fn call_on(&mut self, handle: u64, method: &str, args: &Value, secret: &[u8], blobs: &[&[u8]]) -> Result<Value, String> {
         let args = args.to_string();
         let reply = self.service.call(method, Call { handle, args: &args, secret, blobs, now_ms: now_ms() }).map_err(err)?;
         reply_json(&reply)
@@ -292,13 +292,18 @@ impl Engine {
     /// a moment, and a file written in it by another program stays, as does the old key then.
     fn rekey_over(&mut self, password: &str, found: Option<[u8; 32]>) -> Result<(), String> {
         let partner = self.view::<Value>("vault.chaff_name", &json!({}))?["name"].as_str().unwrap_or_default().to_owned();
+        let names = self.view::<Value>("vault.held", &json!({}))?;
+        let mut moved = (Vec::new(), Vec::new());
         let mut old = self.twin()?;
         let written = self.call("vault.rekey", &json!({"kdf": kdf()}), password.as_bytes(), &[]).and_then(|_| {
+            moved = self.move_held(&names)?;
             self.write(|engine| {
                 let same = engine.on_disk() == found;
                 same.then_some(()).ok_or_else(|| "another program changed the vault meanwhile. Try again".to_owned())
             })
         });
+        let (made, replaced) = moved;
+        if written.is_ok() { replaced } else { made }.iter().for_each(|copy| held::drop(copy));
         if written.is_err() {
             std::mem::swap(&mut self.handle, &mut old);
             if self.shelf_open {
@@ -397,6 +402,8 @@ fn open_shared(path: &Path, shares: &[Zeroizing<String>], device: u32) -> Result
                     doomed: Vec::new(),
                     shelf_open: false,
                     outer: None,
+                    copies: Vec::new(),
+                    put_back: super::PutBack::default(),
                 });
             }
             Err(e) => why = err(e),
@@ -432,6 +439,7 @@ pub fn recover(path: &Path, shares: &[Zeroizing<String>], password: &str, device
         door.opened();
         door.save(root);
     }
+    engine.take_back();
     Ok(engine)
 }
 

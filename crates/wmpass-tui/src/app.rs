@@ -19,6 +19,7 @@ use crate::settings::{self, Look, Setting};
 use crate::draw::Hit;
 use crate::generator::{Generator, Knob, Mode};
 use crate::handover::{HandoverUi, Step};
+use crate::held;
 use crate::input::Input;
 use crate::link::{LinkUi, Role, Stage};
 use crate::motion::Motion;
@@ -641,6 +642,7 @@ impl App {
 
     /// Timers. Returns whether anything on screen changed.
     pub fn tick(&mut self) -> bool {
+        held::tick();
         let mut changed = false;
         if self.clip.tick() {
             self.say(Level::Info, "Clipboard cleared");
@@ -813,6 +815,10 @@ impl App {
 
     /// Locks, back to the door.
     pub fn lock(&mut self, why: &str) {
+        self.lock_with(why, engine::Engine::lock);
+    }
+
+    fn lock_with(&mut self, why: &str, lock: impl FnOnce(engine::Engine)) {
         self.clip.clear_now();
         if matches!(self.overlay, Some(Overlay::Themes { .. })) {
             self.saved_theme();
@@ -821,12 +827,20 @@ impl App {
         let door = Door::new(None, &self.prefs.recent);
         if let Screen::Vault(ui) = std::mem::replace(&mut self.screen, Screen::Door(Box::new(door))) {
             let path = ui.engine.door_path().to_owned();
-            ui.engine.lock();
+            let folder = ui.engine.held_folder();
+            lock(*ui.engine);
+            let mut why = why.to_owned();
+            if folder.is_some_and(|folder| held::only_in_memory(Some(&folder))) {
+                if !why.is_empty() {
+                    why.push_str(". ");
+                }
+                why.push_str("The last change does not fit on the disk: leave this open until there is room");
+            }
             if let Screen::Door(door) = &mut self.screen {
                 door.path.set(&path.to_string_lossy());
                 door.focus = door::Field::Password;
                 if !why.is_empty() {
-                    door.notice = Some(why.to_owned());
+                    door.notice = Some(why);
                 }
             }
         }
@@ -960,6 +974,7 @@ impl App {
     fn show_vault(&mut self, mut engine: Box<engine::Engine>, rollback: Option<(u64, u64)>, came: &str) {
         let name = engine.name.clone();
         let swept = engine.sweep();
+        let put_back = engine.put_back();
         let mut ui = VaultUi::new(engine);
         ui.generator = Generator::from_prefs(&self.prefs);
         self.screen = Screen::Vault(Box::new(ui));
@@ -973,6 +988,13 @@ impl App {
             (None, Err(e)) => self.say(Level::Warn, format!("What was due to be deleted is still there: {e}")),
             (None, Ok(0)) => self.say(Level::Good, format!("{name} {came}")),
             (None, Ok(n)) => self.say(Level::Good, format!("{name} {came}. {} due to be deleted went for good", items(n))),
+        }
+        if let Some(text) = put_back {
+            let text = match rollback {
+                Some((seen, file)) => format!("{text}. This copy is older than one seen here (revision {file}, seen {seen})"),
+                None => text,
+            };
+            self.say(Level::Warn, text);
         }
     }
 
@@ -2459,7 +2481,8 @@ impl App {
         door.hard_lock(now);
         door.save(root);
         let refused = crate::app_folder::DoorState::load(root).waiting(now).is_some();
-        self.lock(if refused { "Locked. Every password is refused for an hour" } else { "Locked, but the wait could not be saved: the password still opens it" });
+        let why = if refused { "Locked. Every password is refused for an hour" } else { "Locked, but the wait could not be saved: the password still opens it" };
+        self.lock_with(why, engine::Engine::lock_now);
     }
 
     fn write_export(ui: &mut VaultUi, format: &str, path: &std::path::Path, password: &str) -> Result<String, String> {

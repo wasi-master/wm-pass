@@ -15,6 +15,7 @@ mod engine;
 mod generator;
 mod glyphs;
 mod handover;
+mod held;
 mod input;
 pub mod join;
 mod kit;
@@ -71,7 +72,13 @@ fn run_app(mut app: app::App) -> Result<(), String> {
     let result = app.run(&mut terminal);
     let _ = execute!(stdout(), DisableMouseCapture, DisableBracketedPaste);
     ratatui::restore();
-    result.map_err(|e| format!("the terminal stopped answering: {e}"))
+    drop(app);
+    held::retry();
+    result.map_err(|e| format!("the terminal stopped answering: {e}"))?;
+    if held::only_in_memory(None) {
+        return Err("the last change could not be saved, as there was no room on the disk even for a copy of it, and it is gone".to_owned());
+    }
+    Ok(())
 }
 
 #[cfg(test)]

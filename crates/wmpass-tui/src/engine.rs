@@ -18,7 +18,7 @@ use wmpass_lan::share::{self, ShareReceiver};
 use wmpass_session::{Call, Reply, Service, SessionError};
 use zeroize::Zeroizing;
 
-use crate::app_folder;
+use crate::{app_folder, held};
 use crate::store;
 
 mod access;
@@ -315,6 +315,21 @@ pub struct Engine {
     shelf_open: bool,
     /// The vault this one is nested in, open behind it, while a nested one is on screen.
     outer: Option<Box<Aside>>,
+    /// The held copies whose changes are in the open vault. They go once its file is written.
+    copies: Vec<PathBuf>,
+    /// What became of changes that could not be saved, until someone is told.
+    put_back: PutBack,
+}
+
+/// What became of changes that could not be saved, by the names of their vaults.
+#[derive(Debug, Default)]
+struct PutBack {
+    /// In the vault again.
+    back: Vec<String>,
+    /// Kept until the vault is next opened.
+    waiting: Vec<String>,
+    /// Kept, but the copy does not open.
+    stuck: Vec<String>,
 }
 
 /// What says which vault an [`Engine`] is working on, for the one put aside.
@@ -328,6 +343,7 @@ struct Aside {
     digest: Option<[u8; 32]>,
     referenced: HashSet<String>,
     doomed: Vec<String>,
+    copies: Vec<PathBuf>,
 }
 
 /// A vault nested in the open one.
@@ -392,6 +408,8 @@ pub fn create(path: &Path, name: &str, password: &[u8], device: u32) -> Result<E
         doomed: Vec::new(),
         shelf_open: false,
         outer: None,
+        copies: Vec::new(),
+        put_back: PutBack::default(),
     };
     engine.save()?;
     Ok(engine)
@@ -417,6 +435,8 @@ fn create_in_folder(root: &Path, name: &str, password: &[u8], device: u32) -> Re
         doomed: Vec::new(),
         shelf_open: false,
         outer: None,
+        copies: Vec::new(),
+        put_back: PutBack::default(),
     };
     engine.save()?;
     // A decoy that never changes, so a hidden vault's unchanging file is nothing unusual. Its
@@ -462,23 +482,24 @@ fn unlock_folder(root: &Path, password: &[u8], key_file: Option<&[u8]>, device: 
             let generation = opened["generation"].as_u64().unwrap_or(0);
             let rollback = store::rolled_back(file, generation);
             store::remember_generation(file, generation);
-            Ok(Unlock::Opened(
-                Box::new(Engine {
-                    service,
-                    handle: opened["handle"].as_u64().ok_or("no handle came back")?,
-                    path: app_folder::vault_path(root, name),
-                    name: opened["name"].as_str().unwrap_or("Vault").to_owned(),
-                    read_only: opened["read_only"].as_bool().unwrap_or(false),
-                    known: None,
-                    root: Some(root.to_owned()),
-                    digest: Some(*blake3::hash(file).as_bytes()),
-                    referenced: HashSet::new(),
-                    doomed: Vec::new(),
-                    shelf_open: false,
-                    outer: None,
-                }),
-                rollback,
-            ))
+            let mut engine = Engine {
+                service,
+                handle: opened["handle"].as_u64().ok_or("no handle came back")?,
+                path: app_folder::vault_path(root, name),
+                name: opened["name"].as_str().unwrap_or("Vault").to_owned(),
+                read_only: opened["read_only"].as_bool().unwrap_or(false),
+                known: None,
+                root: Some(root.to_owned()),
+                digest: Some(*blake3::hash(file).as_bytes()),
+                referenced: HashSet::new(),
+                doomed: Vec::new(),
+                shelf_open: false,
+                outer: None,
+                copies: Vec::new(),
+                put_back: PutBack::default(),
+            };
+            engine.take_back();
+            Ok(Unlock::Opened(Box::new(engine), rollback))
         }
         Some("needs_factor") => {
             let wants_file = opened["factors"].as_array().is_some_and(|f| f.iter().any(|v| v["kind"] == "key_file"));
@@ -526,23 +547,24 @@ pub fn unlock(path: &Path, password: &[u8], key_file: Option<&[u8]>, device: u32
             let generation = opened["generation"].as_u64().unwrap_or(0);
             let rollback = store::rolled_back(&file, generation);
             store::remember_generation(&file, generation);
-            Ok(Unlock::Opened(
-                Box::new(Engine {
-                    service,
-                    handle: opened["handle"].as_u64().ok_or("no handle came back")?,
-                    path: path.to_owned(),
-                    name: opened["name"].as_str().unwrap_or("Vault").to_owned(),
-                    read_only: opened["read_only"].as_bool().unwrap_or(false),
-                    known: store::stamp(path),
-                    root: None,
-                    digest: None,
-                    referenced: HashSet::new(),
-                    doomed: Vec::new(),
-                    shelf_open: false,
-                    outer: None,
-                }),
-                rollback,
-            ))
+            let mut engine = Engine {
+                service,
+                handle: opened["handle"].as_u64().ok_or("no handle came back")?,
+                path: path.to_owned(),
+                name: opened["name"].as_str().unwrap_or("Vault").to_owned(),
+                read_only: opened["read_only"].as_bool().unwrap_or(false),
+                known: store::stamp(path),
+                root: None,
+                digest: None,
+                referenced: HashSet::new(),
+                doomed: Vec::new(),
+                shelf_open: false,
+                outer: None,
+                copies: Vec::new(),
+                put_back: PutBack::default(),
+            };
+            engine.take_back();
+            Ok(Unlock::Opened(Box::new(engine), rollback))
         }
         Some("needs_factor") => {
             let wants_file = opened["factors"]
@@ -665,8 +687,17 @@ impl Engine {
         Ok(true)
     }
 
-    /// Writes the vault to its file, taking in anyone else's changes first.
+    /// Writes the vault to its file, taking in anyone else's changes first. What cannot be written
+    /// is kept sealed as well, since a lock may come before the next try.
     pub fn save(&mut self) -> Result<(), String> {
+        let saved = self.save_now();
+        if saved.is_err() {
+            self.hold();
+        }
+        saved
+    }
+
+    fn save_now(&mut self) -> Result<(), String> {
         if self.outer.is_some() {
             return self.save_nested();
         }
@@ -708,8 +739,162 @@ impl Engine {
     /// What a vault file just written changes here: `info` is what came with it.
     fn written(&mut self, file: &[u8], info: &Value) {
         store::remember_generation(file, info["generation"].as_u64().unwrap_or(0));
+        if self.call("vault.saved", &json!({}), &[], &[]).is_ok() {
+            self.copies.drain(..).for_each(|copy| held::drop(&copy));
+        }
         self.referenced = info["blobs"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_owned)).collect();
         self.delete_blobs();
+    }
+
+    /// Whether locking now would lose a change.
+    fn unsaved(&mut self) -> bool {
+        self.view::<Value>("vault.info", &json!({})).is_ok_and(|info| info["unsaved"] == true)
+    }
+
+    /// Where the copies of changes that could not be saved are kept.
+    pub fn held_folder(&self) -> Option<PathBuf> {
+        self.root.clone().or_else(store::state_dir).map(|dir| dir.join("held"))
+    }
+
+    /// How the core is told which vault a held copy is of: a nested one by the one around it, whose
+    /// password is typed next.
+    fn held_args(&self) -> Value {
+        match (&self.outer, self.path.file_name().and_then(|n| n.to_str())) {
+            (Some(outer), Some(file)) => json!({"outer": outer.handle, "file": file}),
+            _ => json!({}),
+        }
+    }
+
+    /// Leaves a sealed copy of the open vault if it has a change that is not saved, for
+    /// [`Engine::take_back`] to put back.
+    fn hold(&mut self) {
+        // A vault being made that never reached the disk has no next unlock, and a nested one that
+        // is gone from it is not to come back.
+        let known = if self.outer.is_some() { self.path.is_file() } else { self.known.is_some() || self.digest.is_some() };
+        if !known || !self.unsaved() {
+            return;
+        }
+        let Some(folder) = self.held_folder() else { return };
+        let Ok(reply) = self.call("vault.hold", &self.held_args(), &[], &[]) else { return };
+        let (Ok(info), Some(sealed)) = (reply_json::<Value>(&reply), reply.blobs.into_iter().next()) else { return };
+        let name = info["held"].as_str().unwrap_or_default();
+        let mine = held::of(&folder, name).into_iter().find(|copy| self.copies.contains(copy));
+        let copy = match (mine, app_folder::new_name()) {
+            (Some(copy), _) => copy,
+            (None, Ok(ending)) => folder.join(format!("{name}-{}", &ending[..8])),
+            (None, Err(_)) => return,
+        };
+        held::put(&copy, sealed);
+        if !self.copies.contains(&copy) {
+            self.copies.push(copy);
+        }
+    }
+
+    /// Puts what could not be saved before a lock back into the vault just opened, and into those
+    /// nested in it whose files are here. A shared one gets its change from an app.
+    fn take_back(&mut self) {
+        let (Some(folder), Ok(names)) = (self.held_folder(), self.view::<Value>("vault.held", &json!({}))) else { return };
+        self.take_back_here(&held::of(&folder, names["held"].as_str().unwrap_or_default()));
+        for link in names["linked"].as_array().into_iter().flatten() {
+            let text = |key: &str| link[key].as_str().unwrap_or_default().to_owned();
+            let copies = held::of(&folder, &text("held"));
+            if copies.is_empty() {
+                continue;
+            }
+            match self.take_back_nested(&text("file"), link["shared"] == true, &copies) {
+                Ok(true) => self.put_back.back.push(text("name")),
+                Ok(false) => {}
+                Err(_) => self.put_back.waiting.push(text("name")),
+            }
+        }
+    }
+
+    /// Merges `copies` into the open vault and writes it.
+    fn take_back_here(&mut self, copies: &[PathBuf]) {
+        let mut came = false;
+        for copy in copies {
+            let args = self.held_args();
+            let took = held::read(copy).and_then(|sealed| reply_json::<Value>(&self.call("vault.take_back", &args, &[], &[&sealed])?));
+            match took {
+                Ok(took) if took["changed"] == true => {
+                    if let Some(name) = took["name"].as_str() {
+                        name.clone_into(&mut self.name);
+                    }
+                    self.copies.push(copy.clone());
+                    came = true;
+                }
+                // The save it was made for worked after all, or an earlier copy held it all.
+                Ok(_) if came => self.copies.push(copy.clone()),
+                Ok(_) => held::drop(copy),
+                Err(_) => self.put_back.stuck.push(self.name.clone()),
+            }
+        }
+        if came {
+            self.put_back.back.push(self.name.clone());
+            // One that fails again keeps its copy, and the change is on screen either way.
+            let _ = self.save();
+        }
+    }
+
+    /// Merges `copies` into the file of a nested vault without going into it. Says whether there
+    /// was anything new in them.
+    fn take_back_nested(&mut self, file: &str, shared: bool, copies: &[PathBuf]) -> Result<bool, String> {
+        let path = self.root.as_deref().filter(|_| !shared).and_then(|root| app_folder::linked_path(root, file)).ok_or("it opens elsewhere")?;
+        let outer = self.handle;
+        let sealed = store::read(&path)?;
+        let nested = self.call_on(outer, "linked.open", &json!({"file": file}), &[], &[&sealed])?["handle"].as_u64().ok_or("no handle came back")?;
+        let done = (|| {
+            let mut changed = false;
+            for copy in copies {
+                let took = self.call_on(nested, "vault.take_back", &json!({"outer": outer, "file": file}), &[], &[&held::read(copy)?])?;
+                changed |= took["changed"] == true;
+            }
+            if changed {
+                let call = Call { handle: nested, args: "{}", now_ms: now_ms(), ..Call::default() };
+                let reply = self.service.call("vault.save", call).map_err(err)?;
+                app_folder::write(&path, reply.blobs.first().ok_or("nothing came back to write")?)?;
+            }
+            copies.iter().for_each(|copy| held::drop(copy));
+            Ok(changed)
+        })();
+        let _ = self.call_on(nested, "vault.lock", &json!({}), &[], &[]);
+        done
+    }
+
+    /// What became of changes that could not be saved, in words, said once.
+    pub fn put_back(&mut self) -> Option<String> {
+        let PutBack { back, waiting, stuck } = std::mem::take(&mut self.put_back);
+        let mut said = Vec::new();
+        for (names, text) in [
+            (back, "was not saved before it locked. The change is back in now"),
+            (waiting, "could not be saved. A sealed copy goes in when that vault is next opened"),
+            (stuck, "was not saved before it locked, and the sealed copy of it does not open"),
+        ] {
+            if !names.is_empty() {
+                said.push(format!("The last change to {} {text}", names.join(" and ")));
+            }
+        }
+        (!said.is_empty()).then(|| said.join(". "))
+    }
+
+    /// Seals what is held for the vaults nested in this one again under its new key, and answers the
+    /// copies made and the ones they replace. Between `vault.rekey` and the write. One that does not
+    /// open under the old key opens under none, and is no reason to keep it.
+    fn move_held(&mut self, names: &Value) -> Result<(Vec<PathBuf>, Vec<PathBuf>), String> {
+        let Some(folder) = self.held_folder() else { return Ok(Default::default()) };
+        let (mut made, mut old) = (Vec::new(), Vec::new());
+        for link in names["linked"].as_array().into_iter().flatten() {
+            for copy in held::of(&folder, link["held"].as_str().unwrap_or_default()) {
+                let args = json!({"file": link["file"]});
+                let Ok(reply) = held::read(&copy).and_then(|sealed| self.call("vault.move_held", &args, &[], &[&sealed])) else { continue };
+                let info: Value = reply_json(&reply)?;
+                let moved = folder.join(format!("{}-{}", info["held"].as_str().unwrap_or_default(), &app_folder::new_name()?[..8]));
+                held::put(&moved, reply.blobs.into_iter().next().ok_or("nothing came back to write")?);
+                made.push(moved);
+                old.push(copy);
+            }
+        }
+        Ok((made, old))
     }
 
     /// What the vault's file holds, as its hash.
@@ -758,6 +943,7 @@ impl Engine {
         swap(&mut self.digest, &mut aside.digest);
         swap(&mut self.referenced, &mut aside.referenced);
         swap(&mut self.doomed, &mut aside.doomed);
+        swap(&mut self.copies, &mut aside.copies);
     }
 
     /// Goes into a vault nested in this one, which stays open behind it. Every call and every
@@ -790,17 +976,27 @@ impl Engine {
             digest: Some(*blake3::hash(&sealed).as_bytes()),
             referenced: HashSet::new(),
             doomed: Vec::new(),
+            copies: Vec::new(),
         };
         // The shelf shows again only to whoever opens it again.
         let _ = self.close_shelf();
         self.trade(&mut aside);
         self.outer = Some(Box::new(aside));
+        let around = self.outer.as_ref().map_or(0, |outer| outer.handle);
+        let names = self.call_on(around, "vault.held", &json!({}), &[], &[]).unwrap_or_default();
+        let held_name = names["linked"].as_array().into_iter().flatten().find(|l| l["file"] == file).and_then(|l| l["held"].as_str());
+        if let (Some(folder), Some(name)) = (self.held_folder(), held_name) {
+            self.take_back_here(&held::of(&folder, name));
+        }
         Ok(rollback)
     }
 
     /// Wipes the nested vault from memory and goes back to the one it is in. Returns whether
     /// there was one to leave.
     pub fn leave_nested(&mut self) -> bool {
+        if self.outer.is_some() && self.unsaved() && self.save().is_err() {
+            self.put_back.waiting.push(self.name.clone());
+        }
         let Some(mut outer) = self.outer.take() else { return false };
         let _ = self.call("vault.lock", &json!({}), &[], &[]);
         self.trade(&mut outer);
@@ -870,9 +1066,19 @@ impl Engine {
         })
     }
 
-    /// Locks the vault, wiping it from memory, and with it the one it is nested in.
+    /// Locks the vault, wiping it from memory, and with it the one it is nested in. A change that
+    /// could not be saved is tried once more, and kept sealed if that fails too.
     pub fn lock(mut self) {
-        let _ = self.call("vault.lock", &json!({}), &[], &[]);
+        if self.unsaved() {
+            let _ = self.save();
+        }
+        self.lock_now();
+    }
+
+    /// The same without that try, for a panic. The keys go whatever happens.
+    pub fn lock_now(mut self) {
+        self.hold();
+        self.with_settings(Self::hold);
         self.service.lock_all();
     }
 

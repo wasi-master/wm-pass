@@ -240,10 +240,12 @@ impl DoorState {
 /// has in the app's folder. The app keeps this list as `Pass.wipe` in `ui/src/engine/pass.svelte.ts`
 /// and whatever has added itself to `pass.onWipe`, so something new there belongs here too. What
 /// those hold in memory only, such as site icons, has no file to list.
-const WIPED_FOLDERS: [&str; 4] = [
+const WIPED_FOLDERS: [&str; 5] = [
     "vaults",
     "blobs",
     "linked",
+    // Changes that could not be saved before a lock.
+    "held",
     // Offline copies of accounts held elsewhere.
     "accounts",
 ];
@@ -265,6 +267,7 @@ const WIPED_FILES: [&str; 6] = [
 /// thing that will not go does not keep the rest. In a folder that may not be the app's, only
 /// what is named as the app names it goes.
 pub fn wipe(root: &Path) {
+    crate::held::forget(&root.join("held"));
     if is_the_apps(root) {
         wipe_all(root);
     } else {
@@ -284,8 +287,15 @@ fn wipe_named(root: &Path) {
             let _ = fs::remove_dir_all(root.join("blobs").join(name));
         }
     }
+    for entry in fs::read_dir(root.join("held")).into_iter().flatten().flatten() {
+        let file = entry.file_name();
+        let named = |n: &str| n.strip_suffix(".part").unwrap_or(n).split_once('-').is_some_and(|(vault, end)| is_random(vault) && is_random(end));
+        if file.to_str().is_some_and(named) {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
     // These go only when nothing is left in them.
-    for part in ["vaults", "linked", "blobs"] {
+    for part in ["vaults", "linked", "blobs", "held"] {
         let _ = fs::remove_dir(root.join(part));
     }
 }

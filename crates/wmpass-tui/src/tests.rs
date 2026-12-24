@@ -2608,3 +2608,167 @@ fn a_restore_shows_a_whole_fingerprint_before_it_goes_on() {
         assert!(shown.split(':').collect::<Vec<_>>().chunks(8).all(|part| page.contains(&part.join(":"))), "{page}");
     }
 }
+
+/// Puts a folder where a file is written on its way to `path`, so that no write to it works.
+fn block(path: &std::path::Path) -> std::path::PathBuf {
+    let through = |end: &str| path.with_file_name(format!("{}{end}", path.file_name().expect("name").to_string_lossy()));
+    let through = if path.extension().is_some() { through(".tmp") } else { through(".part") };
+    std::fs::create_dir(&through).expect("folder");
+    through
+}
+
+fn type_password(app: &mut App) {
+    typed(app, "master-pw");
+    press(app, KeyCode::Enter);
+    app.finish_for_test();
+}
+
+fn toast(app: &App) -> String {
+    app.toast.as_ref().map(|t| t.text.clone()).unwrap_or_default()
+}
+
+fn add(app: &mut App, title: &str) -> Result<String, String> {
+    let Screen::Vault(ui) = &mut app.screen else { panic!("locked") };
+    ui.engine.create("note", title, &serde_json::Map::new(), &[])
+}
+
+fn held_in(folder: &std::path::Path) -> usize {
+    std::fs::read_dir(folder.join("held")).map_or(0, Iterator::count)
+}
+
+#[test]
+fn a_lock_and_a_panic_come_before_a_save_that_fails() {
+    let dir = tempfile::tempdir().expect("dir");
+    let root = dir.path();
+    let engine = engine::create(root, "Personal", b"master-pw", 3).expect("create");
+    let path = engine.path().to_owned();
+    let mut app = App::over(Box::new(engine));
+    for (n, panic) in [false, true].into_iter().enumerate() {
+        let title = if panic { "Before the panic" } else { "Before the lock" };
+        let blocked = block(&path);
+        let was = std::fs::read(&path).expect("file");
+        add(&mut app, title).unwrap_err();
+        add(&mut app, "And another").unwrap_err();
+        if panic {
+            run_named(&mut app, "Lock and refuse");
+            press(&mut app, KeyCode::Enter);
+        } else {
+            ctrl(&mut app, 'l');
+        }
+        assert!(matches!(app.screen, Screen::Door(_)), "it is locked");
+        assert_eq!(held_in(root), 1, "one sealed copy, however many changes");
+        for (file, bytes) in contents(&root.join("held")) {
+            assert!(!bytes.windows(title.len()).any(|w| w == title.as_bytes()), "{} is sealed", file.display());
+        }
+        assert_eq!(std::fs::read(&path).expect("file"), was);
+        if panic {
+            assert!(crate::app_folder::DoorState::load(root).waiting(engine::now_ms()).is_some());
+            let mut door = crate::app_folder::DoorState::load(root);
+            door.opened();
+            door.save(root);
+        }
+
+        // Still no room at the next unlock: the change shows, and its copy stays.
+        type_password(&mut app);
+        assert!(titles(&mut app).contains(&title.to_owned()));
+        assert!(toast(&app).contains("The change is back in"), "{}", toast(&app));
+        ctrl(&mut app, 'l');
+        assert_eq!(held_in(root), 1);
+
+        std::fs::remove_dir(&blocked).expect("clear");
+        type_password(&mut app);
+        assert!(toast(&app).contains("The change is back in"), "{}", toast(&app));
+        assert_eq!(held_in(root), 0, "it goes once the vault is written");
+        ctrl(&mut app, 'l');
+        type_password(&mut app);
+        assert!(!toast(&app).contains("The change"), "said once: {}", toast(&app));
+        assert_eq!(titles(&mut app).len(), 2 * (n + 1), "nothing is there twice");
+    }
+}
+
+#[test]
+fn a_nested_vault_that_cannot_be_saved_locks_and_gets_its_change_back() {
+    let dir = tempfile::tempdir().expect("dir");
+    let root = dir.path();
+    let (engine, file) = nested_folder(root);
+    let child = crate::app_folder::linked_path(root, &file).expect("plain");
+    let mut app = App::over(engine);
+    app.prefs.lock_minutes = 5;
+    let go_in = |app: &mut App| {
+        ctrl(app, 'o');
+        press(app, KeyCode::Enter);
+    };
+
+    // The lock after a quiet spell, and the next unlock writes the nested one without going in.
+    go_in(&mut app);
+    let blocked = block(&child);
+    add(&mut app, "At work").unwrap_err();
+    assert!(app.idle_for_test(std::time::Duration::from_secs(301)));
+    app.tick();
+    assert!(matches!(app.screen, Screen::Door(_)), "it is locked");
+    type_password(&mut app);
+    assert!(toast(&app).contains("Work could not be saved"), "{}", toast(&app));
+    assert_eq!(held_in(root), 1);
+    ctrl(&mut app, 'l');
+    std::fs::remove_dir(&blocked).expect("clear");
+    type_password(&mut app);
+    assert!(toast(&app).contains("last change to Work was not saved"), "{}", toast(&app));
+    assert_eq!(held_in(root), 0);
+    go_in(&mut app);
+    assert_eq!(titles(&mut app), ["At work"]);
+
+    // Leaving it keeps the change too, and a new key for the vault around it takes the copy along.
+    let blocked = block(&child);
+    add(&mut app, "Late").unwrap_err();
+    ctrl(&mut app, 'o');
+    assert_eq!(titles(&mut app), ["At home"]);
+    assert!(toast(&app).contains("Work could not be saved"), "{}", toast(&app));
+    let Screen::Vault(ui) = &mut app.screen else { panic!("locked") };
+    ui.engine.rekey("master-pw").expect("rekey");
+    assert_eq!(held_in(root), 1);
+    std::fs::remove_dir(&blocked).expect("clear");
+    go_in(&mut app);
+    assert_eq!(titles(&mut app).len(), 2);
+    assert_eq!(held_in(root), 0);
+
+    // A wipe takes what is held with it.
+    block(&child);
+    add(&mut app, "Gone").unwrap_err();
+    assert_eq!(held_in(root), 1);
+    crate::app_folder::wipe(root);
+    assert_eq!(held_in(root), 0);
+}
+
+#[test]
+fn a_vault_on_its_own_locks_with_no_room_for_a_copy_either() {
+    let dir = tempfile::tempdir().expect("dir");
+    let path = dir.path().join("t.wmvault");
+    let mut app = App::over(vault(dir.path()));
+    let blocked = block(&path);
+    add(&mut app, "Late").unwrap_err();
+    ctrl(&mut app, 'l');
+    assert!(matches!(app.screen, Screen::Door(_)), "it is locked");
+    std::fs::remove_dir(&blocked).expect("clear");
+    type_password(&mut app);
+    assert!(titles(&mut app).contains(&"Late".to_owned()));
+
+    // The app's folder, with a file where the copies go.
+    let root = dir.path().join("app");
+    std::fs::create_dir(&root).expect("folder");
+    let engine = engine::create(&root, "Personal", b"master-pw", 3).expect("create");
+    let path = engine.path().to_owned();
+    let mut app = App::over(Box::new(engine));
+    let blocked = block(&path);
+    std::fs::write(root.join("held"), b"").expect("file");
+    add(&mut app, "No room").unwrap_err();
+    ctrl(&mut app, 'l');
+    let Screen::Door(door) = &app.screen else { panic!("still open") };
+    assert!(door.notice.as_deref().is_some_and(|n| n.contains("does not fit on the disk")), "{:?}", door.notice);
+    std::fs::remove_file(root.join("held")).expect("clear");
+    crate::held::retry();
+    assert_eq!(held_in(&root), 1, "it is written once there is room");
+    std::fs::remove_dir(&blocked).expect("clear");
+    type_password(&mut app);
+    assert_eq!(titles(&mut app), ["No room"]);
+    assert_eq!(held_in(&root), 0);
+}
