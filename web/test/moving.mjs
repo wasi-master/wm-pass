@@ -561,7 +561,7 @@ export async function moving({ page, context, check, unlock, stored, shots }) {
   check('saying yes brings the backup back', !!(await until(async () => (await same.count()) === 2)), `${await same.count()} items`);
 }
 
-/** Last, since it ends with the vault erased: the door's wait and a wipe, with quick unlock set up. */
+/** Last, since it erases the vault: the door's wait and a wipe, with quick unlock set up, and the ways on from it. */
 export async function duress({ page, check, unlock, stored }) {
   const button = (name) => page.getByRole('button', { name, exact: true });
   const dialog = page.locator('dialog[open]');
@@ -644,13 +644,79 @@ export async function duress({ page, check, unlock, stored }) {
   await quick.click();
   check('once it is over, quick unlock opens the vault', await opened());
 
+  // The erased vault comes back from a backup made here, after the wipe.
+  await page.reload();
+  await unlock();
+  await button('Settings').click();
+  await button('Backups').first().click();
+  const [saved] = await Promise.all([page.waitForEvent('download'), button('Save a file').click()]);
+  const backup = await saved.path();
+
   await page.reload();
   await shut();
-  await page.locator('input[type=password]').first().fill(wiping);
-  await page.keyboard.press('Enter');
-  check('a wipe password leaves no vault to unlock', await page.getByRole('button', { name: 'Create vault' }).waitFor({ timeout: 60_000 }).then(() => true, () => false));
+  await quick.waitFor();
+  const type = async (text) => {
+    await page.locator('input[type=password]').first().fill(text);
+    await page.keyboard.press('Enter');
+  };
+  const wrong = () => page.getByText('Wrong password.').waitFor({ timeout: 60_000 }).then(() => true, () => false);
+  const fails = async () => JSON.parse((await stored()).settings.find((s) => s.key === 'door').text);
+  const vaults = async () => (await stored()).files.filter((f) => f.key.startsWith('vaults/')).map((f) => f.key);
+  const look = () => page.locator('.door-card').innerText();
+
+  // What a mistyped password looks like, to hold the wipe against.
+  await type(crypto.randomUUID());
+  await wrong();
+  const mistyped = await look();
+  const before = await vaults();
+  await type(wiping);
+  await page.waitForFunction(() => document.querySelector('.door-card')?.textContent.includes('Unlocking'), null, { timeout: 5000 }).catch(() => {});
+  check('a wipe password is told of as a wrong one', await wrong());
+  check('and the door looks as it does after a mistyped one', (await look()) === mistyped);
+  const after = await vaults();
+  check('none of the vault files are left', before.length > 1 && before.every((name) => !after.includes(name)), `${before.length} before`);
+  check('and as many random ones are in their place', after.length === before.length, `${after.length} after`);
   const left = await stored();
   check('no key for quick unlock is left', left.settings.every((s) => !s.key.startsWith('quick.')), left.settings.map((s) => s.key).join());
-  check('nor any file of the vault', left.files.length === 0, left.files.map((f) => f.key).join());
-}
+  check('nor any other file', left.files.every((f) => f.key.startsWith('vaults/')), left.files.map((f) => f.key).join());
+  const door2 = await fails();
+  check('it counts as a wrong password', door2.fails === 2 && Object.keys(door2.seen).length === 0, JSON.stringify(door2));
 
+  await page.reload();
+  await shut();
+  check('after a reload the door is still that of a locked vault', (await page.getByText('Enter your password to unlock.').count()) === 1 && (await button('Create vault').count()) === 0);
+  let refused = 0;
+  for (const text of [wiping, crypto.randomUUID(), crypto.randomUUID()]) {
+    await type(text);
+    if (await wrong()) refused++;
+    await page.reload();
+    await shut();
+  }
+  check('any password is wrong now, the wipe password too', refused === 3 && (await fails()).fails === 5, `${refused} refused`);
+  await type(crypto.randomUUID());
+  check('and the usual wait begins', await page.getByText('Too many attempts').waitFor({ timeout: 60_000 }).then(() => true, () => false));
+
+  // The owner's ways on from there: an empty vault, or the backup.
+  await page.clock.setSystemTime(Date.now() + 8 * HOUR);
+  await page.reload();
+  await shut();
+  await button('Add another vault or account').click();
+  await dialog.getByText('Make a new vault').click();
+  const fresh = `${crypto.randomUUID()}-${crypto.randomUUID()}`;
+  await page.locator('input[type=password]').nth(0).fill(fresh);
+  await page.locator('input[type=password]').nth(1).fill(fresh);
+  await button('Create vault').click();
+  check('a new vault is made at that door', await opened(60_000));
+  await page.reload();
+  await shut();
+  await type(fresh);
+  check('and opens with its password', await opened(60_000));
+  await page.reload();
+  await shut();
+  await button('Add another vault or account').click();
+  const [chooser] = await Promise.all([page.waitForEvent('filechooser'), dialog.getByText('Restore from a file').click()]);
+  await chooser.setFiles(backup);
+  await dialog.waitFor({ state: 'detached' });
+  await unlock();
+  check('and a backup brings the erased vault back', await opened());
+}

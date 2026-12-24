@@ -181,6 +181,16 @@
     rate();
   }
 
+  /** Between unlocking what is here and making a vault, with nothing typed for one left in the other. */
+  function startCreating(on: boolean) {
+    creating = on;
+    returning = false;
+    password = '';
+    confirm = '';
+    strength = null;
+    message = null;
+  }
+
   function refuse(text: string) {
     message = text;
     refused = true;
@@ -392,6 +402,7 @@
       <Shield size={52} />
       <h1>Create your vault</h1>
       <p class="dim">Your master password encrypts everything on this device. It cannot be reset, so keep a copy somewhere safe. <button type="button" class="link" onclick={() => help.open('concept.master_password')}>What makes a good one?</button></p>
+      {#if pass.state.kind !== 'none'}<p class="dim">The vault already on this device stays. The password you type decides which one opens, so give this one its own.</p>{/if}
       <div style="height:6px"></div>
       <PasswordField bind:value={password} placeholder="Master password" autofocus disabled={busy} oninput={rate} />
       <Strength score={strength?.score ?? 0} active={password.length > 0} />
@@ -408,7 +419,7 @@
       {#if desktopLinked}<Btn label="Use the vault open in WM Pass" icon="computer" wide onclick={() => openDesktop()} disabled={busy} />{/if}
       <Btn label="I already have a vault" variant="quiet" wide onclick={() => (returning = true)} />
       {#if !nothingToUnlock()}
-        <Btn label="Back" variant="quiet" wide onclick={() => (creating = false)} />
+        <Btn label="Back" variant="quiet" wide onclick={() => startCreating(false)} />
       {/if}
     </form>
   {:else}
@@ -426,7 +437,7 @@
           {#if pass.state.kind !== 'none'}
             <button type="button" class="chip" aria-pressed={source === null} onclick={() => choose(null)}>This device</button>
           {:else}
-            <button type="button" class="chip" onclick={() => (creating = true)}>New vault</button>
+            <button type="button" class="chip" onclick={() => startCreating(true)}>New vault</button>
           {/if}
           {#each accounts.list as account}
             <button type="button" class="chip" aria-pressed={source?.id === account.id} onclick={() => choose(account)}>{account.label}</button>
@@ -486,7 +497,7 @@
 </div>
 
 {#if returning}
-  <Dialog title="Existing vault" onclose={() => (returning = false)}>
+  <Dialog title={creating ? 'Existing vault' : 'Another vault or account'} onclose={() => (returning = false)}>
     <div class="stack">
       {#if host().link}
         <button type="button" class="set-row" onclick={() => { returning = false; sheet = 'link'; }}>
@@ -517,6 +528,12 @@
       <button type="button" class="set-row" onclick={() => { returning = false; sheet = 'shares'; }}>
         <span class="text">Recover with emergency shares<span class="sub" style="display:block">When someone gave you part of their key</span></span>
       </button>
+      <!-- Always here, whether a password was forgotten or a wipe left nothing that opens. -->
+      {#if !creating}
+        <button type="button" class="set-row" onclick={() => startCreating(true)}>
+          <span class="text">Make a new vault<span class="sub" style="display:block">Empty, with a password of its own</span></span>
+        </button>
+      {/if}
       {#if problem}<p class="danger-text">{problem}</p>{/if}
     </div>
     {#snippet foot()}<Btn label="Close" onclick={() => (returning = false)} />{/snippet}

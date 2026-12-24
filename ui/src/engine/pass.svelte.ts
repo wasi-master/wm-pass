@@ -195,7 +195,7 @@ class PassStore {
 
   // ---- the door ----
 
-  /** Makes the first vault, with chaff files beside it so the folder gives nothing away. */
+  /** Makes a vault, with chaff files beside it so the folder gives nothing away. */
   async create(name: string, password: Uint8Array) {
     const memory = await this.kdfMemoryKib();
     const reply = await this.engine('vault.create', { name, kdf: { m_kib: memory } }, { secret: password });
@@ -347,8 +347,8 @@ class PassStore {
       case 'duress':
         if (obj.action === 'wipe') {
           await this.wipe();
-          // Indistinguishable from a mistyped password.
-          return { kind: 'wrong', retryAtMs: 0 };
+          // Indistinguishable from a mistyped password, and counted as one.
+          return { kind: 'wrong', retryAtMs: await this.noteFailure() };
         }
         await this.refuseForAnHour();
         return { kind: 'hard_locked' };
@@ -438,14 +438,23 @@ class PassStore {
     return held;
   }
 
+  /**
+   * Erases the vaults, and what the app keeps beside them. Random files take their place, so the
+   * door goes on asking for a password that nothing here answers to: a first-run screen would tell
+   * anyone watching what had just happened. The count of wrong passwords stays for the same reason.
+   */
   async wipe() {
     this.stopWatching();
     await host().lockAll();
     const files = await this.vaultFiles().catch(() => []);
+    const was: Uint8Array[] = [];
+    // One that cannot be read is replaced all the same.
+    for (const f of files) was.push(await host().readFile(`${VAULTS}/${f.name}`).catch(() => new Uint8Array()));
     await host().removeFolder(VAULTS);
+    await this.leaveChaff(was).catch(() => undefined);
     await host().removeFolder(BLOBS);
     await host().removeFolder(LINKED);
-    await this.changeDoor((door) => Object.assign(door, { fails: 0, retry_at: 0, seen: {} }));
+    await this.changeDoor((door) => (door.seen = {}));
     for (const run of this.onWipe) {
       try {
         run();
@@ -464,8 +473,18 @@ class PassStore {
     this.account = null;
     this.entries = [];
     this.folders = [];
-    this.state = { kind: 'none' };
+    await this.refreshDoorState();
     host().stateChanged?.({ unlocked: false, name: '' });
+  }
+
+  /** Puts random files where `was` stood: as many, of the same sizes, that take a password as long to try. */
+  private async leaveChaff(was: Uint8Array[]) {
+    if (!was.length) return;
+    for (const bytes of (await this.engine('vault.chaff_for', {}, { blobs: was })).blobs) {
+      const path = `${VAULTS}/${randomHex(16)}`;
+      await host().writeFile(path, bytes);
+      await host().coverFile(path);
+    }
   }
 
   /**
