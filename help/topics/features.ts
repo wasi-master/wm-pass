@@ -17,7 +17,7 @@ const SEARCH_WORDS = [
   'Items in the trash and on the hidden shelf stay out of results. "trashed" brings the trash in, and "hidden" brings in the shelf while it is open.',
 ];
 
-const LOCK_SAVES = 'Before it locks, WM Pass saves any change still waiting and leaves a nested vault you were in. The key is then wiped from memory, and the hidden shelf closes.';
+const LOCK_SAVES = 'Before it locks, WM Pass saves any change still waiting and leaves a nested vault you were in. The key is then wiped from memory, and the hidden shelf closes. A save that fails, or takes more than a few seconds, does not hold up the lock: the change stays on this device in a sealed copy, and WM Pass puts it back and tells you when you next unlock.';
 
 const NETWORK_SENDS = [
   'What each feature sends:',

@@ -391,7 +391,7 @@ export const security = [
     title: 'Lock and refuse passwords now',
     page: 'security',
     shells: ['desktop', 'extension', 'android'],
-    what: 'Locks the vault at once and refuses every password for an hour. Unlocking without a password is refused too.',
+    what: 'Locks the vault at once and refuses every password for an hour. Unlocking without a password is refused too. A change that is not saved yet does not hold it up: it is kept sealed, and is back when you next unlock.',
     when: 'When you are about to hand your device over and want it to stay shut for a while. Nothing is lost.',
     related: ['action.lockout_password', 'feature.duress'],
     words: 'panic lockout',

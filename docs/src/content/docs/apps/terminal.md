@@ -239,7 +239,7 @@ A copied password is kept out of clipboard history where the system allows it, a
 
 Over SSH there is no local clipboard to reach, so copies go through the terminal as an OSC 52 sequence. Most modern terminals pass that to your computer's clipboard; tmux needs `set -g set-clipboard on`.
 
-A shown password hides itself after 45 seconds, or sooner if you go to another item or tab. Set to 0, it stays until you do. A computer that ran an older version keeps the 20 seconds it had until you change it or the vault brings a time from another device. The vault locks after 5 minutes without a key press. Both times are under Settings. The app draws on the terminal's alternate screen, so nothing is left in the scrollback when it closes.
+A shown password hides itself after 45 seconds, or sooner if you go to another item or tab. Set to 0, it stays until you do. A computer that ran an older version keeps the 20 seconds it had until you change it or the vault brings a time from another device. The vault locks after 5 minutes without a key press. Both times are under Settings. A change that could not be saved, as when the disk is full, does not stop a lock: it is kept in a sealed copy, and the terminal puts it back and says so when you next unlock. The app draws on the terminal's alternate screen, so nothing is left in the scrollback when it closes.
 
 A KeePass export has a password of its own, which is asked for twice: a slip in it would lock the copy for good.
 

@@ -62,3 +62,7 @@ Each attachment is a separate file named with a random id: a 19-byte nonce prefi
 ## Chaff
 
 A chaff file has the same public fields as its neighbours, then random bytes sized like a real body. Nothing distinguishes it without a password.
+
+## Held changes
+
+A lock does not wait for a save that fails. The vault as it stood is sealed instead and kept in the folder `held/` on that device, merged back in at the next unlock, and deleted once the vault is saved. The sealed copy holds the vault file and its key, encrypted with XChaCha20-Poly1305 under a key derived from the vault's own with HKDF. A copy of a nested or shared vault is sealed for the vault around it. Its file name is derived from the same key, so without a password it does not say which vault file beside it is the real one. A copy that does not fit on the disk stays in memory, still sealed, until it does. A wipe deletes these copies too.

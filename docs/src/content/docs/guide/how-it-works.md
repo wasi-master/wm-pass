@@ -205,7 +205,7 @@ An open vault is readable by anyone at the keyboard. Locking often, and by itsel
 
 #### How it works
 
-Before it locks, WM Pass saves any change still waiting and leaves a nested vault you were in. The key is then wiped from memory, and the hidden shelf closes.
+Before it locks, WM Pass saves any change still waiting and leaves a nested vault you were in. The key is then wiped from memory, and the hidden shelf closes. A save that fails, or takes more than a few seconds, does not hold up the lock: the change stays on this device in a sealed copy, and WM Pass puts it back and tells you when you next unlock.
 
 It locks when you choose **Lock** in the sidebar or the tray, or press <kbd>Ctrl+L</kbd> (<kbd>⌘L</kbd> on a Mac). It also locks after the time set under [Lock after no activity](/guide/settings/security/#setting-lock-after), when the computer sleeps if [Lock when the computer sleeps](/guide/settings/security/#setting-lock-on-sleep) is on, and when the window is hidden if [Lock when the window is hidden](/guide/settings/security/#setting-lock-on-hide) is on.
 
@@ -225,7 +225,7 @@ Locking does not empty the clipboard. A secret copied before the lock keeps its 
 
 #### On Android
 
-Before it locks, WM Pass saves any change still waiting and leaves a nested vault you were in. The key is then wiped from memory, and the hidden shelf closes.
+Before it locks, WM Pass saves any change still waiting and leaves a nested vault you were in. The key is then wiped from memory, and the hidden shelf closes. A save that fails, or takes more than a few seconds, does not hold up the lock: the change stays on this device in a sealed copy, and WM Pass puts it back and tells you when you next unlock.
 
 It locks when you tap the lock button, this long after you leave the app under [Lock after no activity](/guide/settings/security/#setting-lock-after), when the screen goes off if [Lock when the screen goes off](/guide/settings/security/#setting-lock-screen-off) is on, and when a panic app signals it.
 

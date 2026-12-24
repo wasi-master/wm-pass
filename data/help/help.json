@@ -716,7 +716,7 @@
      "runs": [
       {
        "t": "text",
-       "s": "Before it locks, WM Pass saves any change still waiting and leaves a nested vault you were in. The key is then wiped from memory, and the hidden shelf closes."
+       "s": "Before it locks, WM Pass saves any change still waiting and leaves a nested vault you were in. The key is then wiped from memory, and the hidden shelf closes. A save that fails, or takes more than a few seconds, does not hold up the lock: the change stays on this device in a sealed copy, and WM Pass puts it back and tells you when you next unlock."
       }
      ]
     },
@@ -7113,7 +7113,7 @@
      "runs": [
       {
        "t": "text",
-       "s": "Locks the vault at once and refuses every password for an hour. Unlocking without a password is refused too."
+       "s": "Locks the vault at once and refuses every password for an hour. Unlocking without a password is refused too. A change that is not saved yet does not hold it up: it is kept sealed, and is back when you next unlock."
       }
      ]
     }
@@ -7134,7 +7134,7 @@
     "feature.duress"
    ],
    "words": "panic lockout",
-   "plain": "Locks the vault at once and refuses every password for an hour. Unlocking without a password is refused too."
+   "plain": "Locks the vault at once and refuses every password for an hour. Unlocking without a password is refused too. A change that is not saved yet does not hold it up: it is kept sealed, and is back when you next unlock."
   },
   {
    "id": "action.emergency_kit",

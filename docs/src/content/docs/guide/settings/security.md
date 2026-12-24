@@ -513,7 +513,7 @@ See also [Duress and decoys](/guide/how-it-works/#feature-duress), [Wipe passwor
 
 *Only in the desktop app and the browser extension and Android.*
 
-Locks the vault at once and refuses every password for an hour. Unlocking without a password is refused too.
+Locks the vault at once and refuses every password for an hour. Unlocking without a password is refused too. A change that is not saved yet does not hold it up: it is kept sealed, and is back when you next unlock.
 
 #### When to use it
 
