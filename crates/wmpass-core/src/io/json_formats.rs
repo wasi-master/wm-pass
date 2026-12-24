@@ -144,7 +144,7 @@ pub(super) fn bitwarden(json: &str, at: Hlc) -> Result<Imported> {
                 let passkeys: Vec<Passkey> = list(&login, "fido2Credentials")
                     .iter()
                     .map(|p| Passkey {
-                        credential_id: text(p, "credentialId"),
+                        credential_id: crate::passkey::credential_id_from_bitwarden(&text(p, "credentialId")),
                         rp_id: text(p, "rpId"),
                         rp_name: text(p, "rpName"),
                         user_handle: text(p, "userHandle"),

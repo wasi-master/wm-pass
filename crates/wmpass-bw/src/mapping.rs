@@ -14,7 +14,7 @@ use wmpass_core::model::{
     Recovery, RecoveryForm, Reminders, Revision, SiteMatcher, SshKey, Wifi, WifiSecurity,
 };
 use wmpass_core::otp::OtpConfig;
-use wmpass_core::Secret;
+use wmpass_core::{Secret, passkey};
 
 use crate::api::{prop, text};
 use crate::crypto::SymKey;
@@ -132,7 +132,7 @@ fn read_login(cipher: &Value, key: &SymKey, at: Hlc, meta: &Meta) -> Result<Logi
     let mut passkeys = Vec::new();
     for credential in prop(&body, "fido2Credentials").and_then(Value::as_array).into_iter().flatten() {
         passkeys.push(Passkey {
-            credential_id: dec_text(credential, "credentialId", key)?,
+            credential_id: passkey::credential_id_from_bitwarden(&dec_text(credential, "credentialId", key)?),
             rp_id: dec_text(credential, "rpId", key)?,
             rp_name: dec_text(credential, "rpName", key)?,
             user_handle: dec_text(credential, "userHandle", key)?,
@@ -357,7 +357,7 @@ fn login_json(login: &Login, base: Option<&Value>, key: &SymKey) -> Result<Value
     let mut credentials = Vec::new();
     for passkey in &login.passkeys.v {
         credentials.push(json!({
-            "credentialId": enc(&passkey.credential_id, key)?,
+            "credentialId": enc(&passkey::credential_id_for_bitwarden(&passkey.credential_id), key)?,
             "keyType": enc("public-key", key)?,
             "keyAlgorithm": enc("ECDSA", key)?,
             "keyCurve": enc("P-256", key)?,
@@ -646,7 +646,7 @@ mod tests {
             password: l("pw".into()),
             otp: l(Some(OtpConfig::totp("JBSWY3DPEHPK3PXP"))),
             passkeys: l(vec![Passkey {
-                credential_id: "cred".into(),
+                credential_id: "o289NV2uTQeLJPieEQggkA".into(),
                 rp_id: "example.com".into(),
                 rp_name: "Example".into(),
                 user_handle: "handle".into(),

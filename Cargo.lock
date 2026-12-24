@@ -9773,7 +9773,7 @@ dependencies = [
 
 [[package]]
 name = "wmpass-bridge"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "base64 0.23.1",
  "blake3",
@@ -9789,7 +9789,7 @@ dependencies = [
 
 [[package]]
 name = "wmpass-bw"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "aes 0.9.4",
  "argon2",
@@ -9814,7 +9814,7 @@ dependencies = [
 
 [[package]]
 name = "wmpass-cardscan"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "png",
  "serde_json",
@@ -9824,7 +9824,7 @@ dependencies = [
 
 [[package]]
 name = "wmpass-cli"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "assert_cmd",
  "clap",
@@ -9841,7 +9841,7 @@ dependencies = [
 
 [[package]]
 name = "wmpass-core"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "aes 0.9.4",
  "aes-gcm 0.11.1",
@@ -9888,7 +9888,7 @@ dependencies = [
 
 [[package]]
 name = "wmpass-desktop"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "arboard",
  "base64 0.23.1",
@@ -9920,7 +9920,7 @@ dependencies = [
 
 [[package]]
 name = "wmpass-ffi"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "wmpass-session",
  "zeroize",
@@ -9928,7 +9928,7 @@ dependencies = [
 
 [[package]]
 name = "wmpass-host"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "base64 0.23.1",
  "interprocess",
@@ -9937,7 +9937,7 @@ dependencies = [
 
 [[package]]
 name = "wmpass-hwkey"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "aes 0.9.4",
  "cbc 0.2.1",
@@ -9954,7 +9954,7 @@ dependencies = [
 
 [[package]]
 name = "wmpass-jni"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "jni 0.21.1",
  "serde_json",
@@ -9967,7 +9967,7 @@ dependencies = [
 
 [[package]]
 name = "wmpass-lan"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "base64 0.23.1",
  "getrandom 0.4.3",
@@ -9983,7 +9983,7 @@ dependencies = [
 
 [[package]]
 name = "wmpass-net"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "rustls",
  "serde",
@@ -10000,7 +10000,7 @@ dependencies = [
 
 [[package]]
 name = "wmpass-server"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "axum",
  "axum-server",
@@ -10027,7 +10027,7 @@ dependencies = [
 
 [[package]]
 name = "wmpass-session"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "base64 0.23.1",
  "qrcode",
@@ -10044,7 +10044,7 @@ dependencies = [
 
 [[package]]
 name = "wmpass-sinks"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "aes 0.9.4",
  "aes-gcm 0.11.1",
@@ -10083,7 +10083,7 @@ dependencies = [
 
 [[package]]
 name = "wmpass-tui"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "arboard",
  "base64 0.23.1",
@@ -10106,7 +10106,7 @@ dependencies = [
 
 [[package]]
 name = "wmpass-wasm"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "getrandom 0.2.17",
  "getrandom 0.3.4",

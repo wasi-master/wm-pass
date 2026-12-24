@@ -66,6 +66,30 @@ pub fn rp_id_allowed(host: &str, rp_id: &str) -> bool {
     rp_id == "localhost" || psl::domain_str(&rp_id).is_some()
 }
 
+/// Reads a credential id as Bitwarden writes it, in an account and in its export: a UUID for the
+/// sixteen bytes of a passkey made there, or `b64.` and base64url for one of any other length.
+/// Earlier versions of WM Pass wrote base64url with no mark, so that is read too. They also kept
+/// Bitwarden's text as it came, so ids already in a vault go through here before they are used.
+pub fn credential_id_from_bitwarden(text: &str) -> String {
+    if let Some(encoded) = text.strip_prefix("b64.") {
+        return encoded.trim_end_matches('=').to_owned();
+    }
+    // Only the hyphenated form is a UUID here. Thirty-two hex digits alone are also base64url.
+    match uuid::Uuid::try_parse(text) {
+        Ok(id) if text.len() == 36 => URL_SAFE_NO_PAD.encode(id.as_bytes()),
+        _ => text.to_owned(),
+    }
+}
+
+/// Writes a credential id the way Bitwarden's own apps read it.
+pub fn credential_id_for_bitwarden(credential_id: &str) -> String {
+    let credential_id = credential_id_from_bitwarden(credential_id);
+    match URL_SAFE_NO_PAD.decode(&credential_id).ok().and_then(|bytes| uuid::Uuid::from_slice(&bytes).ok()) {
+        Some(id) => id.to_string(),
+        None => format!("b64.{credential_id}"),
+    }
+}
+
 fn random_signing_key() -> Result<SigningKey> {
     // A random 32-byte value is out of range about once in 2^32 tries, and is then redrawn.
     loop {
@@ -163,7 +187,7 @@ pub fn sign(passkey: &Passkey, client_data_hash: &[u8; 32], user_verified: bool)
     message.extend_from_slice(client_data_hash);
     let signature: Signature = key.sign(&message);
     Ok(Assertion {
-        credential_id: URL_SAFE_NO_PAD.decode(&passkey.credential_id).map_err(|_| Error::Encoding)?,
+        credential_id: URL_SAFE_NO_PAD.decode(credential_id_from_bitwarden(&passkey.credential_id)).map_err(|_| Error::Encoding)?,
         authenticator_data: data,
         signature: signature.to_der().as_bytes().to_vec(),
         user_handle: URL_SAFE_NO_PAD.decode(&passkey.user_handle).map_err(|_| Error::Encoding)?,
@@ -264,6 +288,28 @@ mod tests {
         assert!(!rp_id_allowed("example.co.uk", "co.uk"));
         assert!(!rp_id_allowed("foo.github.io", "github.io"), "user pages cannot claim the whole host");
         assert!(!rp_id_allowed("", ""));
+    }
+
+    #[test]
+    fn credential_ids_cross_to_bitwarden_and_back() {
+        let id = "a36f3d35-5dae-4d07-8b24-f89e11082090";
+        let ours = credential_id_from_bitwarden(id);
+        assert_eq!(
+            URL_SAFE_NO_PAD.decode(&ours).unwrap(),
+            [0xa3, 0x6f, 0x3d, 0x35, 0x5d, 0xae, 0x4d, 0x07, 0x8b, 0x24, 0xf8, 0x9e, 0x11, 0x08, 0x20, 0x90]
+        );
+        assert_eq!(credential_id_for_bitwarden(&ours), id);
+        assert_eq!(credential_id_for_bitwarden(id), id, "as earlier versions left it in a vault");
+        let mut kept = create("example.com", "Example", b"u", "me", true, 1000).unwrap().passkey;
+        kept.credential_id = id.to_owned();
+        assert_eq!(URL_SAFE_NO_PAD.encode(sign(&kept, &[0u8; 32], true).unwrap().credential_id), ours);
+
+        // WM Pass's own ids are 32 bytes, which no UUID holds.
+        let made = create("example.com", "Example", b"u", "me", true, 1000).unwrap().passkey.credential_id;
+        let theirs = credential_id_for_bitwarden(&made);
+        assert_eq!(theirs, format!("b64.{made}"));
+        assert_eq!(credential_id_from_bitwarden(&theirs), made);
+        assert_eq!(credential_id_from_bitwarden(&made), made, "as earlier versions left it in an account");
     }
 
     #[test]

@@ -897,6 +897,7 @@ internal val SearchIndex = listOf(
     Found("Lock and refuse passwords now", "Security", "settings/security", "panic lockout hour duress", Only.OWN_VAULT),
     Found("Emergency kit", "Security", "settings/security", "shamir trusted", Only.OWN_VAULT),
     Found("Autofill service", "Security", "settings/security"),
+    Found("Passkeys", "Security", "settings/security", "webauthn fido passwordless provider"),
     Found("Inline suggestions", "Security", "settings/security", "autofill keyboard chips"),
     Found("Offer to save passwords", "Security", "settings/security", "autofill"),
     Found("Let WM Keyboard fill", "Security", "settings/security", "autofill keyboard access"),

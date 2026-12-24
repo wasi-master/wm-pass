@@ -932,10 +932,11 @@ export const features = [
     on: {
       android: {
         how: [
-          'On Android 14 and later, choose WM Pass as a passkey provider in the phone\'s settings. Apps and browsers that ask for a passkey can then use one from your vault.',
+          'On Android 14 and later, open Settings, Security, [[action.passkey_provider|Passkeys]] and turn WM Pass on as a passkey provider. Apps and browsers that ask for a passkey can then use one from your vault.',
           'A locked vault offers only a way to unlock it, since the keys stay in the vault.',
           'An app other than a browser WM Pass knows gets a confirmation that names it, in place of a check against the site\'s published list of apps.',
-          'The site is told you were verified only after a real fingerprint or device check.',
+          'The site is told you were verified only after a real fingerprint or device check. Waving that check away stops the sign-in.',
+          'A site that says you already have a passkey for the account is not given a second one from the same vault.',
           'Passkeys are kept in a login item, which lists each one with its site and when it was made.',
         ],
         caveats: 'Passkeys from WM Pass need Android 14 or later.',

@@ -727,7 +727,6 @@ fn changing_a_password_changes_the_one_typed_and_no_other() {
     assert_eq!(labels, ["Lock", "Second"]);
 }
 
-/// The seed RFC 4226 lists its codes for: 755224, 287082, 359152 and so on.
 #[test]
 fn shares_set_a_new_master_password_without_taking_the_kits_place() {
     let mut s = Service::new(1);
@@ -748,6 +747,7 @@ fn shares_set_a_new_master_password_without_taking_the_kits_place() {
     s.call("emergency.recover", Call { args: &args, blobs: &[&file], ..Call::default() }).unwrap();
 }
 
+/// The seed RFC 4226 lists its codes for: 755224, 287082, 359152 and so on.
 const HOTP: &[u8] = b"otpauth://hotp/Bank:me?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&counter=0";
 
 #[test]
@@ -1025,4 +1025,25 @@ fn a_vault_keeps_a_name_and_its_memory_follows_the_computers() {
     let err = s.call("vault.rename", Call { handle: h, args: r#"{"name":"  "}"#, ..Call::default() }).unwrap_err();
     assert_eq!(err.code, "invalid");
     assert_eq!(json_of(&call(&mut s, "vault.info", h, json!({})))["name"], "Home");
+}
+
+/// Android's `Base64` pads and uses `+` and `/`; the browser extension sends neither. A hash is
+/// 32 bytes, which always pads, so a strict reader would refuse every sign-in from one of them.
+#[test]
+fn a_passkey_signs_whichever_base64_the_shell_speaks() {
+    let mut s = Service::new(1);
+    let h = new_vault(&mut s);
+    for (handle, hash) in [
+        ("-_-_-_-_-_-_-_-_-_-_-w", "-_v7-_v7-_v7-_v7-_v7-_v7-_v7-_v7-_v7-_v7-_s"),
+        ("+/+/+/+/+/+/+/+/+/+/+w==", "+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/s="),
+    ] {
+        let made = json_of(&call(&mut s, "passkey.create", h, json!({
+            "rp_id": "example.com", "rp_name": "Example", "user_handle": handle, "user_name": "me", "origin_host": "example.com",
+        })));
+        let signed = json_of(&call(&mut s, "passkey.sign", h, json!({
+            "id": made["id"], "credential_id": made["credential_id"], "client_data_hash": hash, "origin_host": "example.com",
+        })));
+        assert_eq!(signed["user_handle"], "-_-_-_-_-_-_-_-_-_-_-w");
+        assert_eq!(signed["credential_id"], made["credential_id"]);
+    }
 }

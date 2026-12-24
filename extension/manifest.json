@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "WM Pass",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Fills your logins from a vault on this device, or from the WM Pass app.",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAn6FBOtBSxDIaOsYHLB/MlZy7wT7aBsiFQDNWWs1K4rB9eaLGUWY/squfTWMtKYbfy4fpFc9Y8C7zt5O7Lfz2wrh1+0UJ0Hirm9OIG07xgf0DroHcZ5CNGmMFXQmnpAw14OAB0KOr9cJWEZzZgKyRKE6t0/GupEO6oAenKHExLAgTY0efVsokmOFgVNP0w6nQ0m8nZkyUIqypSt7wHyL1GGFLi+9bnZeJN+Du1GsORYgrVa4YSpOmUJqHajHX+R+7wvSJ12D/+rK9Y+Wi9WwFQIHKbVeuFhUafg5a8lBX0zF5YQHBpubfzDXlFTp3eqLq7WP2KQzvg9lT1B4FuDuZlQIDAQAB",
   "minimum_chrome_version": "116",

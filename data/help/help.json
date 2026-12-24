@@ -3847,7 +3847,16 @@
      "runs": [
       {
        "t": "text",
-       "s": "On Android 14 and later, choose WM Pass as a passkey provider in the phone's settings. Apps and browsers that ask for a passkey can then use one from your vault."
+       "s": "On Android 14 and later, open Settings, Security, "
+      },
+      {
+       "t": "link",
+       "id": "action.passkey_provider",
+       "s": "Passkeys"
+      },
+      {
+       "t": "text",
+       "s": " and turn WM Pass on as a passkey provider. Apps and browsers that ask for a passkey can then use one from your vault."
       }
      ]
     },
@@ -3874,7 +3883,16 @@
      "runs": [
       {
        "t": "text",
-       "s": "The site is told you were verified only after a real fingerprint or device check."
+       "s": "The site is told you were verified only after a real fingerprint or device check. Waving that check away stops the sign-in."
+      }
+     ]
+    },
+    {
+     "t": "p",
+     "runs": [
+      {
+       "t": "text",
+       "s": "A site that says you already have a passkey for the account is not given a second one from the same vault."
       }
      ]
     },
@@ -21606,6 +21624,7 @@
    ],
    "related": [
     "action.autofill_service",
+    "action.passkey_provider",
     "setting.keyboard_access",
     "setting.wear_access",
     "setting.panic_action"
@@ -22472,7 +22491,7 @@
       },
       {
        "t": "text",
-       "s": " opens the door instead. The same goes for a passkey, and the fingerprint that opened the vault also approves the sign-in."
+       "s": " opens the door instead. The same goes for a passkey."
       }
      ]
     },
@@ -22533,6 +22552,78 @@
    "docs": "/apps/android/",
    "words": "autofill fill service password manager default provider",
    "plain": "Opens Android's prompt to make WM Pass this phone's autofill service, so it can fill logins in other apps and in browsers."
+  },
+  {
+   "id": "action.passkey_provider",
+   "kind": "action",
+   "title": "Passkeys",
+   "page": "security",
+   "what": [
+    {
+     "t": "p",
+     "runs": [
+      {
+       "t": "text",
+       "s": "Says whether this phone offers WM Pass when an app or a browser asks for a passkey, and opens the phone's own page for turning it on."
+      }
+     ]
+    }
+   ],
+   "how": [
+    {
+     "t": "p",
+     "runs": [
+      {
+       "t": "text",
+       "s": "On that page, turn WM Pass on. Android calls it the passwords, passkeys and accounts page, or something close to that, and it lets you keep more than one provider on."
+      }
+     ]
+    },
+    {
+     "t": "p",
+     "runs": [
+      {
+       "t": "text",
+       "s": "After that, a site that offers to make a passkey shows WM Pass as a place to save it, and signing in shows the passkeys this vault has for that site."
+      }
+     ]
+    },
+    {
+     "t": "p",
+     "runs": [
+      {
+       "t": "text",
+       "s": "While the vault is locked the phone offers "
+      },
+      {
+       "t": "strong",
+       "s": "Unlock WM Pass"
+      },
+      {
+       "t": "text",
+       "s": ", and your passkeys for the site follow once it is open."
+      }
+     ]
+    }
+   ],
+   "caveats": [
+    {
+     "t": "p",
+     "runs": [
+      {
+       "t": "text",
+       "s": "The row is there on Android 14 and later only, since older versions let no app but Google's keep passkeys."
+      }
+     ]
+    }
+   ],
+   "related": [
+    "feature.passkeys",
+    "action.autofill_service"
+   ],
+   "docs": "/apps/android/",
+   "words": "passkey provider webauthn fido passwordless credential manager",
+   "plain": "Says whether this phone offers WM Pass when an app or a browser asks for a passkey, and opens the phone's own page for turning it on."
   },
   {
    "id": "action.browser_autofill",

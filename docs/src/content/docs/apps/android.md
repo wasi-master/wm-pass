@@ -82,7 +82,7 @@ A mail opens the way a mail app shows it, with its layout and links, but no scri
 
 ## Passkeys
 
-On Android 14 and up, WM Pass can be your passkey provider. Apps other than known browsers get a confirmation that names them, in place of a check against the site's published app list.
+On Android 14 and up, WM Pass can be your passkey provider. Turn it on from Settings, Security, **Passkeys**, which opens the phone's own page for it. Apps other than known browsers get a confirmation that names them, in place of a check against the site's published app list.
 
 A site adds a passkey itself, when you create one there with WM Pass chosen as the provider. The editor's **Passkeys** section lists the ones a login has, with the site and the account each is for, but cannot add or change one: its private half never leaves WM Pass.
 
