@@ -1141,7 +1141,7 @@
        },
        {
         "t": "text",
-        "s": " erases the vault on this phone. The door then shows that there is no vault here. WM Pass also forgets the backup places, accounts and paired devices it knew here."
+        "s": " erases the vault on this phone. The door still looks locked, and says that every password is wrong. WM Pass also forgets the backup places, accounts and paired devices it knew here."
        }
       ],
       [
@@ -1193,7 +1193,7 @@
        },
        {
         "t": "text",
-        "s": "."
+        "s": ". The door looks locked after its wipe too."
        }
       ]
      ]
@@ -4181,7 +4181,15 @@
       },
       {
        "t": "text",
-       "s": "."
+       "s": ", and so is "
+      },
+      {
+       "t": "strong",
+       "s": "Make a new vault"
+      },
+      {
+       "t": "text",
+       "s": ", for an empty one beside it."
       }
      ]
     },
@@ -6969,6 +6977,42 @@
      ]
     }
    ],
+   "how": [
+    {
+     "t": "p",
+     "runs": [
+      {
+       "t": "text",
+       "s": "The door answers as it does to a mistyped password, and from then on every password is wrong, with the usual waits. It stays that way after a restart, because random files take the place of the vault."
+      }
+     ]
+    },
+    {
+     "t": "p",
+     "runs": [
+      {
+       "t": "text",
+       "s": "To get your vault back, or to start again, choose "
+      },
+      {
+       "t": "strong",
+       "s": "Add another vault or account"
+      },
+      {
+       "t": "text",
+       "s": " at that door. Bring in a backup there, or choose "
+      },
+      {
+       "t": "strong",
+       "s": "Make a new vault"
+      },
+      {
+       "t": "text",
+       "s": "."
+      }
+     ]
+    }
+   ],
    "when": [
     {
      "t": "p",
@@ -6995,7 +7039,7 @@
      "runs": [
       {
        "t": "text",
-       "s": "Afterwards there is no vault here to unlock, and WM Pass shows that. Someone who watches may guess what happened."
+       "s": "What the door showed beside your vault goes too: your accounts, and the button to unlock without a password. Someone who knew they were there may notice."
       }
      ]
     },
@@ -22819,7 +22863,16 @@
      "runs": [
       {
        "t": "text",
-       "s": "A wipe erases this phone's vault, its attachments and its fingerprint unlock, and forgets its backup places and sync accounts, so their addresses are not left behind. Backups, synced copies and other devices are not touched, which is how you get the vault back."
+       "s": "A wipe erases this phone's vault, its attachments and its fingerprint unlock, and forgets its backup places and sync accounts, so their addresses are not left behind. The door still looks locked, as after a "
+      },
+      {
+       "t": "link",
+       "id": "action.wipe_password",
+       "s": "wipe password"
+      },
+      {
+       "t": "text",
+       "s": ", and every password is wrong. Backups, synced copies and other devices are not touched, which is how you get the vault back."
       }
      ]
     },

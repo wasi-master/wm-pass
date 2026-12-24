@@ -5,6 +5,8 @@ description: What a duress password, a decoy and a hidden vault do, and the limi
 
 **A duress password** looks like any other at the door. Each one does what you chose: open a decoy vault, wipe this device's copy, or refuse every password for an hour.
 
+A wipe shows itself only as a wrong password. The unlock screen still looks locked, after a restart too, and every later password is wrong, with the usual waits. A wipe from a panic app on Android ends at the same screen. To start again there, choose **Add another vault or account**, then bring in a backup or choose **Make a new vault**. Your accounts and the button for unlocking without a password go from that screen, which someone who knew them may notice.
+
 **A hidden vault** is a file among others that look just like it, opened by its own password. The app never shows which one opened.
 
 **The hidden shelf** keeps chosen entries out of every list, search and autofill until you open it with your password. It closes again when you leave its page or the vault locks.

@@ -97,7 +97,7 @@ A site adds a passkey itself, when you create one there with WM Pass chosen as t
 
 **Lock and refuse passwords now**, under Settings, Security, locks the vault and refuses every password and fingerprint for an hour. Nothing is lost.
 
-Settings, Security, **When a panic app signals** starts at None, so no other app can act on WM Pass until you choose. **Lock** locks it when any panic app signals, or only the ones you pick under **Panic apps**. **Wipe** deletes the vault on this phone, and only for an app you picked, so choosing it with none picked opens the list. Apps known to send panic signals, such as Ripple and Panic Button, come first in the list.
+Settings, Security, **When a panic app signals** starts at None, so no other app can act on WM Pass until you choose. **Lock** locks it when any panic app signals, or only the ones you pick under **Panic apps**. **Wipe** deletes the vault on this phone, and only for an app you picked, so choosing it with none picked opens the list. Afterwards WM Pass still looks locked, and says that every password is wrong. Apps known to send panic signals, such as Ripple and Panic Button, come first in the list.
 
 ## The unlock screen
 

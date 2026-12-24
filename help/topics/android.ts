@@ -262,7 +262,7 @@ export const android = [
     ],
     caveats: [
       'If a signal does not say which app sent it, WM Pass cannot tell it came from an app you chose, so it never wipes for it.',
-      'A wipe erases this phone\'s vault, its attachments and its fingerprint unlock, and forgets its backup places and sync accounts, so their addresses are not left behind. Backups, synced copies and other devices are not touched, which is how you get the vault back.',
+      'A wipe erases this phone\'s vault, its attachments and its fingerprint unlock, and forgets its backup places and sync accounts, so their addresses are not left behind. The door still looks locked, as after a [[action.wipe_password|wipe password]], and every password is wrong. Backups, synced copies and other devices are not touched, which is how you get the vault back.',
       'Flash storage may keep traces after an erase.',
     ],
     related: ['setting.panic_app', 'feature.panic_tile', 'action.wipe_password', 'action.lockout_password', 'feature.duress'],

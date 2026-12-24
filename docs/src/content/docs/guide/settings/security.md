@@ -447,6 +447,12 @@ A second password that erases the vault on this device when someone types it at 
 <figcaption>Every password looks the same at the door. What happens depends on which one is typed.</figcaption>
 </figure>
 
+#### How it works
+
+The door answers as it does to a mistyped password, and from then on every password is wrong, with the usual waits. It stays that way after a restart, because random files take the place of the vault.
+
+To get your vault back, or to start again, choose **Add another vault or account** at that door. Bring in a backup there, or choose **Make a new vault**.
+
 #### When to use it
 
 If you might be made to unlock your device by someone you cannot refuse, and you have backups somewhere they cannot reach.
@@ -455,7 +461,7 @@ If you might be made to unlock your device by someone you cannot refuse, and you
 
 It erases only this device's copy. Backups, synced copies and other devices are not touched, which is how you get the vault back.
 
-Afterwards there is no vault here to unlock, and WM Pass shows that. Someone who watches may guess what happened.
+What the door showed beside your vault goes too: your accounts, and the button to unlock without a password. Someone who knew they were there may notice.
 
 Disks may keep traces after an erase. This resists a quick look, not a forensic examination.
 
@@ -914,7 +920,7 @@ Choosing **Lock** or **Wipe** shows [Panic apps](/guide/settings/security/#setti
 
 If a signal does not say which app sent it, WM Pass cannot tell it came from an app you chose, so it never wipes for it.
 
-A wipe erases this phone's vault, its attachments and its fingerprint unlock, and forgets its backup places and sync accounts, so their addresses are not left behind. Backups, synced copies and other devices are not touched, which is how you get the vault back.
+A wipe erases this phone's vault, its attachments and its fingerprint unlock, and forgets its backup places and sync accounts, so their addresses are not left behind. The door still looks locked, as after a [wipe password](/guide/settings/security/#action-wipe-password), and every password is wrong. Backups, synced copies and other devices are not touched, which is how you get the vault back.
 
 Flash storage may keep traces after an erase.
 

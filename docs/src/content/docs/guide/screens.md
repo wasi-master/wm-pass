@@ -22,7 +22,7 @@ If you have accounts or KeePass files, they show as choices above the password: 
 
 A vault that needs a security key asks you to plug it in and touch it. If you turned on [Unlock from the system keyring](/guide/settings/security/#action-keyring-unlock), **Unlock from the system keyring** opens the vault without the password.
 
-**Add another vault or account**, or **I already have a vault** on a new device, offers these ways in: Get it from another device, over this network; **Restore from a file**, for a .wmvault or .wmbackup file; **Restore from a backup location**, which signs in to a place such as WebDAV or a cloud drive, lists the copies there and brings one back, and keeps it as a place for backups; **Open a KeePass file or sign in**; and **Recover with emergency shares**.
+**Add another vault or account**, or **I already have a vault** on a new device, offers these ways in: Get it from another device, over this network; **Restore from a file**, for a .wmvault or .wmbackup file; **Restore from a backup location**, which signs in to a place such as WebDAV or a cloud drive, lists the copies there and brings one back, and keeps it as a place for backups; **Open a KeePass file or sign in**; **Recover with emergency shares**; and, once there is a vault here, **Make a new vault**, an empty one beside it.
 
 What you bring in goes in beside the vault that is here, and each opens with its own password. A backup made on this device holds the same vault, so it would take its place. WM Pass asks before it does that.
 
@@ -48,7 +48,7 @@ If you have accounts or KeePass files, they show as chips above the password: on
 
 A vault that needs a security key asks you to hold it to the back of the phone, or plug it in and touch it.
 
-For a vault you already have, the door offers Get it from another device, **Restore from a file**, **Restore from a backup location**, **Open a KeePass file or sign in**, and **Recover with emergency shares**. With a vault already on this phone, they are under **Add another vault or account**.
+For a vault you already have, the door offers Get it from another device, **Restore from a file**, **Restore from a backup location**, **Open a KeePass file or sign in**, and **Recover with emergency shares**. With a vault already on this phone, they are under **Add another vault or account**, and so is **Make a new vault**, for an empty one beside it.
 
 What you bring in goes in beside the vault that is here, and each opens with its own password. A backup made on this phone holds the same vault, so it would take its place. WM Pass asks before it does that.
 
