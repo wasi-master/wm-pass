@@ -121,6 +121,7 @@ object Accounts {
         val old = mutableList.value.firstOrNull { it.id == ref.id } ?: return add(context, ref)
         if (old.server != ref.server || old.region != ref.region || old.email != ref.email || old.uri != ref.uri) {
             cacheFile(context, ref.id).delete()
+            Pass.dropHeldAccount(ref.id)
         }
         save(context, mutableList.value.map { if (it.id == ref.id) ref else it })
     }
@@ -149,6 +150,7 @@ object Accounts {
         if (lastOpened(context) == id) store(context).edit().remove("last").apply()
         cacheFile(context, id).delete()
         bakFile(context, id).delete()
+        Pass.dropHeldAccount(id)
     }
 
     /** On a wipe: no sign of them remains, offline copies included. */
@@ -203,7 +205,8 @@ object Accounts {
             // The last good copy stays here, encrypted as the file itself is, in case the
             // write below is cut off halfway.
             bakFile(context, ref.id).writeBytes(data)
-            context.contentResolver.openOutputStream(uri, "wt")?.use { it.write(bytes) }
+            val out = context.contentResolver.openOutputStream(uri, "wt") ?: throw java.io.IOException("That file could not be written.")
+            out.use { it.write(bytes) }
         }
         markOpened(context, ref.id)
         // KDBX 3 is read but written as KDBX 4, which apps from before 2017 cannot open.
@@ -222,14 +225,17 @@ object Accounts {
     /**
      * Signs in to a Bitwarden-compatible server, or opens the offline copy if there is one. [code]
      * is a two-step code, or with [deviceCode] the one Bitwarden emails to confirm a new device.
+     * A copy that a lock left because it could not be saved is ahead of the offline one.
      */
     suspend fun openBitwarden(context: Context, ref: AccountRef, password: ByteArray, code: String? = null, deviceCode: Boolean = false) {
         val cache = cacheFile(context, ref.id)
-        val reply = if (cache.exists() && code == null) {
+        val held = Pass.heldAccount(ref.id)
+        val sealed = held ?: if (cache.exists() && code == null) cache.readBytes() else null
+        val reply = if (sealed != null) {
             Engine.net("bitwarden.open_cached", online = online(context), secret = password) {
                 put("server", ref.server)
                 put("region", ref.region)
-                put("cache", android.util.Base64.encodeToString(cache.readBytes(), android.util.Base64.NO_WRAP))
+                put("cache", android.util.Base64.encodeToString(sealed, android.util.Base64.NO_WRAP))
             }
         } else {
             Engine.net("bitwarden.login", online = online(context), secret = password) {
@@ -242,11 +248,11 @@ object Accounts {
         }
         val scope = CoroutineScope(Dispatchers.IO)
         markOpened(context, ref.id)
-        Pass.adoptAccount(ref.id, reply) { bytes -> cache.writeBytes(bytes) }
+        Pass.adoptAccount(ref.id, reply, fromHeld = held != null) { bytes -> cache.writeBytes(bytes) }
         Pass.afterAccountSave = {
             scope.launch { syncNow(context) }
         }
-        if (cache.exists()) scope.launch { syncNow(context) } else Pass.flush()
+        if (held != null || cache.exists()) scope.launch { syncNow(context) } else Pass.flush()
     }
 
     /** Takes local changes to the server and brings its changes back. Failing leaves them queued. */

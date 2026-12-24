@@ -20,6 +20,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
@@ -84,7 +85,9 @@ object Pass {
     private lateinit var context: Context
     private lateinit var prefs: SharedPreferences
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val writing = Mutex()
+
+    /** One write at a time to each place, kept apart so that one that hangs holds up no other. */
+    private val writing = java.util.concurrent.ConcurrentHashMap<String, Mutex>()
     private var saveJob: Job? = null
 
     private val mutableState = MutableStateFlow<LockState>(LockState.NoVault)
@@ -150,6 +153,22 @@ object Pass {
      */
     val otherCopy: StateFlow<VaultCopy?> = mutableCopy.asStateFlow()
 
+    /** What a lock had to keep aside, once it is found again. For telling the person. */
+    private val mutablePutBack = MutableStateFlow<PutBack?>(null)
+    val putBack: StateFlow<PutBack?> = mutablePutBack.asStateFlow()
+
+    private lateinit var held: HeldCopies
+
+    /** The held copies each open vault has in it, or gave: they go once that vault is saved. */
+    private val copiesOf = java.util.concurrent.ConcurrentHashMap<Long, Set<String>>()
+
+    /** The copies that could not be put back, and the ones whose wait has been told of. */
+    private val stuckCopies = mutableSetOf<String>()
+    private val toldWaiting = mutableSetOf<String>()
+
+    /** Counts the locks, for telling that one came in between. */
+    @Volatile private var locks = 0
+
     private val vaultDir: File get() = File(context.filesDir, "vaults")
     private val linkedDir: File get() = File(context.filesDir, "linked")
     private fun blobDir(name: String) = File(File(context.filesDir, "blobs"), name)
@@ -165,6 +184,7 @@ object Pass {
             prefs.edit().putInt("device", device).apply()
         }
         mutableWait.value = prefs.getLong("retry_at", 0)
+        held = HeldCopies(File(context.filesDir, "held"), scope) { retrySaveMs }
         Engine.start(device)
         vaultDir.mkdirs()
         mutableState.value = if (vaultFiles().isEmpty()) LockState.NoVault else LockState.Locked
@@ -188,7 +208,7 @@ object Pass {
     // ---- the door ----
 
     /** Makes the first vault, with chaff files beside it so the folder gives nothing away. */
-    suspend fun create(name: String, password: ByteArray): Unit = writing.withLock {
+    suspend fun create(name: String, password: ByteArray) {
         // Finished even if the caller goes away: a vault that opened on screen but never
         // reached the disk would go with the process.
         withContext(NonCancellable) {
@@ -203,7 +223,7 @@ object Pass {
             )
             val target = File(vaultDir, randomHex(16))
             adopt(reply.obj["handle"]!!.jsonPrimitive.long, target)
-            saveNow()
+            save()
             // One decoy that never changes, so that a hidden vault's unchanging file is nothing
             // unusual. Its partner is made by saveNow and keeps pace with this vault.
             writeChaff(File(vaultDir, randomHex(16)), target.length())
@@ -213,7 +233,7 @@ object Pass {
     }
 
     /** Adds a vault with its own password. The door shows no sign of it. */
-    suspend fun createHidden(name: String, password: ByteArray): Unit = writing.withLock {
+    suspend fun createHidden(name: String, password: ByteArray) {
         val current = handle
         val reply = Engine.call(
             "vault.create",
@@ -268,6 +288,9 @@ object Pass {
     private fun showOpen(name: String, target: File, readOnly: Boolean) {
         mutableState.value = LockState.Unlocked(name, target.name, readOnly)
     }
+
+    /** The open vault's name, which a lock may have kept a change to. */
+    private suspend fun nameNow(): String = Engine.call("vault.info", handle).obj["name"]!!.jsonPrimitive.content
 
     private val mutableWait = MutableStateFlow(0L)
 
@@ -327,12 +350,13 @@ object Pass {
         val obj = reply.obj
         return when (obj["outcome"]?.jsonPrimitive?.content) {
             "opened" -> {
+                cameTooLate(obj)?.let { return it }
                 noteSuccess()
                 val index = obj["index"]!!.jsonPrimitive.int
                 val target = files[index]
                 adopt(obj["handle"]!!.jsonPrimitive.long, target)
                 afterOpen(target.name, obj["generation"]!!.jsonPrimitive.long)
-                showOpen(obj["name"]!!.jsonPrimitive.content, target, obj["read_only"]?.jsonPrimitive?.boolean == true)
+                showOpen(nameNow(), target, obj["read_only"]?.jsonPrimitive?.boolean == true)
                 UnlockResult.Opened
             }
             "duress" -> when (obj["action"]?.jsonPrimitive?.content) {
@@ -375,12 +399,20 @@ object Pass {
     private suspend fun openWithKey(key: ByteArray, fileName: String, lookForCopy: Boolean = true): UnlockResult {
         val target = File(vaultDir, fileName)
         val reply = Engine.call("vault.open_key", secret = key, blobs = listOf(target.readBytes()))
-        noteSuccess()
         val obj = reply.obj
+        cameTooLate(obj)?.let { return it }
+        noteSuccess()
         adopt(obj["handle"]!!.jsonPrimitive.long, target)
         afterOpen(target.name, obj["generation"]!!.jsonPrimitive.long, lookForCopy)
-        showOpen(obj["name"]!!.jsonPrimitive.content, target, obj["read_only"]?.jsonPrimitive?.boolean == true)
+        showOpen(nameNow(), target, obj["read_only"]?.jsonPrimitive?.boolean == true)
         return UnlockResult.Opened
+    }
+
+    /** A panic while the password was being tried goes before it: what has opened closes again. */
+    private suspend fun cameTooLate(opened: JsonObject): UnlockResult? {
+        val at = retryAt().takeIf { it != 0L } ?: return null
+        runCatching { Engine.call("vault.lock", opened["handle"]!!.jsonPrimitive.long) }
+        return UnlockResult.Waiting(at)
     }
 
     private suspend fun afterOpen(name: String, generation: Long, lookForCopy: Boolean = true) {
@@ -392,6 +424,7 @@ object Pass {
         drop(swept["delete_blobs"]?.jsonArray.orEmpty().map { it.jsonPrimitive.content })
         // An item with no files leaves none to delete, and still has to go from the file.
         if ((swept["removed"]?.jsonPrimitive?.intOrNull ?: 0) > 0) scheduleSave()
+        takeBack()
         refresh()
         mutableCopy.value = if (lookForCopy) findCopy(name, generation) else null
     }
@@ -438,7 +471,7 @@ object Pass {
         blobDir(goes.name).listFiles()?.filter { it.isFile && !it.name.startsWith(".") }?.forEach { sealed ->
             File(blobDir(stays.name), sealed.name).let { if (!it.exists()) it.writeAtomically(sealed.readBytes()) }
         }
-        file = stays
+        turnHere().withLock { file = stays }
         try {
             flush()
         } catch (failure: Throwable) {
@@ -471,41 +504,85 @@ object Pass {
     /** True when a sync location handed back an older copy than it had before. */
     val syncRollback = MutableStateFlow(false)
 
-    /** Saves anything pending and forgets every key. */
-    suspend fun lock() {
-        leaveChild()
-        flush()
-        Engine.lockAll()
+    /** How long a lock waits for a change to be saved. */
+    internal var lockWaitMs = 5_000L
+
+    /**
+     * Forgets every key, whatever happens. A change not saved yet gets [lockWaitMs] to be. One that
+     * still is not, as its place cannot be reached or the disk is full, stays behind sealed and goes
+     * back in at the next unlock.
+     */
+    suspend fun lock() = lockWithin(lockWaitMs)
+
+    private suspend fun lockWithin(wait: Long) = withContext(NonCancellable) {
+        val before = locks
+        saveJob?.cancel()
+        saveJob = null
+        // The vault in this folder is always written, which counts its saves. A place elsewhere is
+        // only gone to with something for it.
+        if (wait > 0 && (carriesSettings || unsaved(handle))) {
+            // On its own, as a write stuck on a place that never answers does not stop when told to.
+            val saving = scope.launch { runCatching { save() } }
+            withTimeoutOrNull(wait) { saving.join() } ?: saving.cancel()
+        }
+        if (locks == before) {
+            hold(handle, file, outer, mutableAccount.value)
+            outer?.let { hold(it.handle, it.file, null, null) }
+        }
+        // Another lock did not wait, as in a panic, and the door may have been opened again since.
+        if (locks != before) return@withContext
+        locks++
+        try {
+            Engine.lockAll()
+        } finally {
+            forget()
+            mutableState.value = if (vaultFiles().isEmpty()) LockState.NoVault else LockState.Locked
+            onLock.forEach { runCatching { it() } }
+        }
+    }
+
+    /** Lets go of everything about what was open. */
+    private fun forget() {
         handle = 0
         file = null
+        outer = null
+        childWriter = null
+        childBefore = null
         accountWriter = null
         afterAccountSave = null
+        copiesOf.clear()
+        stuckCopies.clear()
+        mutableChild.value = null
         mutableAccount.value = null
         mutableEntries.value = emptyList()
         mutableFolders.value = emptyList()
         mutableTagIcons.value = emptyMap()
         mutableCopy.value = null
+        mutablePutBack.value = null
         mutableSaveProblem.value = null
-        mutableState.value = if (vaultFiles().isEmpty()) LockState.NoVault else LockState.Locked
-        onLock.forEach { runCatching { it() } }
     }
 
     /**
      * A panic: locked at once, and every way in refused for an hour. The wait comes first, so the
-     * door that appears already has it, and so does the next start if the app is closed midway.
+     * door that appears already has it, and so does the next start if the app is closed midway. A
+     * change not saved yet is kept as in [lock], with no try at saving it first.
      */
     suspend fun panic() {
         try {
             refuseForAnHour()
         } finally {
-            lock()
+            lockWithin(0)
         }
     }
 
     suspend fun wipe() = wipeEverything()
 
-    private suspend fun wipeEverything() {
+    private suspend fun wipeEverything() = withContext(NonCancellable) {
+        saveJob?.cancel()
+        saveJob = null
+        locks++
         Engine.lockAll()
+        held.clear()
         vaultDir.deleteRecursively()
         File(context.filesDir, "blobs").deleteRecursively()
         File(context.filesDir, "quick").deleteRecursively()
@@ -515,18 +592,8 @@ object Pass {
         mutableWait.value = 0
         dropped.clear()
         onWipe.forEach { runCatching { it() } }
-        handle = 0
-        file = null
-        outer = null
-        childWriter = null
-        childBefore = null
-        accountWriter = null
-        mutableChild.value = null
-        mutableAccount.value = null
-        mutableEntries.value = emptyList()
-        mutableTagIcons.value = emptyMap()
-        mutableCopy.value = null
-        mutableSaveProblem.value = null
+        forget()
+        toldWaiting.clear()
         mutableState.value = LockState.NoVault
     }
 
@@ -563,44 +630,228 @@ object Pass {
     /** Whether another try at saving could work: a vault from a newer version is only for reading. */
     private val savable: Boolean get() = (mutableState.value as? LockState.Unlocked)?.readOnly != true
 
-    private suspend fun save() = writing.withLock {
+    /** The turn for writing to where the open vault is kept. */
+    private fun turnHere(): Mutex = writing.getOrPut(file?.path ?: mutableAccount.value.orEmpty(), ::Mutex)
+
+    private suspend fun save() {
+        val active = handle
+        while (true) {
+            val turn = turnHere()
+            turn.withLock {
+                // Locked, or gone into another vault, while an earlier write here went on.
+                if (active == 0L || handle != active) return
+                if (turn === turnHere()) return saveInTurn(active)
+            }
+        }
+    }
+
+    private suspend fun saveInTurn(active: Long) {
         try {
-            saveNow()
-            mutableSaveProblem.value = null
+            saveNow(active)
+            if (handle == active) mutableSaveProblem.value = null
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
-            if (savable) mutableSaveProblem.value = failure
+            if (handle == active) {
+                if (savable) mutableSaveProblem.value = failure
+                // The app may be closed before the next try works.
+                hold(active, file, outer, mutableAccount.value)
+            }
             throw failure
         }
     }
 
-    private suspend fun saveNow() {
+    private suspend fun saveNow(active: Long) {
         childWriter?.let { writer ->
-            val active = handle.takeIf { it != 0L } ?: return
-            childBefore?.let { runCatching { it() } }
+            childBefore?.let { before ->
+                // Its place may take long to answer, or never do.
+                hold(active, file, outer, null)
+                runCatching { before() }
+                if (handle != active) return
+            }
             val reply = Engine.call("vault.save", active)
             writer(reply.blobs[0])
+            if (handle != active) return
+            saved(active)
             deleteDropped(reply)
             refresh()
             return
         }
         accountWriter?.let { writer ->
-            val active = handle.takeIf { it != 0L } ?: return
             val reply = Engine.call("remote.save", active)
             writer(reply.blobs[0])
+            if (handle != active) return
+            saved(active)
             afterAccountSave?.invoke()
             return
         }
         val target = file ?: return
-        val active = handle.takeIf { it != 0L } ?: return
         val reply = Engine.call("vault.save", active)
         target.writeAtomically(reply.blobs[0])
-        deleteDropped(reply)
         prefs.edit().putLong("seen_${target.name}", reply.obj["generation"]!!.jsonPrimitive.long).apply()
+        if (handle != active) return
+        saved(active)
+        deleteDropped(reply)
         coverTracks(target)
         afterSave?.invoke()
     }
+
+    // ---- changes a lock comes before ----
+
+    /** Whether locking now would lose a change. */
+    private suspend fun unsaved(active: Long): Boolean = active != 0L && try {
+        Engine.call("vault.info", active).obj["unsaved"]!!.jsonPrimitive.boolean
+    } catch (_: NativeFailure) {
+        false
+    }
+
+    /**
+     * Leaves a sealed copy of a vault with a change that is not saved, for [takeBack]. For a nested
+     * or shared one, sealed for the vault [around] it, whose password is typed next. An [account]
+     * seals its own. Never fails: it is on the way to a lock.
+     */
+    private suspend fun hold(active: Long, place: File?, around: Outer?, account: String?) {
+        try {
+            // A vault being made that never reached the disk has no next unlock.
+            if (!unsaved(active) || account == null && around == null && place?.exists() != true) return
+            val (name, sealed) = if (account != null) {
+                account to Engine.call("remote.save", active).blobs[0]
+            } else {
+                val reply = Engine.call("vault.hold", active, {
+                    if (around != null) {
+                        put("outer", around.handle)
+                        put("file", place!!.name)
+                    }
+                })
+                reply.obj["held"]!!.jsonPrimitive.content to reply.blobs[0]
+            }
+            val mine = copiesOf[active].orEmpty()
+            val copy = mine.firstOrNull { it.startsWith("$name-") } ?: "$name-${randomHex(4)}"
+            copiesOf[active] = mine + copy
+            withContext(Dispatchers.IO) { held.put(copy, sealed) }
+        } catch (_: Exception) {
+            // Nothing more can be done for it, and the lock goes on.
+        }
+    }
+
+    /** What was last given to be written is. If nothing has changed since, no copy of it is needed. */
+    private suspend fun saved(active: Long) {
+        if (Engine.call("vault.saved", active).obj["unsaved"]!!.jsonPrimitive.boolean) return
+        copiesOf.remove(active)?.forEach(held::drop)
+    }
+
+    /** Notes a copy whose change is in the vault again. It goes once that vault is saved. */
+    private fun tookBack(active: Long, copy: String, name: String) {
+        copiesOf[active] = copiesOf[active].orEmpty() + copy
+        mutablePutBack.value = (mutablePutBack.value ?: PutBack()).let { it.copy(back = it.back + name, waiting = it.waiting - name) }
+        scheduleSave()
+    }
+
+    private fun gotStuck(copy: String, name: String) {
+        stuckCopies += copy
+        mutablePutBack.value = (mutablePutBack.value ?: PutBack()).let { it.copy(stuck = it.stuck + name, waiting = it.waiting - name) }
+    }
+
+    /**
+     * Puts what a lock kept back into the vault just opened, and into those nested in it. One whose
+     * file is elsewhere gets its change when it is next opened. Never keeps the vault from opening.
+     */
+    private suspend fun takeBack() {
+        if (held.none) return
+        try {
+            val names = Engine.call("vault.held", handle).obj
+            takeBackInto(handle, names["held"]!!.jsonPrimitive.content, null, nameNow())
+            for (link in names["linked"]!!.jsonArray) {
+                val nested = link as JsonObject
+                val copies = held.of(nested["held"]!!.jsonPrimitive.content)
+                if (copies.isEmpty()) continue
+                val name = nested["name"]!!.jsonPrimitive.content
+                val file = nested["file"]!!.jsonPrimitive.content
+                val done = nested["shared"]!!.jsonPrimitive.boolean.not() && try {
+                    takeBackNested(file, copies, name)
+                    true
+                } catch (_: Exception) {
+                    false
+                }
+                if (!done && toldWaiting.addAll(copies)) {
+                    mutablePutBack.value = (mutablePutBack.value ?: PutBack()).let { it.copy(waiting = it.waiting + name) }
+                }
+            }
+        } catch (_: Exception) {
+            // The copies are still there for the next unlock.
+        }
+    }
+
+    /** Merges the copies called [copies] into the open vault [name], nested in [around] if that is given. */
+    private suspend fun takeBackInto(active: Long, copies: String, around: Outer?, name: String) {
+        for (copy in held.of(copies)) {
+            try {
+                val reply = Engine.call(
+                    "vault.take_back",
+                    active,
+                    {
+                        if (around != null) {
+                            put("outer", around.handle)
+                            put("file", file!!.name)
+                        }
+                    },
+                    blobs = listOf(held.read(copy)),
+                ).obj
+                if (reply["changed"]!!.jsonPrimitive.boolean) {
+                    tookBack(active, copy, reply["name"]!!.jsonPrimitive.content)
+                } else if (copy !in copiesOf[active].orEmpty()) {
+                    // The save it was made for worked after all.
+                    held.drop(copy)
+                }
+            } catch (_: Exception) {
+                gotStuck(copy, name)
+            }
+        }
+    }
+
+    /** Puts [copies] into a nested vault's file on this phone, without going into it. */
+    private suspend fun takeBackNested(id: String, copies: List<String>, name: String) {
+        val opened = Engine.call("linked.open", handle, { put("file", id) }, blobs = listOf(linkedFile(id).readBytes()))
+        val nested = opened.obj["handle"]!!.jsonPrimitive.long
+        try {
+            var changed = false
+            for (copy in copies) {
+                val reply = Engine.call(
+                    "vault.take_back",
+                    nested,
+                    {
+                        put("outer", handle)
+                        put("file", id)
+                    },
+                    blobs = listOf(held.read(copy)),
+                )
+                changed = reply.obj["changed"]!!.jsonPrimitive.boolean || changed
+            }
+            if (changed) writeLinked(id, Engine.call("vault.save", nested).blobs[0])
+            copies.forEach(held::drop)
+            if (changed) mutablePutBack.value = (mutablePutBack.value ?: PutBack()).let { it.copy(back = it.back + name) }
+        } finally {
+            Engine.call("vault.lock", nested)
+        }
+    }
+
+    /** The notice has been read. */
+    fun putBackSeen() {
+        mutablePutBack.value = null
+    }
+
+    /** Gives up on the copies that could not be put back. */
+    fun dropStuck() {
+        stuckCopies.forEach(held::drop)
+        stuckCopies.clear()
+        putBackSeen()
+    }
+
+    /** The newest copy held of an account that is not a file: it is opened from that one. */
+    fun heldAccount(accountId: String): ByteArray? = held.of(accountId).lastOrNull()?.let(held::read)
+
+    /** Forgets what is held of an account that is no longer here. */
+    fun dropHeldAccount(accountId: String) = held.of(accountId).forEach(held::drop)
 
     /** Writes pending changes now, before the process may go away. If it fails they are tried again. */
     suspend fun flush() {
@@ -872,7 +1123,22 @@ object Pass {
     /** A new key for the vault. Its decoy's name follows the key, so the old decoy goes. */
     suspend fun rekey(password: ByteArray) {
         val before = Engine.call("vault.chaff_name", handle).obj["name"]!!.jsonPrimitive.content
+        val linked = Engine.call("vault.held", handle).obj["linked"]!!.jsonArray
         change("vault.rekey", secret = password)
+        // What waits for a nested or shared vault is sealed under the key that goes.
+        for (link in linked) {
+            for (copy in held.of((link as JsonObject)["held"]!!.jsonPrimitive.content)) {
+                val sealed = held.read(copy)
+                val moved = try {
+                    Engine.call("vault.move_held", handle, { put("file", link["file"]!!) }, blobs = listOf(sealed))
+                } catch (_: NativeFailure) {
+                    // One that does not open under the old key opens under none, and is no reason to keep it.
+                    continue
+                }
+                held.put("${moved.obj["held"]!!.jsonPrimitive.content}-${randomHex(4)}", moved.blobs[0])
+                copiesOf[handle] = copiesOf[handle].orEmpty() + copy
+            }
+        }
         flush()
         File(vaultDir, before).delete()
     }
@@ -905,8 +1171,12 @@ object Pass {
         val old = file ?: throw IllegalStateException("no vault in this folder is open")
         // The decoy's name follows the key, so it can only be asked while the vault is open.
         val decoy = Engine.call("vault.chaff_name", handle).obj["name"]!!.jsonPrimitive.content
+        val copies = Engine.call("vault.held", handle).obj.let { names ->
+            names["linked"]!!.jsonArray.map { (it as JsonObject)["held"]!!.jsonPrimitive.content } + names["held"]!!.jsonPrimitive.content
+        }
         lock()
         adoptFile(bytes, name)
+        copies.flatMap(held::of).forEach(held::drop)
         File(vaultDir, old.name).delete()
         File(vaultDir, decoy).delete()
         blobDir(old.name).deleteRecursively()
@@ -917,18 +1187,31 @@ object Pass {
 
     /**
      * Shows an account through the same screens as a vault. [writer] keeps what it saves: the
-     * KeePass file itself, or the account's sealed offline copy.
+     * KeePass file itself, or the account's sealed offline copy. [fromHeld] says it was opened from
+     * [heldAccount]; otherwise what is held of it is merged in here.
      */
-    suspend fun adoptAccount(accountId: String, reply: EngineReply, writer: suspend (ByteArray) -> Unit) {
+    suspend fun adoptAccount(accountId: String, reply: EngineReply, fromHeld: Boolean = false, writer: suspend (ByteArray) -> Unit) {
         val obj = reply.obj
         handle = obj["handle"]!!.jsonPrimitive.long
         file = null
         accountWriter = writer
         mutableAccount.value = accountId
         noteSuccess()
+        val name = obj["name"]!!.jsonPrimitive.content
+        for (copy in held.of(accountId)) {
+            try {
+                if (fromHeld || Engine.call("remote.take_back", handle, blobs = listOf(held.read(copy))).obj["changed"]!!.jsonPrimitive.boolean) {
+                    tookBack(handle, copy, name)
+                } else {
+                    held.drop(copy)
+                }
+            } catch (_: Exception) {
+                gotStuck(copy, name)
+            }
+        }
         refresh()
         // Last, as in showOpen.
-        mutableState.value = LockState.Unlocked(obj["name"]!!.jsonPrimitive.content, accountId, false)
+        mutableState.value = LockState.Unlocked(name, accountId, false)
     }
 
     // ---- nested and shared vaults ----
@@ -944,11 +1227,18 @@ object Pass {
      * vault listed with nothing behind it.
      */
     suspend fun forgetLinked(id: String) {
+        val copies = held.of(heldNameOf(id, handle).orEmpty())
         change("linked.forget") { put("file", id) }
         flush()
+        copies.forEach(held::drop)
         linkedFile(id).delete()
         blobDir(id).deleteRecursively()
     }
+
+    /** What copies held of a nested or shared vault are called, going by the one [around] it. */
+    private suspend fun heldNameOf(id: String, around: Long): String? =
+        Engine.call("vault.held", around).obj["linked"]!!.jsonArray.map { it as JsonObject }
+            .firstOrNull { it["file"]!!.jsonPrimitive.content == id }?.get("held")?.jsonPrimitive?.content
 
     /**
      * Shows a nested or shared vault through the same screens. The vault it was opened from
@@ -968,7 +1258,8 @@ object Pass {
         childWriter = writer
         childBefore = before
         blobDir(id).mkdirs()
-        val name = obj["name"]!!.jsonPrimitive.content
+        outer?.let { around -> heldNameOf(id, around.handle)?.let { takeBackInto(handle, it, around, nameNow()) } }
+        val name = nameNow()
         mutableChild.value = name
         refresh()
         // Last, as in showOpen.
@@ -1151,7 +1442,7 @@ object Pass {
         val target = File(vaultDir, randomHex(16))
         adopt(obj["handle"]!!.jsonPrimitive.long, target)
         Engine.call("emergency.set_password", handle, secret = password)
-        saveNow()
+        save()
         writeChaff(File(vaultDir, randomHex(16)), target.length())
         noteArrived(setOf(target.name))
         refresh()

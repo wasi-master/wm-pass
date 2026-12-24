@@ -937,3 +937,40 @@ internal fun OlderCopy() {
         PrimaryButton("OK", Modifier.fillMaxWidth()) { done() }
     }
 }
+
+/** A lock came before a change could be saved. Says what became of the change. */
+@Composable
+internal fun PutBackNotice() {
+    val notice by Pass.putBack.collectAsStateWithLifecycle()
+    val now = notice ?: return
+    fun named(vaults: Set<String>) = vaults.joinToString(" and ")
+    val title = when {
+        now.stuck.isNotEmpty() -> "A change could not be put back"
+        now.back.isNotEmpty() -> "A change was put back"
+        else -> "A change is waiting"
+    }
+    PassSheet({ Pass.putBackSeen() }, title) {
+        val said = buildList {
+            if (now.back.isNotEmpty()) {
+                val name = named(now.back)
+                add("WM Pass locked before the last change to $name could be saved. It kept a sealed copy, and the change is in $name again. Check your latest items.")
+            }
+            if (now.waiting.isNotEmpty()) {
+                val name = named(now.waiting)
+                add("The last change to $name could not be saved. WM Pass kept a sealed copy, and the change goes in when you next open $name.")
+            }
+            if (now.stuck.isNotEmpty()) {
+                add("WM Pass locked before the last change to ${named(now.stuck)} could be saved. It kept a sealed copy, but that copy does not open now. The password may have changed since. WM Pass tries again at each unlock until you delete the copy.")
+            }
+        }
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            said.forEach { Text(it, color = palette.textMid, style = MaterialTheme.typography.bodyLarge) }
+        }
+        Spacer(Modifier.height(20.dp))
+        PrimaryButton("OK", Modifier.fillMaxWidth()) { Pass.putBackSeen() }
+        if (now.stuck.isNotEmpty()) {
+            Spacer(Modifier.height(10.dp))
+            QuietButton("Delete the copy", Modifier.fillMaxWidth()) { Pass.dropStuck() }
+        }
+    }
+}

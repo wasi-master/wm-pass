@@ -670,6 +670,7 @@ fun VaultShell(prefs: Prefs) {
             com.wasimaster.wmpass.ui.settings.LanMergeAsk()
             TwoCopies()
             OlderCopy()
+            PutBackNotice()
             shell.scanTarget?.let { target ->
                 ScanDialog(
                     onCode = { text ->

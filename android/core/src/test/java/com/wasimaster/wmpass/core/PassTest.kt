@@ -100,6 +100,8 @@ class PassTest {
         aRemovedNestedVaultLeavesNothing()
         aFailedSaveLosesNoCode()
         twoCopiesOfTheVaultBecomeOne(context)
+        aLockComesBeforeASaveThatFails(context)
+        aFullDiskKeepsNoVaultOpen(context)
         aPlaceThatWentBackIsToldOf()
         aNewPasswordTakesThePlaceOfTheOneTyped()
     }
@@ -273,6 +275,150 @@ class PassTest {
         Pass.leaveChild()
         Pass.forgetLinked(file)
         Pass.lock()
+    }
+
+    /** The hour after a panic goes by. */
+    private fun waitOver(context: android.content.Context) {
+        context.getSharedPreferences("door", android.content.Context.MODE_PRIVATE).edit().remove("retry_at").commit()
+    }
+
+    private fun heldFiles(context: android.content.Context) = java.io.File(context.filesDir, "held").list().orEmpty().toList()
+
+    /** Locked, with nothing left behind [handle]. */
+    private suspend fun assertLocked(handle: Long) {
+        assertEquals(LockState.Locked, Pass.state.value)
+        assertEquals(0L, Pass.handleForTests)
+        assertEquals(null, Pass.child.value)
+        assertTrue(Pass.entries.value.isEmpty())
+        assertEquals("the key is gone", "locked", (runCatching { Engine.call("vault.info", handle) }.exceptionOrNull() as NativeFailure).code)
+    }
+
+    /**
+     * Inside a nested or shared vault whose place cannot be reached, or never answers: a lock and a
+     * panic both lock, and the change is there when it is next opened.
+     */
+    private suspend fun aLockComesBeforeASaveThatFails(context: android.content.Context) {
+        assertEquals(UnlockResult.Opened, Pass.unlock(password))
+        val outer = Pass.handleForTests
+        val made = Pass.change("linked.create", secret = password) {
+            put("name", "Work")
+            putJsonObject("kdf") { put("m_kib", 64 * 1024) }
+        }
+        val file = made.obj["file"]!!.jsonPrimitive.content
+        Pass.writeLinked(file, made.blobs[0])
+        Pass.flush()
+        val items = Pass.entries.value.size
+        val refuses: suspend (ByteArray) -> Unit = { throw java.io.IOException("no connection") }
+        val hangs: suspend (ByteArray) -> Unit = { kotlinx.coroutines.awaitCancellation() }
+        val blocks: suspend (ByteArray) -> Unit = { kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { Thread.sleep(3_000) } }
+        suspend fun enter(before: (suspend () -> Unit)? = null, writer: suspend (ByteArray) -> Unit) = Pass.enterChild(
+            file,
+            Pass.plainCall("linked.open", blobs = listOf(Pass.linkedFile(file).readBytes())) { put("file", file) },
+            before,
+            writer,
+        )
+        val works: suspend (ByteArray) -> Unit = { Pass.writeLinked(file, it) }
+
+        Pass.lockWaitMs = 300
+        var titles = emptyList<String>()
+        for ((n, writer) in listOf(refuses, hangs, blocks).withIndex()) for (panic in listOf(false, true)) for (tried in listOf(false, true)) {
+            enter(writer = writer)
+            val title = "Made as saving fails $n $panic $tried"
+            login(title)
+            titles = titles + title
+            // The save it is about to be tried with, or one that has failed already.
+            if (tried && n == 0) assertTrue(runCatching { Pass.flush() }.isFailure)
+            val inside = Pass.handleForTests
+            val began = System.currentTimeMillis()
+            if (panic) Pass.panic() else Pass.lock()
+            assertTrue("it does not wait for the place", System.currentTimeMillis() - began < 2_500)
+            assertLocked(inside)
+            assertLocked(outer)
+            assertTrue("kept", heldFiles(context).isNotEmpty())
+            if (panic) {
+                assertTrue("an hour", Pass.retryAt() > System.currentTimeMillis() + 3_500_000)
+                assertTrue(Pass.unlock(password) is UnlockResult.Waiting)
+                waitOver(context)
+            }
+            assertEquals(UnlockResult.Opened, Pass.unlock(password))
+            assertEquals("told of it", PutBack(back = setOf("Work")), Pass.putBack.value)
+            assertEquals("the vault around it is as it was", items, Pass.entries.value.size)
+            assertTrue("nothing left over", heldFiles(context).isEmpty())
+            enter(writer = works)
+            assertEquals(titles, Pass.entries.value.map { it.title }.sorted().filter { it in titles }.sortedBy(titles::indexOf))
+            Pass.leaveChild()
+        }
+
+        // One whose file is elsewhere gets its change once it is reached again.
+        val away = Pass.linkedFile(file).readBytes()
+        for (panic in listOf(false, true)) {
+            Pass.linkedFile(file).writeBytes(away)
+            enter(before = { kotlinx.coroutines.awaitCancellation() }, writer = works)
+            login("Shared $panic")
+            Pass.linkedFile(file).delete()
+            val inside = Pass.handleForTests
+            if (panic) Pass.panic() else Pass.lock()
+            assertLocked(inside)
+            assertFalse("nothing was written", Pass.linkedFile(file).exists())
+            waitOver(context)
+            assertEquals(UnlockResult.Opened, Pass.unlock(password))
+            assertEquals(PutBack(waiting = setOf("Work")), Pass.putBack.value)
+            // The key changes while it waits.
+            if (panic) Pass.rekey(password)
+            assertEquals(1, heldFiles(context).size)
+            Pass.linkedFile(file).writeBytes(away)
+            enter(writer = works)
+            assertEquals(PutBack(back = setOf("Work")), Pass.putBack.value)
+            assertEquals(1, Pass.entries.value.count { it.title == "Shared $panic" })
+            Pass.putBackSeen()
+            assertEquals(null, Pass.putBack.value)
+            Pass.leaveChild()
+            assertTrue("saved, so nothing is kept", heldFiles(context).isEmpty())
+            Pass.lock()
+            assertEquals(UnlockResult.Opened, Pass.unlock(password))
+            assertEquals(null, Pass.putBack.value)
+        }
+        Pass.forgetLinked(file)
+        Pass.lock()
+        Pass.lockWaitMs = 5_000
+    }
+
+    /** The phone's own vault, with a disk that takes nothing: at first not even the sealed copy. */
+    private suspend fun aFullDiskKeepsNoVaultOpen(context: android.content.Context) {
+        val folder = java.io.File(context.filesDir, "held")
+        for (panic in listOf(false, true)) {
+            assertEquals(UnlockResult.Opened, Pass.unlock(password))
+            val place = java.io.File(context.filesDir, "vaults/${Pass.currentFileName}")
+            val before = place.readBytes()
+            // Writing over a folder with something in it fails, whoever asks.
+            place.delete()
+            java.io.File(place, "in the way").apply { parentFile!!.mkdirs() }.writeText("x")
+            folder.deleteRecursively()
+            folder.writeText("in the way too")
+            val was = (Pass.state.value as LockState.Unlocked).name
+            login("On a full disk $panic")
+            Pass.change("vault.rename") { put("name", "Named on a full disk $panic") }
+            val inside = Pass.handleForTests
+            if (panic) Pass.panic() else Pass.lock()
+            assertLocked(inside)
+            // Room again.
+            folder.delete()
+            withTimeout(10_000) { while (heldFiles(context).none { !it.startsWith(".") }) kotlinx.coroutines.delay(20) }
+            place.deleteRecursively()
+            place.writeBytes(before)
+            waitOver(context)
+            assertEquals(UnlockResult.Opened, Pass.unlock(password))
+            assertEquals("Named on a full disk $panic", (Pass.state.value as LockState.Unlocked).name)
+            assertEquals(1, Pass.entries.value.count { it.title == "On a full disk $panic" })
+            assertEquals(PutBack(back = setOf("Named on a full disk $panic")), Pass.putBack.value)
+            Pass.rename(was)
+            assertTrue("saved, so nothing is kept", heldFiles(context).isEmpty())
+            Pass.lock()
+            assertEquals(UnlockResult.Opened, Pass.unlock(password))
+            assertEquals(null, Pass.putBack.value)
+            assertEquals(1, Pass.entries.value.count { it.title == "On a full disk $panic" })
+            Pass.lock()
+        }
     }
 
     /** An older file of the same vault opens first. The newer one can still be reached, and merged. */
