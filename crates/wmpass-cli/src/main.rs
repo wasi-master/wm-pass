@@ -1083,8 +1083,17 @@ fn no_subcommand() -> Result<(), String> {
     Err(String::new())
 }
 
+/// Windows gives a program's first thread 1 MB of stack, which a debug build uses up on the
+/// command line alone. Everything runs on a thread with the 8 MB that Linux and macOS give.
+const STACK: usize = 8 * 1024 * 1024;
+
 fn main() -> ExitCode {
-    match run(Cli::parse()) {
+    let worker = std::thread::Builder::new().name("wmpass".into()).stack_size(STACK).spawn(|| run(Cli::parse()));
+    let result = match worker {
+        Ok(worker) => worker.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
+        Err(e) => Err(format!("could not start: {e}")),
+    };
+    match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(message) => {
             if !message.is_empty() {
