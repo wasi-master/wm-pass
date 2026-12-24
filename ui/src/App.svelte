@@ -196,4 +196,22 @@
     {/snippet}
   </Dialog>
 {/if}
+{#if pass.putBack && pass.state.kind === 'unlocked'}
+  {@const { back, waiting, stuck } = pass.putBack}
+  <Dialog title={stuck.length ? 'A change could not be put back' : back.length ? 'A change was put back' : 'A change is waiting'} onclose={() => (pass.putBack = null)}>
+    {#if back.length}
+      <p>WM Pass locked before the last change to {back.join(' and ')} could be saved. It kept a sealed copy, and the change is in {back.join(' and ')} again. Check your latest items.</p>
+    {/if}
+    {#if waiting.length}
+      <p>The last change to {waiting.join(' and ')} could not be saved. WM Pass kept a sealed copy, and the change goes in when you next open {waiting.join(' and ')}.</p>
+    {/if}
+    {#if stuck.length}
+      <p>WM Pass locked before the last change to {stuck.join(' and ')} could be saved. It kept a sealed copy, but that copy does not open now. The password may have changed since. WM Pass tries again at each unlock until you delete the copy.</p>
+    {/if}
+    {#snippet foot()}
+      {#if stuck.length}<Btn label="Delete the copy" onclick={() => void pass.dropStuck()} />{/if}
+      <Btn label="OK" variant="primary" onclick={() => (pass.putBack = null)} />
+    {/snippet}
+  </Dialog>
+{/if}
 <Overlays />

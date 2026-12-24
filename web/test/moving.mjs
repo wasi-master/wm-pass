@@ -562,6 +562,229 @@ export async function moving({ page, context, check, unlock, stored, shots }) {
 }
 
 /** Last, since it ends with the vault erased: the door's wait and a wipe, with quick unlock set up. */
+/** A lock and a panic with a change that cannot be saved: both lock, and the change comes back. */
+export async function locking({ page, check, unlock, stored, shots }) {
+  const button = (name) => page.getByRole('button', { name, exact: true });
+  const dialog = page.locator('dialog[open]');
+  const seen = (locator, timeout = 8000) => locator.first().waitFor({ timeout }).then(() => true, () => false);
+  const until = async (read, ms = 8000) => {
+    const end = Date.now() + ms;
+    for (;;) {
+      const value = await read();
+      if (value || Date.now() > end) return value;
+      await page.waitForTimeout(100);
+    }
+  };
+  const row = (name) => page.locator('.settings-pane .set-row', { hasText: name }).first();
+  const heldFiles = async () => (await stored()).files.filter((file) => file.key.startsWith('held/')).length;
+  const item = (name) => page.locator('[role=listbox] [role=option]', { hasText: name });
+  /** What is written under these names is refused, as on a full disk. */
+  const refuse = (starts) =>
+    page.evaluate((starts) => {
+      const put = (IDBObjectStore.prototype.realPut ??= IDBObjectStore.prototype.put);
+      IDBObjectStore.prototype.put = function (value, key) {
+        if (starts.some((start) => String(key).startsWith(start))) throw new DOMException('no space is left.', 'QuotaExceededError');
+        return put.call(this, value, key);
+      };
+    }, starts);
+  /** The folder a shared vault is in: `works`, `refuses` or `hangs`. */
+  const place = (how) =>
+    page.evaluate((how) => {
+      const files = FileSystemFileHandle.prototype;
+      const real = (files.realWritable ??= files.createWritable);
+      files.createWritable = how === 'works' ? real : () => (how === 'hangs' ? new Promise(() => {}) : Promise.reject(new Error('It cannot be reached.')));
+    }, how);
+  const add = async (name) => {
+    await button('Add an item').click();
+    await page.getByRole('menuitem', { name: 'Login', exact: true }).click();
+    await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'Name');
+    await page.getByLabel('Name', { exact: true }).fill(name);
+    await button('Save').click();
+    await page.locator('.detail-body').getByText(name, { exact: true }).first().waitFor({ timeout: 8000 });
+  };
+  const settings = async (name) => {
+    await button('Settings').click();
+    await page.locator('.settings-nav, .settings-list, body').first().getByRole('button', { name, exact: true }).first().click();
+  };
+  /** Locks in either way, and says whether the door came within the time a lock may take. */
+  const lock = async (panic) => {
+    if (panic) {
+      await settings('Security');
+      await row('Lock and refuse passwords now').locator('.hit').click();
+      await button('Lock it').click();
+    } else await button('Lock').first().click();
+    return seen(page.locator('.door-card'), 9000);
+  };
+  const waiting = async () => (await page.getByText('Too many attempts').count()) === 1;
+  /** The hour goes by. */
+  const waitOver = async () => {
+    await page.evaluate(
+      () =>
+        new Promise((resolve) => {
+          const request = indexedDB.open('wmpass', 1);
+          request.onsuccess = () => {
+            const store = request.result.transaction('settings', 'readwrite').objectStore('settings');
+            store.get('door').onsuccess = (event) => {
+              store.put(JSON.stringify({ ...JSON.parse(event.target.result), retry_at: 0 }), 'door').onsuccess = () => {
+                request.result.close();
+                resolve();
+              };
+            };
+          };
+        }),
+    );
+    await page.reload();
+    await page.waitForSelector('.door-card');
+  };
+  const backIn = page.getByText('A change was put back');
+  const ok = () => dialog.getByRole('button', { name: 'OK', exact: true }).click();
+
+  await page.reload();
+  await unlock();
+  for (const panic of [false, true]) {
+    const how = panic ? 'a panic' : 'a lock';
+    const name = `Kept through ${how}`;
+    await refuse(['vaults/']);
+    await add(name);
+    check(`${how} locks a vault that cannot be saved`, await lock(panic));
+    check('and keeps the change sealed', (await heldFiles()) === 1, `${await heldFiles()} files`);
+    if (panic) check('with every password refused for an hour', await waiting());
+    await refuse([]);
+    if (panic) await waitOver();
+    await unlock();
+    check('the next unlock says the change is back', await seen(backIn));
+    if (shots && !panic) await page.screenshot({ path: `${shots}/put-back.png` });
+    await ok();
+    check('and it is', await seen(item(name)));
+    check('once it is saved, the sealed copy goes', !!(await until(async () => (await heldFiles()) === 0)));
+    await page.reload();
+    await unlock();
+    check('it is in the vault’s own file now', (await seen(item(name))) && (await backIn.count()) === 0);
+  }
+
+  // Not even the sealed copy fits: it stays in memory for as long as the page is open.
+  await refuse(['vaults/', 'held/']);
+  await add('Kept in memory');
+  check('with no room at all, the vault still locks', (await lock(false)) && (await heldFiles()) === 0);
+  await refuse([]);
+  await unlock();
+  check('and the change is there when it opens', (await seen(backIn)) && (await item('Kept in memory').count()) === 1);
+  await ok();
+  await until(async () => (await heldFiles()) === 0);
+
+  // The hour cannot be written down either. That is no reason to stay open.
+  await refuse(['vaults/', 'door']);
+  await add('Kept with no wait');
+  check('a panic whose wait cannot be saved locks', await lock(true));
+  check('and says so', await seen(page.getByText(/the hour could not be written to the disk/)));
+  await page.reload();
+  await page.waitForSelector('.door-card');
+  await unlock();
+  check('its change is back too', (await seen(backIn)) && (await item('Kept with no wait').count()) === 1);
+  await ok();
+
+  // A shared vault, whose place refuses or never answers.
+  await settings('Sync and accounts');
+  await row('Nested and shared vaults').locator('.hit').click();
+  await row('A shared vault').locator('.hit').click();
+  await dialog.getByPlaceholder('Its name, such as Family').fill('Far');
+  await dialog.getByPlaceholder('Your name, as the others will see it').fill('Owner');
+  await dialog.getByRole('button', { name: 'Fixture folder' }).click();
+  await dialog.getByRole('button', { name: 'Make it' }).click();
+  await row('Far').waitFor({ timeout: 30_000 });
+  const goIn = async (name) => {
+    await settings('Sync and accounts');
+    await row('Nested and shared vaults').locator('.hit').click();
+    await row(name).locator('.hit').click();
+    await page.waitForFunction(() => !document.querySelector('.settings-pane'), null, { timeout: 8000 }).catch(() => {});
+  };
+  await page.waitForTimeout(1000);
+  await page.reload();
+  await unlock();
+  // A panic is not offered inside one here.
+  for (const state of ['hangs', 'refuses']) {
+    const name = `Far away, ${state}`;
+    await goIn('Far');
+    await place(state);
+    await add(name);
+    check(`a lock inside a shared vault locks when its place ${state}`, await lock(false));
+    check('and keeps the change sealed', (await heldFiles()) === 1, `${await heldFiles()} files`);
+    await page.reload();
+    await page.waitForSelector('.door-card');
+    await unlock();
+    check('the next unlock says where the change waits', await seen(page.getByText(/the change goes in when you next open Far/)));
+    await ok();
+    await goIn('Far');
+    check('and it goes in when the shared vault opens', (await seen(backIn)) && (await item(name).count()) === 1);
+    await ok();
+    check('once it is saved there, the sealed copy goes', !!(await until(async () => (await heldFiles()) === 0)));
+    await page.reload();
+    await unlock();
+  }
+
+  // A nested vault's file is on this device, so its change goes back in at once.
+  await settings('Sync and accounts');
+  await row('Nested and shared vaults').locator('.hit').click();
+  await row('A nested vault').locator('.hit').click();
+  await dialog.getByPlaceholder('Its name, such as Work').fill('Near');
+  await dialog.getByPlaceholder('Its own password').fill(secret());
+  await dialog.getByRole('button', { name: 'Make it' }).click();
+  await row('Near').waitFor({ timeout: 30_000 });
+  await page.waitForTimeout(1000);
+  await page.reload();
+  await unlock();
+  await goIn('Near');
+  await refuse(['linked/']);
+  await add('Nearby');
+  check('a lock inside a nested vault that cannot be saved locks', (await lock(false)) && (await heldFiles()) === 1);
+  await refuse([]);
+  await unlock();
+  check('the next unlock puts its change back in its file', (await seen(page.getByText(/the change is in Near again/))) && (await heldFiles()) === 0);
+  await ok();
+  await goIn('Near');
+  check('and it is there when the nested vault opens', await seen(item('Nearby')));
+
+  // A KeePass file, which only its own password opens.
+  const file = [...(await readFile(new URL('../../crates/wmpass-core/tests/fixtures/keepass/kpxc-kdbx40-password.kdbx', import.meta.url)))];
+  await page.evaluate(
+    (file) =>
+      new Promise((resolve) => {
+        const request = indexedDB.open('wmpass', 1);
+        request.onsuccess = () => {
+          const change = request.result.transaction(['settings', 'files'], 'readwrite');
+          const list = [{ id: 'fixture-file', kind: 'kdbx', label: 'Fixture file', server: '', region: '', email: '', uri: '' }];
+          change.objectStore('settings').put(JSON.stringify({ list, device: 'fixture', last: '' }), 'accounts');
+          change.objectStore('files').put(new Uint8Array(file), 'accounts/fixture-file.kdbx');
+          change.oncomplete = () => {
+            request.result.close();
+            resolve();
+          };
+        };
+      }),
+    file,
+  );
+  const openFile = async () => {
+    await button('Fixture file').click();
+    await page.locator('input[type=password]').first().fill('xc-pw');
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => !document.querySelector('.door-card'), null, { timeout: 60_000 });
+  };
+  await page.reload();
+  await page.waitForSelector('.door-card');
+  await openFile();
+  await refuse(['accounts/']);
+  await add('For the file');
+  check('a lock with a KeePass file that cannot be saved locks', (await lock(false)) && (await heldFiles()) === 1);
+  await page.reload();
+  await page.waitForSelector('.door-card');
+  await openFile();
+  check('the change is in the file when it is next opened', (await seen(backIn)) && (await item('For the file').count()) === 1);
+  await ok();
+  check('and the sealed copy goes once it is saved', !!(await until(async () => (await heldFiles()) === 0)));
+  await page.reload();
+  await page.waitForSelector('.door-card');
+}
+
 export async function duress({ page, check, unlock, stored }) {
   const button = (name) => page.getByRole('button', { name, exact: true });
   const dialog = page.locator('dialog[open]');

@@ -1,6 +1,7 @@
 // The vaults on this device, for every screen. A port of android/core/.../Pass.kt, so a folder of
 // vault files means the same thing on every platform.
 
+import { HeldCopies, type PutBack } from './held';
 import { host } from './host';
 import { prefs } from './prefs.svelte';
 import { bytesOf, consumeText, decodeReply, encodeRequest, EngineError, type Reply } from './frame';
@@ -34,6 +35,11 @@ function randomHex(bytes: number) {
   return Array.from(raw, (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
+interface HeldNames {
+  held: string;
+  linked: { file: string; name: string; shared: boolean; held: string }[];
+}
+
 interface DoorState {
   device: number;
   fails: number;
@@ -49,6 +55,8 @@ class PassStore {
   revision = $state(0);
   /** An older copy came back: the vault's own file, or one from a sync location. Shown once, by App. */
   rollback = $state<'file' | 'sync' | null>(null);
+  /** What became of changes that could not be saved before a lock. Shown once, by App. */
+  putBack = $state<PutBack | null>(null);
   /** The account behind what is open, if it is not a vault in this folder. */
   account = $state<string | null>(null);
   /** The name of the nested or shared vault in use. */
@@ -65,7 +73,8 @@ class PassStore {
   private saveTimer: ReturnType<typeof setTimeout> | null = null;
   /** Sites off the list asked this run, by domain: the page they named, or null for none. */
   private changeAsked = new Map<string, string | null>();
-  private writing: Promise<unknown> = Promise.resolve();
+  /** One write at a time to each place, kept apart so that one that hangs holds up no other. */
+  private writing = new Map<string, Promise<unknown>>();
   private accountWriter: ((bytes: Uint8Array) => Promise<void>) | null = null;
   private childWriter: ((bytes: Uint8Array) => Promise<void>) | null = null;
   private childBefore: (() => Promise<void>) | null = null;
@@ -84,6 +93,19 @@ class PassStore {
   onWipe: (() => void)[] = [];
   /** How long to wait after a change before writing. The extension's popup can vanish at any moment. */
   saveDelayMs = 350;
+  /** How long after a save that failed the next one is tried. */
+  retrySaveMs = 30_000;
+  /** How long a lock waits for a change to be saved. */
+  lockWaitMs = 5_000;
+  private held = new HeldCopies(() => this.retrySaveMs);
+  /** The held copies each open vault has in it, or gave: they go once that vault is saved. */
+  private copiesOf = new Map<number, string[]>();
+  /** The copies that could not be put back, and the ones whose wait has been told of. */
+  private stuckCopies: string[] = [];
+  private toldWaiting = new Set<string>();
+  /** Counts the locks, for telling that one came in between. */
+  private locks = 0;
+  private locking: Promise<void> | null = null;
   /** The vault file as last read or written, by its hash, to notice another program writing it. */
   private known: string | null = null;
   private watch: ReturnType<typeof setInterval> | null = null;
@@ -258,7 +280,7 @@ class PassStore {
     this.stopWatching();
     if (host().kind !== 'desktop') return;
     this.watch = setInterval(() => {
-      this.writing = this.writing.then(() => this.takeOutsideChanges()).catch(() => undefined);
+      void this.inTurn(() => this.takeOutsideChanges()).catch(() => undefined);
     }, 3000);
   }
 
@@ -337,6 +359,8 @@ class PassStore {
     const obj = reply.json;
     switch (obj.outcome) {
       case 'opened': {
+        const late = await this.cameTooLate(obj.handle);
+        if (late) return late;
         await this.noteSuccess();
         const target = `${VAULTS}/${files[obj.index].name}`;
         this.adopt(obj.handle, target, obj.name, obj.read_only === true);
@@ -375,6 +399,8 @@ class PassStore {
       const bytes = await host().readFile(path);
       const obj = decodeReply(await quick.open(f.name, bytes)).json;
       if (obj?.error) throw new EngineError(obj.error.code, obj.error.message);
+      const late = await this.cameTooLate(obj.handle);
+      if (late) return late;
       await this.noteSuccess();
       this.adopt(obj.handle, path, obj.name, obj.read_only === true);
       this.known = await this.hashOf(bytes);
@@ -393,6 +419,14 @@ class PassStore {
     return out;
   }
 
+  /** A panic while the password was being tried goes before it: what has opened closes again. */
+  private async cameTooLate(handle: number): Promise<UnlockResult | null> {
+    const wait = this.retryAt();
+    if (!wait) return null;
+    await this.engine('vault.lock', {}, { handle }).catch(() => undefined);
+    return { kind: 'waiting', retryAtMs: wait };
+  }
+
   private async afterOpen(name: string, generation: number) {
     const seen = this.door.seen[name] ?? 0;
     if (generation < seen) this.rollback = 'file';
@@ -401,50 +435,100 @@ class PassStore {
     const swept = (await this.engine('vault.sweep', {}, { handle: this.handle })).json;
     this.dropBlobs(swept.delete_blobs ?? []);
     if (swept.removed) this.scheduleSave();
+    await this.takeBack();
     await this.refresh();
   }
 
-  /** Saves anything pending and forgets every key. */
-  async lock() {
+  /**
+   * Forgets every key, whatever happens. A change not saved yet gets `lockWaitMs` to be. One that
+   * still is not, as its place cannot be reached or the disk is full, stays behind sealed and goes
+   * back in at the next unlock.
+   */
+  lock(): Promise<void> {
+    this.locking ??= this.lockWithin(this.lockWaitMs).finally(() => (this.locking = null));
+    return this.locking;
+  }
+
+  private async lockWithin(wait: number) {
     if (this.desktop) {
       this.leaveDesktop();
       return;
     }
+    const before = this.locks;
     this.stopWatching();
-    await this.leaveChild();
-    await this.flush();
-    await host().lockAll();
+    if (this.saveTimer) clearTimeout(this.saveTimer);
+    this.saveTimer = null;
+    // The vault in this folder is always written, which counts its saves. A place elsewhere is only
+    // gone to with something for it.
+    if (wait > 0 && (this.carriesSettings || (await this.unsaved(this.handle)))) {
+      await Promise.race([this.queueSave().catch(() => undefined), new Promise((done) => setTimeout(done, wait))]);
+    }
+    if (this.locks === before) {
+      const around = this.outer;
+      await this.hold(this.handle, this.file, around?.handle ?? null, this.account);
+      if (around) await this.hold(around.handle, around.file, null, null);
+    }
+    // Another lock did not wait, as in a panic, and the door may have been opened again since.
+    if (this.locks !== before) return;
+    this.locks += 1;
+    try {
+      await host().lockAll();
+    } finally {
+      this.letGo();
+      this.state = { kind: 'locked' };
+      await this.refreshDoorState().catch(() => undefined);
+      host().stateChanged?.({ unlocked: false, name: '' });
+    }
+  }
+
+  /** Lets go of everything about what was open. */
+  private letGo() {
     this.handle = 0;
     this.file = null;
+    this.known = null;
+    this.outer = null;
+    this.childWriter = null;
+    this.childBefore = null;
     this.accountWriter = null;
     this.afterAccountSave = null;
+    this.copiesOf.clear();
+    this.stuckCopies = [];
+    this.child = null;
     this.account = null;
+    this.putBack = null;
     this.entries = [];
     this.folders = [];
-    await this.refreshDoorState();
-    host().stateChanged?.({ unlocked: false, name: '' });
   }
 
   /**
    * A panic: locked at once, and every password refused for an hour. While this shows the desktop
-   * app's vault, that app does the same. Says whether it does: one that has gone away, or is too
-   * old to know how, does not.
+   * app's vault, that app does the same. A change not saved yet is kept as in `lock`, with no try
+   * at saving it first. Says what did not work besides the lock: `desktop` for an app that has gone
+   * away, or is too old to know how, and `wait` for an hour that could not be written down.
    */
-  async panic(): Promise<boolean> {
-    const held = !this.desktop || (await host().link!.panicDesktop().catch(() => false));
-    // The wait first, so the door that opens on locking already shows it.
-    await this.refuseForAnHour();
-    await this.lock();
-    return held;
+  async panic(): Promise<'desktop' | 'wait' | null> {
+    const told = !this.desktop || (await Promise.race([host().link!.panicDesktop().catch(() => false), new Promise<false>((done) => setTimeout(done, 5000, false))]));
+    let kept = true;
+    try {
+      // The wait first, so the door that opens on locking already shows it.
+      await this.refuseForAnHour().catch(() => (kept = false));
+    } finally {
+      await this.lockWithin(0);
+    }
+    return !told ? 'desktop' : kept ? null : 'wait';
   }
 
   async wipe() {
     this.stopWatching();
+    if (this.saveTimer) clearTimeout(this.saveTimer);
+    this.saveTimer = null;
+    this.locks += 1;
     await host().lockAll();
     const files = await this.vaultFiles().catch(() => []);
     await host().removeFolder(VAULTS);
     await host().removeFolder(BLOBS);
     await host().removeFolder(LINKED);
+    await this.held.clear();
     await this.changeDoor((door) => Object.assign(door, { fails: 0, retry_at: 0, seen: {} }));
     for (const run of this.onWipe) {
       try {
@@ -454,16 +538,8 @@ class PassStore {
       }
     }
     await Promise.all(files.map((f) => this.forgetQuick(f.name)));
-    this.handle = 0;
-    this.file = null;
-    this.outer = null;
-    this.childWriter = null;
-    this.childBefore = null;
-    this.accountWriter = null;
-    this.child = null;
-    this.account = null;
-    this.entries = [];
-    this.folders = [];
+    this.letGo();
+    this.toldWaiting.clear();
     this.state = { kind: 'none' };
     host().stateChanged?.({ unlocked: false, name: '' });
   }
@@ -480,16 +556,36 @@ class PassStore {
 
   // ---- saving ----
 
-  private scheduleSave() {
+  private scheduleSave(after = this.saveDelayMs) {
     if (this.saveTimer) clearTimeout(this.saveTimer);
-    this.saveTimer = setTimeout(() => void this.queueSave().catch(() => undefined), this.saveDelayMs);
+    this.saveTimer = setTimeout(() => void this.queueSave().catch(() => undefined), after);
   }
 
-  /** Saves once whatever is being written is done, and rejects if that fails. */
-  private queueSave() {
-    const run = this.writing.then(() => this.saveNow());
-    this.writing = run.catch(() => undefined);
+  /** Runs once whatever is being written to where the open vault is kept is done. */
+  private inTurn<T>(work: () => Promise<T>): Promise<T> {
+    const place = this.file ?? this.account ?? '';
+    const run = (this.writing.get(place) ?? Promise.resolve()).then(work);
+    this.writing.set(place, run.catch(() => undefined));
     return run;
+  }
+
+  /** Saves in its turn, and rejects if that fails. It is tried again later then. */
+  private queueSave() {
+    const active = this.handle;
+    return this.inTurn(async () => {
+      // Locked, or gone into another vault, while an earlier write here went on.
+      if (!active || this.handle !== active) return;
+      try {
+        await this.saveNow();
+      } catch (failure) {
+        if (this.handle === active) {
+          // The page may be closed, or the vault locked from outside it, before the next try works.
+          await this.hold(active, this.file, this.outer?.handle ?? null, this.account);
+          if (!this.saveTimer && !(this.state.kind === 'unlocked' && this.state.readOnly)) this.scheduleSave(this.retrySaveMs);
+        }
+        throw failure;
+      }
+    });
   }
 
   private async saveNow() {
@@ -498,11 +594,17 @@ class PassStore {
     // Before the save, which may have started ahead of one taken out while it runs.
     const gone = this.forgotten.filter((link) => link.handle === active);
     if (this.childWriter) {
-      if (this.childBefore) await this.childBefore().catch(() => undefined);
-      else await this.takeOutsideChanges().catch(() => false);
+      if (this.childBefore) {
+        // Its place may take long to answer, or never do.
+        await this.hold(active, this.file, this.outer?.handle ?? null, null);
+        await this.childBefore().catch(() => undefined);
+      } else await this.takeOutsideChanges().catch(() => false);
+      if (this.handle !== active) return;
       const reply = await this.engine('vault.save', {}, { handle: active });
       await this.childWriter(reply.blobs[0]);
+      if (this.handle !== active) return;
       this.known = await this.hashOf(reply.blobs[0]);
+      await this.saved(active);
       await this.deleteDropped(reply.json.blobs);
       await this.deleteForgotten(gone);
       await this.refresh();
@@ -511,22 +613,184 @@ class PassStore {
     if (this.accountWriter) {
       const reply = await this.engine('remote.save', {}, { handle: active });
       await this.accountWriter(reply.blobs[0]);
+      if (this.handle !== active) return;
+      await this.saved(active);
       await this.afterAccountSave?.();
       return;
     }
-    if (!this.file) return;
+    const file = this.file;
+    if (!file) return;
     // Whatever another program wrote since goes in first, so this write keeps it.
     await this.takeOutsideChanges().catch(() => false);
     const reply = await this.engine('vault.save', {}, { handle: active });
-    await host().writeFile(this.file, reply.blobs[0]);
-    this.known = await this.hashOf(reply.blobs[0]);
-    await this.deleteDropped(reply.json.blobs);
-    await this.deleteForgotten(gone);
-    const name = this.file.split('/').pop()!;
+    await host().writeFile(file, reply.blobs[0]);
+    const name = file.split('/').pop()!;
+    if (this.handle === active) {
+      this.known = await this.hashOf(reply.blobs[0]);
+      await this.saved(active);
+      await this.deleteDropped(reply.json.blobs);
+      await this.deleteForgotten(gone);
+    }
     await this.changeDoor((door) => (door.seen[name] = reply.json.generation));
+    if (this.handle !== active) return;
     await this.coverTracks(reply.blobs[0].length);
     this.afterSave?.();
     for (const run of this.onSaved) run();
+  }
+
+  // ---- changes a lock comes before ----
+
+  /** Whether locking now would lose a change. */
+  private async unsaved(active: number): Promise<boolean> {
+    if (!active) return false;
+    return (await this.engine('vault.info', {}, { handle: active }).catch(() => null))?.json.unsaved ?? false;
+  }
+
+  /**
+   * Leaves a sealed copy of a vault with a change that is not saved, for `takeBack`. For a nested or
+   * shared one, sealed for the vault `around` it, whose password is typed next. An `account` seals
+   * its own. Never fails: it is on the way to a lock.
+   */
+  private async hold(active: number, file: string | null, around: number | null, account: string | null) {
+    try {
+      if (!(await this.unsaved(active))) return;
+      // A vault being made that never reached the disk has no next unlock.
+      if (!account && around === null && !(await this.vaultFiles()).some((f) => `${VAULTS}/${f.name}` === file)) return;
+      const reply = account
+        ? await this.engine('remote.save', {}, { handle: active })
+        : await this.engine('vault.hold', around === null ? {} : { outer: around, file: file!.split('/').pop() }, { handle: active });
+      const name = account ?? reply.json.held;
+      const mine = this.copiesOf.get(active) ?? [];
+      const copy = mine.find((c) => c.startsWith(`${name}-`)) ?? `${name}-${randomHex(4)}`;
+      if (!mine.includes(copy)) this.copiesOf.set(active, [...mine, copy]);
+      await this.held.put(copy, reply.blobs[0]);
+    } catch {
+      // Nothing more can be done for it, and the lock goes on.
+    }
+  }
+
+  /** What was last given to be written is. If nothing has changed since, no copy of it is needed. */
+  private async saved(active: number) {
+    if ((await this.engine('vault.saved', {}, { handle: active })).json.unsaved) return;
+    const mine = this.copiesOf.get(active) ?? [];
+    this.copiesOf.delete(active);
+    for (const copy of mine) await this.held.drop(copy);
+  }
+
+  private tell(kind: keyof PutBack, name: string) {
+    const now = this.putBack ?? { back: [], waiting: [], stuck: [] };
+    this.putBack = { ...now, waiting: now.waiting.filter((n) => n !== name), [kind]: [...now[kind].filter((n) => n !== name), name] };
+  }
+
+  /** Notes a copy whose change is in the vault again. It goes once that vault is saved. */
+  private tookBack(active: number, copy: string, name: string) {
+    this.copiesOf.set(active, [...(this.copiesOf.get(active) ?? []), copy]);
+    this.tell('back', name);
+    this.scheduleSave();
+  }
+
+  private gotStuck(copy: string, name: string) {
+    this.stuckCopies.push(copy);
+    this.tell('stuck', name);
+  }
+
+  /**
+   * Puts what a lock kept back into the vault just opened, and into those nested in it. One whose
+   * file is elsewhere gets its change when it is next opened. Never keeps the vault from opening.
+   */
+  private async takeBack() {
+    try {
+      if (await this.held.none()) return;
+      const names = await this.view<HeldNames>('vault.held');
+      await this.takeBackInto(this.handle, names.held, null);
+      for (const link of names.linked) {
+        const copies = await this.held.of(link.held);
+        if (!copies.length) continue;
+        const done =
+          !link.shared &&
+          (await this.takeBackNested(link.file, copies, link.name).then(
+            () => true,
+            () => false,
+          ));
+        if (done || copies.every((copy) => this.toldWaiting.has(copy))) continue;
+        for (const copy of copies) this.toldWaiting.add(copy);
+        this.tell('waiting', link.name);
+      }
+    } catch {
+      // The copies are still there for the next unlock.
+    }
+  }
+
+  /** Merges the copies called `copies` into the open vault, nested in the one open as `around` if that is given. */
+  private async takeBackInto(active: number, copies: string, around: number | null) {
+    const args = around === null ? {} : { outer: around, file: this.fileName };
+    for (const copy of await this.held.of(copies)) {
+      const now = this.state.kind === 'unlocked' ? this.state.name : '';
+      try {
+        const { changed, name } = (await this.engine('vault.take_back', args, { handle: active, blobs: [await this.held.read(copy)] })).json;
+        if (changed) {
+          this.tookBack(active, copy, name);
+          this.called(name);
+        } else if (!this.copiesOf.get(active)?.includes(copy)) {
+          // The save it was made for worked after all.
+          await this.held.drop(copy);
+        }
+      } catch {
+        this.gotStuck(copy, now);
+      }
+    }
+  }
+
+  /** Puts `copies` into a nested vault's file on this device, without going into it. */
+  private async takeBackNested(file: string, copies: string[], name: string) {
+    const outer = this.handle;
+    const opened = await this.engine('linked.open', { file }, { handle: outer, blobs: [await host().readFile(this.linkedPath(file))] });
+    const handle = opened.json.handle;
+    try {
+      let changed = false;
+      for (const copy of copies) {
+        const reply = await this.engine('vault.take_back', { outer, file }, { handle, blobs: [await this.held.read(copy)] });
+        changed ||= reply.json.changed;
+      }
+      if (changed) await this.writeLinked(file, (await this.engine('vault.save', {}, { handle })).blobs[0]);
+      for (const copy of copies) await this.held.drop(copy);
+      if (changed) this.tell('back', name);
+    } finally {
+      await this.engine('vault.lock', {}, { handle });
+    }
+  }
+
+  /** The open vault's name is another one than before. */
+  private called(name: string) {
+    if (this.state.kind !== 'unlocked' || this.state.name === name) return;
+    this.state.name = name;
+    if (this.child !== null) this.child = name;
+    host().stateChanged?.({ unlocked: true, name, handle: this.handle, file: this.child === null ? (this.file ?? undefined) : undefined, read_only: this.state.readOnly });
+  }
+
+  /** What copies held of a nested or shared vault are called, going by the one open as `around`. */
+  private async heldNameOf(id: string, around: number) {
+    const names = (await this.engine<HeldNames>('vault.held', {}, { handle: around })).json;
+    return names.linked.find((link) => link.file === id)?.held ?? null;
+  }
+
+  /** Gives up on the copies that could not be put back. */
+  async dropStuck() {
+    const copies = this.stuckCopies;
+    this.stuckCopies = [];
+    this.putBack = null;
+    for (const copy of copies) await this.held.drop(copy);
+  }
+
+  /** The copy held of an account that is not a file: it is opened from that one. */
+  async heldAccount(accountId: string): Promise<Uint8Array | null> {
+    const copy = (await this.held.of(accountId)).pop();
+    return copy ? this.held.read(copy) : null;
+  }
+
+  /** Forgets what is held of an account that is no longer here. */
+  async dropHeldAccount(accountId: string) {
+    for (const copy of await this.held.of(accountId)) await this.held.drop(copy);
   }
 
   /** Whether what is open keeps settings of its own: a vault in this device's folder, not one held elsewhere or inside another. */
@@ -722,12 +986,13 @@ class PassStore {
   }
 
   /** Nested and shared vaults taken out of the vault open as `handle`, to delete once it is saved without them. */
-  private forgotten: { handle: number; id: string }[] = [];
+  private forgotten: { handle: number; id: string; copies: string[] }[] = [];
 
   /** What cannot be deleted now is tried again after the next save. */
-  private async deleteForgotten(gone: { id: string }[]) {
-    for (const { id } of gone) {
+  private async deleteForgotten(gone: { id: string; copies: string[] }[]) {
+    for (const { id, copies } of gone) {
       try {
+        for (const copy of copies) await this.held.drop(copy);
         await host().removeFile(this.linkedPath(id));
         await host().removeFolder(this.blobFolderOf(id));
         this.forgotten = this.forgotten.filter((link) => link.id !== id);
@@ -794,8 +1059,20 @@ class PassStore {
 
   async rekey(password: Uint8Array) {
     const before = (await this.view('vault.chaff_name')).name;
+    const { linked } = await this.view<HeldNames>('vault.held');
     await this.change('vault.rekey', {}, { secret: password });
-    await this.flush();
+    // What waits for a nested or shared vault is sealed under the key that goes.
+    for (const link of linked) {
+      for (const copy of await this.held.of(link.held)) {
+        const sealed = await this.held.read(copy);
+        // One that does not open under the old key opens under none, and is no reason to keep it.
+        const moved = await this.engine('vault.move_held', { file: link.file }, { handle: this.handle, blobs: [sealed] }).catch(() => null);
+        if (!moved) continue;
+        await this.held.put(`${moved.json.held}-${randomHex(4)}`, moved.blobs[0]);
+        this.copiesOf.set(this.handle, [...(this.copiesOf.get(this.handle) ?? []), copy]);
+      }
+    }
+    await this.flushOrThrow();
     await host().removeFile(`${VAULTS}/${before}`);
   }
 
@@ -818,8 +1095,12 @@ class PassStore {
   async replaceWith(bytes: Uint8Array, name: string) {
     const old = this.file;
     const chaff = (await this.view('vault.chaff_name')).name;
+    const names = await this.view<HeldNames>('vault.held');
     await this.lock();
     await this.adoptFile(bytes, name);
+    for (const held of [names.held, ...names.linked.map((link) => link.held)]) {
+      for (const copy of await this.held.of(held)) await this.held.drop(copy);
+    }
     if (old && old !== `${VAULTS}/${name}`) {
       await host().removeFile(old);
       const oldName = old.split('/').pop()!;
@@ -943,8 +1224,10 @@ class PassStore {
    */
   async forgetLinked(id: string) {
     const handle = this.handle;
+    const name = await this.heldNameOf(id, handle);
+    const copies = name ? await this.held.of(name) : [];
     await this.change('linked.forget', { file: id });
-    this.forgotten.push({ handle, id });
+    this.forgotten.push({ handle, id, copies });
     await this.flushOrThrow();
   }
 
@@ -973,8 +1256,11 @@ class PassStore {
     await this.refresh();
   }
 
-  /** Shows an account through the same screens as a vault. `writer` keeps what it saves. */
-  async adoptAccount(accountId: string, reply: Reply, writer: (bytes: Uint8Array) => Promise<void>) {
+  /**
+   * Shows an account through the same screens as a vault. `writer` keeps what it saves. `fromHeld`
+   * says it was opened from `heldAccount`; otherwise what is held of it is merged in here.
+   */
+  async adoptAccount(accountId: string, reply: Reply, writer: (bytes: Uint8Array) => Promise<void>, fromHeld = false) {
     this.handle = reply.json.handle;
     this.file = null;
     this.accountWriter = writer;
@@ -982,6 +1268,15 @@ class PassStore {
     await this.noteSuccess();
     this.state = { kind: 'unlocked', name: reply.json.name, file: accountId, readOnly: false };
     host().stateChanged?.({ unlocked: true, name: reply.json.name, handle: reply.json.handle });
+    for (const copy of await this.held.of(accountId)) {
+      try {
+        const changed = fromHeld || (await this.engine('remote.take_back', {}, { handle: this.handle, blobs: [await this.held.read(copy)] })).json.changed;
+        if (changed) this.tookBack(this.handle, copy, reply.json.name);
+        else await this.held.drop(copy);
+      } catch {
+        this.gotStuck(copy, reply.json.name);
+      }
+    }
     await this.refresh();
   }
 
@@ -1013,7 +1308,7 @@ class PassStore {
     }
     // Changes made in the app show here, and a lock there brings the door: the next call answers locked.
     this.watch = setInterval(() => {
-      this.writing = this.writing.then(() => this.desktopChanges()).catch(() => undefined);
+      void this.inTurn(() => this.desktopChanges()).catch(() => undefined);
     }, 3000);
     return true;
   }
@@ -1058,14 +1353,25 @@ class PassStore {
     this.child = reply.json.name;
     this.state = { kind: 'unlocked', name: reply.json.name, file: id, readOnly: false };
     host().stateChanged?.({ unlocked: true, name: reply.json.name, handle: reply.json.handle });
+    const held = await this.heldNameOf(id, this.outer.handle).catch(() => null);
+    if (held) await this.takeBackInto(this.handle, held, this.outer.handle);
     await this.refresh();
   }
 
   async leaveChild() {
     const back = this.outer;
     if (!back) return;
+    const name = this.child!;
+    const active = this.handle;
     await this.flush();
-    await this.engine('vault.lock', {}, { handle: this.handle });
+    if (this.handle !== active) return;
+    if (await this.unsaved(active)) {
+      await this.hold(active, this.file, back.handle, null);
+      this.tell('waiting', name);
+    }
+    if (this.saveTimer) clearTimeout(this.saveTimer);
+    this.saveTimer = null;
+    await this.engine('vault.lock', {}, { handle: active });
     this.outer = null;
     this.childWriter = null;
     this.childBefore = null;

@@ -193,6 +193,8 @@ export interface VaultInfo {
   generation: number;
   read_only: boolean;
   dirty: boolean;
+  /** Whether anything in it is not on the disk yet. */
+  unsaved: boolean;
   shelf_open: boolean;
   entries: number;
   trash_days: number;

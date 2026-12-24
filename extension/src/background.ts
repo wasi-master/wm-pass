@@ -70,8 +70,29 @@ function engine(method: string, args: unknown, options: { secret?: Uint8Array; b
 async function saveAndTell() {
   if (!open) return;
   const reply = engine('vault.save', {});
-  await idb((await files()).put(reply.blobs[0], open.file));
+  try {
+    await idb((await files()).put(reply.blobs[0], open.file));
+  } catch (failure) {
+    await hold();
+    throw failure;
+  }
+  engine('vault.saved', {});
   broadcast({ type: 'changed' });
+}
+
+/** The ending of the copy `hold` keeps, by the handle of the vault it is of. */
+const copies = new Map<number, string>();
+
+/**
+ * Leaves a sealed copy of the open vault, whose change could not be written. The next unlock puts it
+ * back in (HeldCopies in ui/src/engine/held.ts).
+ */
+async function hold() {
+  if (!open) return;
+  const reply = engine('vault.hold', {});
+  const ending = copies.get(open.handle) ?? Array.from(crypto.getRandomValues(new Uint8Array(4)), (b) => b.toString(16).padStart(2, '0')).join('');
+  copies.set(open.handle, ending);
+  await idb((await files()).put(reply.blobs[0], `held/${reply.json.held}-${ending}`)).catch(() => undefined);
 }
 
 function broadcast(message: unknown) {

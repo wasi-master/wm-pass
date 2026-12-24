@@ -8,7 +8,7 @@ import { join, dirname, extname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { items } from './items.mjs';
-import { duress, moving, rotation, schedule } from './moving.mjs';
+import { duress, locking, moving, rotation, schedule } from './moving.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const dist = join(here, '../dist');
@@ -221,7 +221,7 @@ const unlock = async (on = page) => {
   await on.getByRole('button', { name: 'Not now' }).click({ timeout: 1500 }).catch(() => {});
 };
 const quiet = errors.length;
-for (const [name, run] of [['moving', moving], ['duress', duress]]) {
+for (const [name, run] of [['moving', moving], ['locking', locking], ['duress', duress]]) {
   await run({ page, context, check, unlock, stored, shots }).catch(async (error) => {
     if (shots) await page.screenshot({ path: join(shots, `${name}-stopped.png`) });
     check(`the ${name} checks ran to the end`, false, error.stack.split('\n').slice(0, 6).join(' ').slice(0, 500));

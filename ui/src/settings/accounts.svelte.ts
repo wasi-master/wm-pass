@@ -133,7 +133,10 @@ class Accounts {
   async update(ref: AccountRef) {
     const old = this.list.find((a) => a.id === ref.id);
     if (!old) return this.add(ref);
-    if (!sameAccount(old, ref)) await host().removeFile(`${FOLDER}/${ref.id}.cache`);
+    if (!sameAccount(old, ref)) {
+      await host().removeFile(`${FOLDER}/${ref.id}.cache`);
+      await pass.dropHeldAccount(ref.id);
+    }
     this.list = this.list.map((a) => (a.id === ref.id ? ref : a));
     await this.store();
   }
@@ -158,6 +161,7 @@ class Accounts {
     await host().removeFile(`${FOLDER}/${id}.cache`);
     await host().removeFile(`${FOLDER}/${id}.bak`);
     await host().removeFile(`${FOLDER}/${id}.kdbx`);
+    await pass.dropHeldAccount(id);
   }
 
   /** On a wipe: no sign of them remains, offline copies included. */
@@ -214,16 +218,19 @@ class Accounts {
   /**
    * Signs in to a Bitwarden-compatible server, or opens the offline copy if there is one. `code` is
    * a two-step code, or with `deviceCode` the one Bitwarden emails to confirm a new device.
+   * A copy that a lock left because it could not be saved is ahead of the offline one.
    */
   private async openBitwarden(ref: AccountRef, password: Uint8Array, code: string | null, deviceCode: boolean) {
     if (!host().network) throw Object.assign(new Error('This shell cannot reach a server.'), { code: 'network' });
     const cachePath = `${FOLDER}/${ref.id}.cache`;
     const hasCache = (await host().listFiles(FOLDER)).some((f) => f.name === `${ref.id}.cache`);
+    const held = await pass.heldAccount(ref.id);
+    const sealed = held ?? (hasCache && !code ? await host().readFile(cachePath) : null);
     const reply =
-      hasCache && !code
+      sealed
         ? await pass.engine(
             'bitwarden.open_cached',
-            { server: ref.server, region: ref.region, cache: base64(await host().readFile(cachePath)) },
+            { server: ref.server, region: ref.region, cache: base64(sealed) },
             { secret: password, online: online() },
           )
         : await pass.engine(
@@ -231,9 +238,9 @@ class Accounts {
             { server: ref.server, region: ref.region, email: ref.email, device: this.deviceId(), platform: platform(), ...(code ? { [deviceCode ? 'device_code' : 'code']: code } : {}) },
             { secret: password, online: online() },
           );
-    await pass.adoptAccount(ref.id, reply, (bytes) => host().writeFile(cachePath, bytes));
+    await pass.adoptAccount(ref.id, reply, (bytes) => host().writeFile(cachePath, bytes), !!held);
     pass.afterAccountSave = () => this.syncNow();
-    if (hasCache) void this.syncNow();
+    if (hasCache || held) void this.syncNow();
     else await pass.flush();
   }
 

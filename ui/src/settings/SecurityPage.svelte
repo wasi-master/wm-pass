@@ -172,7 +172,9 @@
 
   async function panicNow() {
     const yes = await overlays.ask({ title: 'Lock and refuse passwords for an hour?', body: 'Nothing is lost. Every password is refused for an hour, the right one included.', action: 'Lock it', danger: true });
-    if (yes && !(await pass.panic())) overlays.toast('The desktop app may still take passwords. Check it there, or update it.', { ms: 12000 });
+    const problem = yes ? await pass.panic() : null;
+    if (problem === 'desktop') overlays.toast('The desktop app may still take passwords. Check it there, or update it.', { ms: 12000 });
+    if (problem === 'wait') overlays.toast('The vault is locked, but the hour could not be written to the disk. It ends if WM Pass is closed.', { ms: 12000 });
   }
 
   const LOCK_OPTIONS: [number, string][] = [
