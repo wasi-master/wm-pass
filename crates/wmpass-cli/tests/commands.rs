@@ -714,8 +714,13 @@ fn duress_acts_in_the_apps_folder_and_shares_wait_as_passwords_do() {
     std::fs::create_dir_all(place.vault.join("sealed")).unwrap();
     std::fs::write(place.vault.join("sealed/places.bin"), b"sign-ins").unwrap();
     assert_eq!(failed(&mut place.with("wipes", &["ls", root])), "wrong password\n");
-    for gone in ["vaults", "accounts", "sealed/places.bin"] {
+    for gone in ["accounts", "sealed/places.bin"] {
         assert!(!place.vault.join(gone).exists(), "{gone}");
+    }
+    // What is left still looks like a vault, which no password opens.
+    assert_ne!(std::fs::read_dir(place.vault.join("vaults")).unwrap().count(), 0);
+    for password in [BETTER, "wipes", GOOD] {
+        assert_eq!(failed(&mut place.with(password, &["ls", root])), "wrong password\n");
     }
 }
 

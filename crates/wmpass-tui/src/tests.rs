@@ -1144,9 +1144,10 @@ fn a_vault_comes_back_from_a_backup_location_and_opens() {
     assert_eq!(door.path.text(), root.to_string_lossy());
     assert_eq!(door.focus, crate::door::Field::Password);
     assert!(screen(&mut app, 100, 30).contains("Restored"));
-    assert!(matches!(engine::unlock(&root, b"master-pw", None, 9), Ok(engine::Unlock::Opened(..))), "the master password opens it");
+    let Ok(engine::Unlock::Opened(mut here, _)) = engine::unlock(&root, b"master-pw", None, 9) else { panic!("the master password opens it") };
 
-    // A second restore into the same folder is refused, and says so.
+    // Once that vault has changed, the same copy does not go over it, and the form says so.
+    here.create("note", "Made since", &serde_json::Map::new(), &[]).expect("note");
     ctrl(&mut app, 'b');
     press(&mut app, KeyCode::Left);
     press(&mut app, KeyCode::Tab);
@@ -1157,7 +1158,7 @@ fn a_vault_comes_back_from_a_backup_location_and_opens() {
     settle(&mut app);
     press(&mut app, KeyCode::Enter);
     settle(&mut app);
-    assert!(screen(&mut app, 100, 30).contains("already a vault"));
+    assert!(screen(&mut app, 100, 30).contains("another copy of the vault"));
 }
 
 /// Types over what a prompt or a box holds.
@@ -2570,7 +2571,7 @@ fn a_nested_vault_takes_in_changes_and_never_comes_back_from_a_wipe() {
     assert!(here.create("note", "Lost", &serde_json::Map::new(), &[]).unwrap_err().contains("not saved"));
     assert_eq!(std::fs::read(&child).expect("file"), b"something else");
 
-    crate::app_folder::wipe(root);
+    crate::app_folder::wipe(root, 1000);
     assert!(here.create("note", "Late", &serde_json::Map::new(), &[]).unwrap_err().contains("no longer on this computer"));
     let attached = root.join("late.txt");
     std::fs::write(&attached, b"late").expect("file");

@@ -396,11 +396,19 @@ pub fn default_target() -> Option<PathBuf> {
     app_folder::default_root()
 }
 
+/// Whether a copy may go in `root`: beside the vaults in a folder kept as the app keeps its own, as
+/// the app's own door does it, but not among files that are somebody's. A folder left by a wipe
+/// looks like any other with a vault in it, so refusing one would refuse both.
+pub fn may_go_in(root: &Path) -> bool {
+    !app_folder::is_taken(root) || app_folder::is_app_folder(root)
+}
+
 /// Puts a copy's files in `root`, the way the desktop app keeps them, and says how many vault
-/// files (vaults and decoys alike) it held. Refuses a folder that already has a vault.
+/// files (vaults and decoys alike) it held. They go beside a vault that is there, and never over
+/// one: a copy of that vault itself is refused.
 pub fn install(root: &Path, bytes: &[u8]) -> Result<usize, String> {
-    if app_folder::is_taken(root) {
-        return Err(format!("There is already a vault in {}. Open it, or restore somewhere else", root.display()));
+    if !may_go_in(root) {
+        return Err(format!("{} holds files that are not WM Pass's. Restore into another folder", root.join("vaults").display()));
     }
     if root.is_file() {
         return Err(format!("{} is a file; restore into a folder", root.display()));
@@ -410,13 +418,19 @@ pub fn install(root: &Path, bytes: &[u8]) -> Result<usize, String> {
     } else {
         backups::unbundle(bytes).ok_or("That is not a WM Pass backup")?
     };
+    let placed = |file: &backups::BundleFile| {
+        let mut path = root.to_owned();
+        path.extend(file.name.split('/'));
+        path
+    };
+    if files.iter().any(|f| !f.name.starts_with("blobs/") && std::fs::read(placed(f)).is_ok_and(|here| here != f.bytes)) {
+        return Err(format!("That backup holds another copy of the vault in {}. Open the vault and merge the backup in, or restore into another folder", root.display()));
+    }
     // Attachments first and vault files last, so a folder with a vault in it is a whole one.
     let mut ordered: Vec<&backups::BundleFile> = files.iter().filter(|f| !f.name.starts_with("vaults/")).collect();
     ordered.extend(files.iter().filter(|f| f.name.starts_with("vaults/")));
     for file in &ordered {
-        let mut path = root.to_owned();
-        path.extend(file.name.split('/'));
-        app_folder::write(&path, &file.bytes)?;
+        app_folder::write(&placed(file), &file.bytes)?;
     }
     app_folder::cover_times(root)?;
     Ok(files.iter().filter(|f| f.name.starts_with("vaults/")).count())
@@ -1139,8 +1153,19 @@ mod tests {
         assert!(app_folder::is_app_folder(&root));
         assert_eq!(app_folder::names(&root).expect("names"), ["aa", "bb"]);
         assert_eq!(std::fs::read(root.join("blobs/aa/f1")).expect("blob"), b"sealed");
-        let again = install(&root, &bytes).expect_err("a second restore over the first");
-        assert!(again.contains("already a vault"), "{again}");
+
+        // Another vault goes beside it, and a changed copy of it does not go over it.
+        assert_eq!(install(&root, &copy(&[("vaults/cc", b"WMPV other")])), Ok(1));
+        assert_eq!(app_folder::names(&root).expect("names"), ["aa", "bb", "cc"]);
+        let over = install(&root, &copy(&[("vaults/dd", b"WMPV new"), ("vaults/aa", b"WMPV older")])).expect_err("over the first");
+        assert!(over.contains("another copy"), "{over}");
+        assert_eq!(std::fs::read(root.join("vaults/aa")).expect("vault"), b"WMPV vault");
+        assert!(!root.join("vaults/dd").exists());
+
+        // A folder of somebody's own that happens to have the name.
+        let mine = dir.path().join("mine");
+        app_folder::write(&mine.join("vaults/notes.txt"), b"mine").expect("write");
+        assert!(install(&mine, &bytes).expect_err("among other files").contains("not WM Pass's"));
     }
 
     #[test]

@@ -630,8 +630,23 @@ mod tests {
         assert!(matches!(unlock(&root, b"first", None, 7).expect("tries"), Unlock::Waiting(_)));
         app_folder::DoorState::default().save(&root);
         assert!(opened(&root, "first", None).is_some());
+        let before = app_folder::names(&root).expect("names");
         assert!(matches!(unlock(&root, b"wipes", None, 7).expect("tries"), Unlock::Wrong));
-        assert!(!root.join("vaults").exists());
+        let after = app_folder::names(&root).expect("names");
+        assert_eq!(after.len(), before.len());
+        assert!(after.iter().all(|name| !before.contains(name)), "none of the old files");
+        // From here it is a locked vault that nothing opens, with the usual waits.
+        for password in ["first", "wipes", "locks", "first"] {
+            assert!(matches!(unlock(&root, password.as_bytes(), None, 7).expect("tries"), Unlock::Wrong), "{password}");
+        }
+        assert_eq!(app_folder::DoorState::load(&root).fails, 5, "the wipe password is the first of them");
+        assert!(matches!(unlock(&root, b"first", None, 7).expect("tries"), Unlock::Wrong));
+        assert!(matches!(unlock(&root, b"first", None, 7).expect("tries"), Unlock::Waiting(_)));
+
+        // Its owner brings a backup back beside what the wipe left.
+        crate::restore::install(&root, &std::fs::read(&file).expect("file")).expect("restores");
+        app_folder::DoorState::default().save(&root);
+        assert!(opened(&root, "first", None).is_some());
     }
 
     #[test]

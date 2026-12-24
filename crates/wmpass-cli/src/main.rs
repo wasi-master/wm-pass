@@ -666,8 +666,8 @@ fn restore(from: Source, into: Option<PathBuf>, latest: bool, list_only: bool) -
         None if list_only => PathBuf::new(),
         None => restore::default_target().ok_or("say where to keep the vault with --into")?,
     };
-    if !list_only && wmpass_tui::app_folder::is_taken(&into) {
-        return Err(format!("{} already holds a vault; open it, or restore somewhere else with --into", into.display()));
+    if !list_only && !restore::may_go_in(&into) {
+        return Err(format!("{} holds files that are not WM Pass's; restore somewhere else with --into", into.join("vaults").display()));
     }
     let mut secrets = Secrets::default();
     let mut expected = None;

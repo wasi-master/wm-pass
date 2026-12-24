@@ -206,7 +206,7 @@ fn open_in_app(root: &Path) -> Result<Opened, String> {
         }
         OpenOutcome::Duress { action, .. } => {
             if action == SlotAction::WipeLocal {
-                app_folder::wipe(root);
+                app_folder::wipe(root, now);
             } else {
                 door.hard_lock(now);
                 door.save(root);

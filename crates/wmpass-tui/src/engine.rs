@@ -488,7 +488,7 @@ fn unlock_folder(root: &Path, password: &[u8], key_file: Option<&[u8]>, device: 
         // one to anyone watching.
         Some("duress") => {
             if opened["action"] == "wipe" {
-                app_folder::wipe(root);
+                app_folder::wipe(root, now_ms());
             } else {
                 door.hard_lock(now_ms());
                 door.save(root);

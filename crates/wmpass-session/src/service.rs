@@ -685,6 +685,12 @@ impl Service {
                     ..Reply::default()
                 })
             }
+            // What a wipe leaves in the place of the files it erases, given as blobs.
+            "vault.chaff_for" => Ok(Reply {
+                json: "{}".to_owned(),
+                blobs: format::chaff_for(call.blobs)?,
+                ..Reply::default()
+            }),
             // What a YubiKey is asked for a KeePass database, for the shell's hardware
             // layer to put to the key. Its answer then goes with `kdbx.open` or `import.read`.
             "kdbx.challenge" => {

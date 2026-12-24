@@ -237,7 +237,10 @@ fn a_vault_comes_back_from_a_backup_location() {
     assert!(stdout(cli(dir.path(), "pw").args(["ls", r])).contains("Backed up"));
     cli(dir.path(), "wrong").args(["ls", r]).assert().failure();
 
+    // Once the vault here has moved on, the same backup does not go over it.
+    stdout(cli(dir.path(), "pw").args(["add", r, "Added since", "--username", "me"]));
     let again = cli(dir.path(), "pw").args(["restore", "folder", p, "--into", r, "--latest"]).output().unwrap();
     assert!(!again.status.success());
-    assert!(String::from_utf8_lossy(&again.stderr).contains("already holds a vault"));
+    assert!(String::from_utf8_lossy(&again.stderr).contains("another copy of the vault"));
+    assert!(stdout(cli(dir.path(), "pw").args(["ls", r])).contains("Added since"));
 }

@@ -338,11 +338,6 @@ fn link_together(engine: &mut engine::Engine, ids: &[String]) -> Result<(), Stri
     Ok(())
 }
 
-/// Whether a folder already holds a vault, so a restore must not go there.
-fn app_folder_has_vault(root: &std::path::Path) -> bool {
-    crate::app_folder::names(root).is_ok_and(|names| !names.is_empty())
-}
-
 /// What the editor does after a key.
 enum EditorDo {
     Stay,
@@ -855,7 +850,7 @@ impl App {
                         self.overlay = Some(Overlay::Link(Box::new(LinkUi::receive(path))));
                     }
                     Ask::Restore => {
-                        let into = crate::restore::default_target().filter(|root| !app_folder_has_vault(root));
+                        let into = crate::restore::default_target().filter(|root| crate::restore::may_go_in(root));
                         self.overlay = Some(Overlay::Restore(Box::new(crate::restore::RestoreUi::new(into))));
                     }
                     Ask::Shares => self.start_recovery(),

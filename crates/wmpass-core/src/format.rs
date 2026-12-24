@@ -619,6 +619,43 @@ pub fn chaff_like(config: &KdfConfig, file_len: usize) -> Result<Vec<u8>> {
     Ok(out)
 }
 
+/// Random files to take the place of `files`, a folder of vaults and chaff about to be erased: as
+/// many of them, of the same sizes. They cost a typed password the same work too, since those that
+/// shared a salt share a new one with the same cost settings. The folder then looks as it did and a
+/// wrong password takes as long as before, but nothing of the old files is in the new ones.
+pub fn chaff_for(files: &[&[u8]]) -> Result<Vec<Vec<u8>>> {
+    let was: Vec<Option<KdfConfig>> = files
+        .iter()
+        .map(|file| Header::parse(file).and_then(|h| h.config()).ok())
+        .collect();
+    let mut fresh: Vec<(&KdfConfig, KdfConfig)> = Vec::new();
+    for config in was.iter().flatten() {
+        if !fresh.iter().any(|(old, _)| *old == config) {
+            fresh.push((config, KdfConfig::new(config.params)?));
+        }
+    }
+    // For a file nobody could read, which cost a password no work.
+    let other = match fresh.first() {
+        Some((_, config)) => config.clone(),
+        None => KdfConfig::new(KdfParams::default())?,
+    };
+    files
+        .iter()
+        .zip(&was)
+        .map(|(file, config)| {
+            let config = fresh
+                .iter()
+                .find(|(old, _)| Some(*old) == config.as_ref())
+                .map_or(&other, |(_, new)| new);
+            if file.len() > HEADER_LEN {
+                chaff_like(config, file.len())
+            } else {
+                chaff_file(config, 0)
+            }
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -860,6 +897,39 @@ mod tests {
         assert_eq!(real.len(), chaff.len());
         assert!(matches!(open_with(&chaff, b"pw", &[]), Unlock::NoMatch));
         assert!(chaff_like(&config, 4).is_err());
+    }
+
+    #[test]
+    fn chaff_takes_the_place_of_a_whole_folder() {
+        let dear = KdfParams {
+            t: KdfParams::default().t + 1,
+            ..KdfParams::default()
+        };
+        let (shared, alone) = (config(), KdfConfig::new(dear).unwrap());
+        let (header, key) = vault(&shared, b"pw");
+        let real = seal_file(&header, &key, &vec![3u8; 90_000]).unwrap();
+        let old = [
+            real,
+            chaff_like(&shared, 5000).unwrap(),
+            chaff_file(&alone, 400).unwrap(),
+            b"not a vault".to_vec(),
+        ];
+        let files: Vec<&[u8]> = old.iter().map(Vec::as_slice).collect();
+        let new = chaff_for(&files).unwrap();
+        assert_eq!(new.len(), 4);
+        for (old, new) in old.iter().zip(&new).take(3) {
+            assert_eq!(old.len(), new.len());
+        }
+        let kdf: Vec<KdfConfig> = new
+            .iter()
+            .map(|file| Header::parse(file).unwrap().config().unwrap())
+            .collect();
+        assert_eq!(kdf[0], kdf[1], "one derivation did for both, and still does");
+        assert_eq!((kdf[0].params, kdf[2].params), (shared.params, dear));
+        assert!(kdf.iter().all(|k| k.salt != shared.salt && k.salt != alone.salt));
+        assert_eq!(kdf[3], kdf[0], "and one that cost nothing costs nothing more");
+        assert!(matches!(open_with(&new[0], b"pw", &[]), Unlock::NoMatch));
+        assert!(chaff_for(&[]).unwrap().is_empty());
     }
 
     #[test]

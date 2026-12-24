@@ -63,7 +63,7 @@ pub fn is_app_folder(path: &Path) -> bool {
     path.join("vaults").is_dir() && (!is_taken(path) || names(path).is_ok_and(|n| !n.is_empty()))
 }
 
-/// Whether there is anything at all in `vaults/`, so that nothing new is put among it.
+/// Whether there is anything at all in `vaults/`.
 pub fn is_taken(root: &Path) -> bool {
     listed(root).is_ok_and(|names| !names.is_empty())
 }
@@ -264,14 +264,28 @@ const WIPED_FILES: [&str; 6] = [
 /// as in the app. The app's settings stay, apart from the result of the last breach check. One
 /// thing that will not go does not keep the rest. In a folder that may not be the app's, only
 /// what is named as the app names it goes.
-pub fn wipe(root: &Path) {
+///
+/// Random files take the vaults' place, and the password counts as a wrong one. So the app and
+/// this terminal both go on showing a locked vault here that no password opens.
+pub fn wipe(root: &Path, now_ms: u64) {
+    // One that cannot be read is replaced all the same.
+    let was: Vec<Vec<u8>> = names(root).unwrap_or_default().iter().map(|name| fs::read(vault_path(root, name)).unwrap_or_default()).collect();
     if is_the_apps(root) {
         wipe_all(root);
     } else {
         wipe_named(root);
     }
-    let door = DoorState::load(root);
-    DoorState { device: door.device, ..DoorState::default() }.save(root);
+    let files: Vec<&[u8]> = was.iter().map(Vec::as_slice).collect();
+    for chaff in wmpass_core::format::chaff_for(&files).unwrap_or_default() {
+        if let Ok(name) = new_name() {
+            let _ = write(&vault_path(root, &name), &chaff);
+        }
+    }
+    let _ = cover_times(root);
+    let mut door = DoorState::load(root);
+    door.seen.clear();
+    door.failed(now_ms);
+    door.save(root);
 }
 
 /// The vaults, decoys and nested vaults with their attachments, by their names.
@@ -360,17 +374,48 @@ mod tests {
         seen.insert("0123abcd".into(), 7.into());
         DoorState { device: 42, fails: 3, retry_at: 9, seen }.save(root);
 
-        wipe(root);
-        for part in WIPED_FOLDERS.iter().chain(&WIPED_FILES) {
+        wipe(root, 1000);
+        for part in WIPED_FOLDERS.iter().chain(&WIPED_FILES).filter(|part| **part != "vaults") {
             assert!(!root.join(part).exists(), "{part}");
         }
+        assert!(!vault_path(root, "0123abcd").exists());
+        assert_eq!(names(root).expect("names").len(), 1, "and a random file in its place");
         let prefs: serde_json::Value = serde_json::from_slice(&fs::read(root.join("settings/prefs.json")).expect("prefs")).expect("json");
         assert_eq!(prefs, serde_json::json!({"look": "DARK", "breach_last": "", "lock_after": -1}));
         assert!(root.join("sealed/key").exists(), "a key that opens nothing now");
         let door = DoorState::load(root);
-        assert_eq!((door.device, door.fails, door.retry_at, door.seen.len()), (42, 0, 0, 0));
-        // Again, with nothing there to remove.
-        wipe(root);
+        assert_eq!((door.device, door.fails, door.retry_at, door.seen.len()), (42, 4, 0, 0), "one more wrong password");
+        // With nothing there to remove, nothing is made.
+        fs::remove_dir_all(root.join("vaults")).expect("remove");
+        wipe(root, 1000);
+        assert!(!root.join("vaults").exists());
+    }
+
+    #[test]
+    fn a_wipe_leaves_the_folder_looking_as_it_did() {
+        use wmpass_core::{crypto::KdfParams, format::{KdfConfig, chaff_like}};
+        let dir = tempfile::tempdir().expect("dir");
+        let root = dir.path();
+        let config = KdfConfig::new(KdfParams::default()).expect("config");
+        for (name, length) in [("aa", 9000), ("bb", 9000), ("cc", 7000)] {
+            write(&vault_path(root, name), &chaff_like(&config, length).expect("file")).expect("write");
+        }
+        write(&root.join("sealed/key"), b"key").expect("write");
+        let old = files(root).expect("files");
+        DoorState { fails: 5, ..DoorState::default() }.save(root);
+        wipe(root, 1000);
+        let new = files(root).expect("files");
+        let sizes = |files: &[(String, Vec<u8>)]| {
+            let mut out: Vec<usize> = files.iter().map(|(_, bytes)| bytes.len()).collect();
+            out.sort_unstable();
+            out
+        };
+        assert_eq!(sizes(&new), sizes(&old));
+        assert!(new.iter().all(|(name, bytes)| old.iter().all(|(was, had)| was != name && had != bytes)));
+        assert!(new.iter().all(|(name, _)| is_random(name) && name.len() == 32));
+        let times: std::collections::HashSet<_> = new.iter().map(|(name, _)| fs::metadata(vault_path(root, name)).and_then(|m| m.modified()).expect("time")).collect();
+        assert_eq!(times, [SystemTime::UNIX_EPOCH + Duration::from_millis(COVER_TIME_MS)].into());
+        assert_eq!(DoorState::load(root).waiting(1000), Some(31_000), "the sixth wrong password makes it wait");
     }
 
     #[test]
@@ -394,7 +439,7 @@ mod tests {
         }
         assert_eq!(root_of(&home.join("vaults/0123abcd")).as_deref(), Some(home));
         assert_eq!(names(home).expect("names"), ["0123abcd", "ffff"]);
-        wipe(home);
+        wipe(home, 1000);
         for file in mine {
             assert_eq!(fs::read(home.join(file)).expect("still there"), b"mine", "{file}");
         }
@@ -402,7 +447,7 @@ mod tests {
         for gone in ["vaults/0123abcd", "vaults/ffff", "vaults/ffff.part", "blobs/0123abcd", "linked/4567", "blobs/4567"] {
             assert!(!home.join(gone).exists(), "{gone}");
         }
-        assert!(!is_app_folder(home));
+        assert_eq!(names(home).expect("names").len(), 2, "random files in their place");
         // One with the app's marks is the app's, whatever it is called.
         write(&home.join("sealed/lan.bin"), b"x").expect("write");
         assert_eq!(root_of(&vault).as_deref(), Some(home));
