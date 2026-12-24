@@ -110,6 +110,21 @@ impl Remote {
         Ok(())
     }
 
+    /// Merges in what a lock kept of a KeePass file that could not be saved, and says whether that
+    /// changed anything. A Bitwarden account is opened from its held copy instead, which its
+    /// offline copy never gets ahead of.
+    pub fn take_back(&mut self, vault: &mut Vault, held: &[u8], now_ms: u64) -> Result<bool> {
+        self.refresh(vault, now_ms);
+        let before = vault.state_hash()?;
+        match &mut self.account {
+            Account::Kdbx(backend) => backend.merge(held)?,
+            #[cfg(feature = "online")]
+            Account::Bitwarden(_) => return Ok(true),
+        }
+        self.refresh(vault, now_ms);
+        Ok(vault.state_hash()? != before)
+    }
+
     /// The bytes that keep the account: the KeePass file, or the sealed offline copy.
     pub fn save(&mut self) -> Result<Vec<u8>> {
         self.account.backend().save()

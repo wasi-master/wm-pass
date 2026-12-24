@@ -16,7 +16,7 @@ use wmpass_core::otp::OtpConfig;
 use wmpass_core::sharing::{self, Manifest, MemberKeys, MemberPublic};
 use wmpass_core::search::{self, Context, Query};
 use wmpass_core::vault::{Freshness, OpenOutcome, Vault, check_freshness, hex, mime_of, new_id, open_set, unhex};
-use wmpass_core::{Error, Secret, categorise, emergency, health, io, passkey, recovery, related, ssh, strength, wifi};
+use wmpass_core::{Error, Secret, categorise, emergency, health, held, io, passkey, recovery, related, ssh, strength, wifi};
 use zeroize::Zeroizing;
 
 use crate::fields;
@@ -144,6 +144,12 @@ fn parse<T: DeserializeOwned>(args: &str) -> Result<T, SessionError> {
 struct Session {
     vault: Vault,
     dirty: bool,
+    /// Changes went into a file that nobody has said is written yet, with `vault.saved`.
+    unwritten: bool,
+    /// The key the file on disk opens with, once the vault has a new one that is not written.
+    file_key: Option<VaultKey>,
+    /// Whether the file last made is under the new key.
+    file_has_new_key: bool,
     shelf_open: bool,
     health: Option<health::HealthReport>,
     /// The breach counts that report was given, for making it again when only a choice changed.
@@ -158,6 +164,9 @@ impl Session {
         Self {
             vault,
             dirty: false,
+            unwritten: false,
+            file_key: None,
+            file_has_new_key: false,
             shelf_open: false,
             health: None,
             breached: BTreeMap::new(),
@@ -165,6 +174,23 @@ impl Session {
             remote: None,
             unreadable: 0,
         }
+    }
+
+    /// Whether there is anything here that a lock would lose.
+    fn unsaved(&self) -> bool {
+        !self.vault.is_read_only() && (self.dirty || self.unwritten)
+    }
+
+    /// Notes that what is here now has gone into a file for the shell to write.
+    fn handed_over(&mut self) {
+        self.unwritten |= self.dirty;
+        self.dirty = false;
+        self.file_has_new_key = self.file_key.is_some();
+    }
+
+    /// The key whoever unlocks next will have, whatever has been changed since.
+    fn door_key(&self) -> VaultKey {
+        self.file_key.as_ref().unwrap_or(self.vault.key()).copied()
     }
 
     fn touched(&mut self) {
@@ -1013,6 +1039,40 @@ impl Service {
             let session = self.session(handle)?;
             return Ok(Reply::view(Self::opened(handle, 0, &session.vault)));
         }
+        // What could not be saved before a lock: `vault.hold` seals it, for the shell to keep until
+        // `vault.take_back` merges it in after the next unlock. For a vault nested in another, or
+        // shared, `outer` is the handle of the one around it and `file` its name there.
+        if method == "vault.hold" || method == "vault.take_back" {
+            #[derive(Deserialize, Default)]
+            #[serde(default)]
+            struct A {
+                outer: Option<u64>,
+                file: String,
+            }
+            let a: A = parse(call.args)?;
+            if a.outer.is_some() == a.file.is_empty() {
+                return Err(invalid("a nested vault is named with the one around it"));
+            }
+            let door = self.session(a.outer.unwrap_or(call.handle))?.door_key();
+            let session = self.session(call.handle)?;
+            if session.remote.is_some() {
+                return Err(invalid("an account keeps its own copy"));
+            }
+            if method == "vault.hold" {
+                let sealed = session.vault.hold(&door, &a.file)?;
+                return Ok(Reply { json: json!({"held": held::name(&door, &a.file)?}).to_string(), blobs: vec![sealed], ..Reply::default() });
+            }
+            let key = session.vault.key().copied();
+            let changed = session.vault.take_back(&door, &a.file, blob(&call, 0)?)?;
+            if session.vault.key().expose_for_hardware_wrap() != key.expose_for_hardware_wrap() {
+                session.file_key = Some(door);
+                session.file_has_new_key = false;
+            }
+            if changed {
+                session.touched();
+            }
+            return Ok(Reply::view(json!({"changed": changed, "name": session.vault.doc.name})));
+        }
         let session = self.session(call.handle)?;
         match method {
             "vault.info" => {
@@ -1022,6 +1082,7 @@ impl Service {
                     "generation": vault.doc.generation,
                     "read_only": vault.is_read_only(),
                     "dirty": session.dirty,
+                    "unsaved": session.unsaved(),
                     "shelf_open": session.shelf_open,
                     "entries": vault.doc.entries.len(),
                     "trash_days": vault.doc.prefs.trash_days,
@@ -1067,7 +1128,7 @@ impl Service {
             }
             "vault.save" => {
                 let file = session.vault.save()?;
-                session.dirty = false;
+                session.handed_over();
                 Ok(Reply {
                     json: json!({
                         "generation": session.vault.doc.generation,
@@ -1110,12 +1171,56 @@ impl Service {
                 };
                 remote.collect(vault, now)?;
                 let bytes = remote.save()?;
+                session.handed_over();
                 let unreadable = session.unreadable;
                 Ok(Reply {
                     json: json!({"unreadable": unreadable}).to_string(),
                     blobs: vec![bytes],
                     ..Reply::default()
                 })
+            }
+            // The file `vault.save` or `remote.save` gave last is where it belongs. Says whether
+            // there have been changes since.
+            "vault.saved" => {
+                session.unwritten = false;
+                if session.file_has_new_key {
+                    session.file_key = None;
+                }
+                Ok(Reply::view(json!({"unsaved": session.unsaved()})))
+            }
+            // An account's held copy is its file, sealed as the account seals it, from
+            // `remote.save`. It is merged into the account opened from the file it is ahead of.
+            "remote.take_back" => {
+                let vault = &mut session.vault;
+                let Some(remote) = session.remote.as_mut() else {
+                    return Err(invalid("this vault has no account behind it"));
+                };
+                let changed = remote.take_back(vault, blob(&call, 0)?, now)?;
+                if changed {
+                    session.touched();
+                }
+                Ok(Reply::view(json!({"changed": changed})))
+            }
+            // What the held copies of this vault and of those nested in it are called.
+            "vault.held" => {
+                let door = session.door_key();
+                let mut linked = Vec::new();
+                for link in &session.vault.doc.linked {
+                    linked.push(json!({
+                        "file": link.file,
+                        "name": link.name,
+                        "shared": link.shared.is_some(),
+                        "held": held::name(&door, &link.file)?,
+                    }));
+                }
+                Ok(Reply::view(json!({"held": held::name(&door, "")?, "linked": linked})))
+            }
+            // A nested or shared vault's change still waiting when this one gets a new key: sealed
+            // again under it. Between `vault.rekey` and `vault.saved`.
+            "vault.move_held" => {
+                let a: SharedArgs = parse(call.args)?;
+                let sealed = held::move_to(&session.door_key(), session.vault.key(), &a.file, blob(&call, 0)?)?;
+                Ok(Reply { json: json!({"held": held::name(session.vault.key(), &a.file)?}).to_string(), blobs: vec![sealed], ..Reply::default() })
             }
             "remote.kind" => Ok(Reply::view(json!({"kind": match session.remote.as_ref().map(|r| &r.account) {
                 None => "vault",
@@ -1169,7 +1274,10 @@ impl Service {
                     kdf: KdfArg,
                 }
                 let a: A = parse(call.args)?;
+                let before = session.door_key();
                 session.vault.rekey(call.secret, &a.kdf.config()?, now)?;
+                session.file_key = Some(before);
+                session.file_has_new_key = false;
                 session.dirty = true;
                 Ok(Reply::ok())
             }

@@ -301,8 +301,9 @@ impl VaultKey {
         &self.0
     }
 
-    #[cfg(test)]
-    pub(crate) fn clone_key(&self) -> Self {
+    /// The same key again, for what must go on knowing it once the vault has another. Not a
+    /// `Clone`, so that every copy is asked for by name.
+    pub fn copied(&self) -> Self {
         Self(self.0.clone())
     }
 }

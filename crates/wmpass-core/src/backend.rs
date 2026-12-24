@@ -116,6 +116,18 @@ impl KdbxBackend {
         self.database.will_upgrade()
     }
 
+    /// Merges in another copy of this database, locked the same way, as KeePass merges two: each
+    /// entry's newer version wins and the other goes to its history.
+    pub fn merge(&mut self, data: &[u8]) -> Result<()> {
+        let credentials = Credentials {
+            password: self.password.expose(),
+            key_file: self.key_file.as_deref(),
+            response: self.response.as_deref().map(Vec::as_slice),
+        };
+        let other = InPlace::open_with(data, &credentials)?;
+        self.database.merge(&other)
+    }
+
     /// The database, for operations only it has.
     pub fn database(&self) -> &InPlace {
         &self.database

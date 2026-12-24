@@ -14,6 +14,7 @@ pub mod error;
 pub mod format;
 pub mod generator;
 pub mod health;
+pub mod held;
 pub mod io;
 pub mod matching;
 pub mod model;

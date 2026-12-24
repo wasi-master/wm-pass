@@ -11,7 +11,7 @@ use crate::format::{
     self, FactorKind, FactorOutput, Header, KdfConfig, RootKey, SLOTS, SlotAction, Unlock, VaultKey,
 };
 use crate::model::{Attachment, Entry, Folder, Id, Kind, LinkedVault, Lww, SlotInfo, VaultDoc};
-use crate::{Error, Result, Secret};
+use crate::{Error, Result, Secret, held};
 
 /// The newest document layout this build understands.
 pub const DOC_MINOR: u32 = 0;
@@ -533,6 +533,56 @@ impl Vault {
         Ok(generation)
     }
 
+    /// Seals this vault as it stands, for keeping while a lock comes before it can be saved. Unlike
+    /// [`Vault::save`] this is not a save: the generation stays. `door` is the key the vault opens
+    /// with next, or for one nested in another, the other's, with this one's file name in `of`.
+    pub fn hold(&self, door: &VaultKey, of: &str) -> Result<Vec<u8>> {
+        if self.read_only {
+            return Err(Error::Invalid(
+                "this vault was written by a newer version of WM Pass".into(),
+            ));
+        }
+        let plain =
+            Zeroizing::new(rmp_serde::to_vec_named(&self.doc).map_err(|_| Error::Encoding)?);
+        let file = format::seal_file(&self.header, &self.key, &plain)?;
+        held::seal(door, of, &held::Copy { key: self.key.copied(), file })
+    }
+
+    /// Merges in what [`Vault::hold`] sealed. Says whether that changed anything here: a copy also
+    /// stays behind when the save it was made for worked after all. A way in changed since, or a
+    /// new key, is taken over too, except into a nested vault, whose key is the business of the
+    /// vault around it.
+    pub fn take_back(&mut self, door: &VaultKey, of: &str, sealed: &[u8]) -> Result<bool> {
+        let copy = held::open(door, of, sealed)?;
+        let (header, plain) = format::open_file(&copy.file, &copy.key)?;
+        let other: VaultDoc = rmp_serde::from_slice(&plain).map_err(|_| Error::Encoding)?;
+        let before = self.contents()?;
+        observe_doc(&mut self.clock, &other);
+        let same_key = self.key.expose_for_hardware_wrap() == copy.key.expose_for_hardware_wrap();
+        if other.slots_at > self.doc.slots_at && (same_key || of.is_empty()) {
+            self.header = header;
+            self.key = copy.key;
+        }
+        // The name and these limits do not merge, since each device has its own. This is the same
+        // device's, so they are taken unless the file has been written again since.
+        if other.generation >= self.doc.generation {
+            self.doc.name.clone_from(&other.name);
+            self.doc.prefs.trash_days = other.prefs.trash_days;
+            self.doc.prefs.history_limit = other.prefs.history_limit;
+        }
+        self.doc.merge_from(&other);
+        if self.doc.minor > DOC_MINOR {
+            self.read_only = true;
+        }
+        Ok(self.contents()? != before)
+    }
+
+    /// One value for everything in the vault but its save counter, what stays on this device
+    /// included.
+    fn contents(&self) -> Result<[u8; 16]> {
+        fingerprint(&(self.state_hash()?, &self.doc.name, self.doc.prefs.trash_days, self.doc.prefs.history_limit))
+    }
+
     /// A key for one purpose, derived from the vault key. The vault key itself never leaves.
     pub fn purpose_key(&self, purpose: &str) -> Result<crypto::Key> {
         crypto::hkdf(&self.key.0[..], self.header.vault_id(), purpose)
@@ -967,6 +1017,50 @@ mod tests {
     }
 
     #[test]
+    fn a_held_copy_goes_back_in_once_and_says_nothing_to_anyone_else() {
+        let mut vault = fast_vault(1);
+        let saved = vault.save().unwrap();
+        let door = vault.key().copied();
+        let at = vault.tick(2000);
+        vault.add(login_entry("Mail", "me", "s3cret", at), 2000).unwrap();
+        vault.doc.name = "Renamed".into();
+        let generation = vault.doc.generation;
+        let copy = vault.hold(&door, "").unwrap();
+        assert_eq!(vault.doc.generation, generation, "holding is not saving");
+        assert!(!copy.windows(16).any(|w| w == vault.vault_id()), "it does not say which vault it is of");
+
+        let mut again = Vault::from_file(&saved, door.copied(), 1).unwrap();
+        assert!(again.take_back(&fast_vault(1).key().copied(), "", &copy).is_err());
+        assert!(again.take_back(&door, "nested", &copy).is_err());
+        assert!(again.take_back(&door, "", &copy).unwrap());
+        assert_eq!((again.doc.entries.len(), again.doc.name.as_str()), (1, "Renamed"));
+        assert!(!again.take_back(&door, "", &copy).unwrap(), "there is nothing new in it now");
+        // Written again since, with another name: that one stays.
+        again.doc.name = "Later".into();
+        again.save().unwrap();
+        assert!(!again.take_back(&door, "", &copy).unwrap());
+        assert_eq!(again.doc.name, "Later");
+    }
+
+    #[test]
+    fn a_change_of_key_that_was_not_saved_goes_back_in_too() {
+        let mut vault = fast_vault(1);
+        let saved = vault.save().unwrap();
+        let door = vault.key().copied();
+        vault.rekey_shared(&vault.kdf_config().unwrap(), 3000).unwrap();
+        let copy = vault.hold(&door, "").unwrap();
+        let mut again = Vault::from_file(&saved, door.copied(), 1).unwrap();
+        assert!(again.take_back(&door, "", &copy).unwrap());
+        assert_eq!(again.key().expose_for_hardware_wrap(), vault.key().expose_for_hardware_wrap());
+        assert_eq!(again.vault_id(), vault.vault_id());
+        // Into a nested vault only what is in it goes: the vault around that one has its key.
+        let nested = vault.hold(&door, "nested").unwrap();
+        let mut again = Vault::from_file(&saved, door.copied(), 1).unwrap();
+        again.take_back(&door, "nested", &nested).unwrap();
+        assert_eq!(again.key().expose_for_hardware_wrap(), door.expose_for_hardware_wrap());
+    }
+
+    #[test]
     fn save_and_reopen_keeps_everything_and_raises_the_generation() {
         let mut vault = fast_vault(1);
         let at = vault.tick(2000);
@@ -1220,7 +1314,7 @@ mod tests {
         let at = a.tick(2000);
         let id = a.add(login_entry("Mail", "me", "base", at), 2000).unwrap();
         let shared = a.save().unwrap();
-        let mut b = Vault::from_file(&shared, a.key().clone_key(), 2).unwrap();
+        let mut b = Vault::from_file(&shared, a.key().copied(), 2).unwrap();
 
         a.edit(&id, 3000, |entry, at| {
             entry.common.title = Lww::new("Mail A".into(), at)
@@ -1268,7 +1362,7 @@ mod tests {
         let at = a.tick(2000);
         let id = a.add(login_entry("X", "", "", at), 2000).unwrap();
         let shared = a.save().unwrap();
-        let mut b = Vault::from_file(&shared, a.key().clone_key(), 2).unwrap();
+        let mut b = Vault::from_file(&shared, a.key().copied(), 2).unwrap();
         a.edit(&id, 3000, |entry, at| {
             entry.common.title = Lww::new("older".into(), at)
         })
@@ -1282,7 +1376,7 @@ mod tests {
         let at = c.tick(2000);
         let id = c.add(login_entry("X", "", "", at), 2000).unwrap();
         let shared = c.save().unwrap();
-        let mut d = Vault::from_file(&shared, c.key().clone_key(), 2).unwrap();
+        let mut d = Vault::from_file(&shared, c.key().copied(), 2).unwrap();
         d.purge(&id, 3000);
         c.edit(&id, 4000, |entry, at| {
             entry.common.title = Lww::new("newer".into(), at)
@@ -1301,7 +1395,7 @@ mod tests {
             .add(login_entry("Bank", "me", "secret-before-delete", at), 2000)
             .unwrap();
         let shared = a.save().unwrap();
-        let mut b = Vault::from_file(&shared, a.key().clone_key(), 2).unwrap();
+        let mut b = Vault::from_file(&shared, a.key().copied(), 2).unwrap();
         a.purge(&id, 3000);
         b.edit(&id, 4000, |entry, at| {
             entry.common.title = Lww::new("Renamed".into(), at)
@@ -1320,8 +1414,8 @@ mod tests {
     #[test]
     fn sync_names_differ_by_device_and_vault_and_stay_stable() {
         let a = fast_vault(1);
-        let b = Vault::from_file(&fast_vault_file(&a), a.key().clone_key(), 2).unwrap();
-        let again = Vault::from_file(&fast_vault_file(&a), a.key().clone_key(), 2).unwrap();
+        let b = Vault::from_file(&fast_vault_file(&a), a.key().copied(), 2).unwrap();
+        let again = Vault::from_file(&fast_vault_file(&a), a.key().copied(), 2).unwrap();
         assert_ne!(a.sync_file_name().unwrap(), b.sync_file_name().unwrap());
         assert_eq!(b.sync_file_name().unwrap(), again.sync_file_name().unwrap());
         assert_ne!(a.sync_file_name().unwrap(), fast_vault(1).sync_file_name().unwrap());
@@ -1336,7 +1430,7 @@ mod tests {
     fn slot_change_travels_with_a_merge() {
         let mut a = fast_vault(1);
         let shared = a.save().unwrap();
-        let mut b = Vault::from_file(&shared, a.key().clone_key(), 2).unwrap();
+        let mut b = Vault::from_file(&shared, a.key().copied(), 2).unwrap();
         let config = a.header.config().unwrap();
         let root = config.derive_for_tests(b"added").unwrap();
         a.add_slot_with_root(&root, "Added", SlotAction::Open, None, 5000)
@@ -1359,7 +1453,7 @@ mod tests {
             .add_slot_with_root(&other, "Other", SlotAction::Open, None, 2)
             .unwrap();
         let before = vault.save().unwrap();
-        let old_key = vault.key().clone_key();
+        let old_key = vault.key().copied();
         let new_root = config.derive_for_tests(b"new").unwrap();
         vault.rekey_with_root(&new_root, &config, 3).unwrap();
         let after = vault.save().unwrap();
@@ -1409,7 +1503,7 @@ mod tests {
         let mut vault = fast_vault(1);
         vault.doc.minor = DOC_MINOR + 1;
         let file = vault.save().unwrap();
-        let mut again = Vault::from_file(&file, vault.key().clone_key(), 2).unwrap();
+        let mut again = Vault::from_file(&file, vault.key().copied(), 2).unwrap();
         assert!(again.is_read_only());
         assert!(again.save().is_err());
     }
@@ -1435,8 +1529,8 @@ mod tests {
     fn app_settings_follow_the_vault_by_file_and_by_delta() {
         let mut a = fast_vault(1);
         let shared = a.save().unwrap();
-        let mut b = Vault::from_file(&shared, a.key().clone_key(), 2).unwrap();
-        let mut c = Vault::from_file(&shared, a.key().clone_key(), 3).unwrap();
+        let mut b = Vault::from_file(&shared, a.key().copied(), 2).unwrap();
+        let mut c = Vault::from_file(&shared, a.key().copied(), 3).unwrap();
 
         let at = a.tick(2000);
         a.doc.prefs.app.insert("layout".into(), Lww::new("\"grid\"".into(), at));

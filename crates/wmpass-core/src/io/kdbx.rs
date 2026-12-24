@@ -1171,6 +1171,12 @@ impl InPlace {
         self.upgraded
     }
 
+    /// Merges in another copy of this database, by each entry's own times.
+    pub fn merge(&mut self, other: &Self) -> Result<()> {
+        self.database.merge(&other.database).map_err(|e| Error::Import(e.to_string()))?;
+        Ok(())
+    }
+
     fn resolved(&self, value: &str) -> String {
         resolve(&self.database, value, 0)
     }

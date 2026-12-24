@@ -1047,3 +1047,142 @@ fn a_passkey_signs_whichever_base64_the_shell_speaks() {
         assert_eq!(signed["credential_id"], made["credential_id"]);
     }
 }
+
+fn blob_call(s: &mut Service, method: &str, handle: u64, args: Value, blob: &[u8]) -> Reply {
+    let args = args.to_string();
+    s.call(method, Call { handle, args: &args, blobs: &[blob], now_ms: 1_700_000_000_000, ..Call::default() })
+        .unwrap_or_else(|e| panic!("{method}: {e}"))
+}
+
+fn unsaved(s: &mut Service, handle: u64) -> bool {
+    json_of(&call(s, "vault.info", handle, json!({})))["unsaved"].as_bool().unwrap()
+}
+
+fn unlock(s: &mut Service, file: &[u8], password: &[u8]) -> u64 {
+    let reply = s.call("vault.open", Call { secret: password, blobs: &[file], ..Call::default() }).unwrap();
+    json_of(&reply)["handle"].as_u64().expect("the password opens it")
+}
+
+#[test]
+fn a_change_not_written_before_a_lock_is_held_and_taken_back() {
+    let mut s = Service::new(1);
+    let h = new_vault(&mut s);
+    let file = call(&mut s, "vault.save", h, json!({})).blobs.remove(0);
+    assert!(unsaved(&mut s, h), "made, and not yet said to be on the disk");
+    assert_eq!(json_of(&call(&mut s, "vault.saved", h, json!({})))["unsaved"], false);
+    assert!(!unsaved(&mut s, h));
+    login(&mut s, h);
+    // The file is made and never arrives.
+    call(&mut s, "vault.save", h, json!({}));
+    assert!(unsaved(&mut s, h));
+    let held = call(&mut s, "vault.hold", h, json!({}));
+    s.lock_all();
+
+    let h = unlock(&mut s, &file, b"master");
+    let names = json_of(&call(&mut s, "vault.held", h, json!({})));
+    assert_eq!(names["held"], json_of(&held)["held"]);
+    assert_eq!(json_of(&blob_call(&mut s, "vault.take_back", h, json!({}), &held.blobs[0]))["changed"], true);
+    assert!(unsaved(&mut s, h));
+    assert_eq!(json_of(&call(&mut s, "entry.list", h, json!({"query": ""}))).as_array().unwrap().len(), 1);
+    assert_eq!(json_of(&blob_call(&mut s, "vault.take_back", h, json!({}), &held.blobs[0]))["changed"], false);
+}
+
+#[test]
+fn a_change_made_while_the_file_is_written_is_still_unsaved() {
+    let mut s = Service::new(1);
+    let h = new_vault(&mut s);
+    call(&mut s, "vault.save", h, json!({}));
+    login(&mut s, h);
+    assert_eq!(json_of(&call(&mut s, "vault.saved", h, json!({})))["unsaved"], true);
+}
+
+#[test]
+fn a_new_key_that_was_not_written_is_held_for_the_old_password() {
+    let mut s = Service::new(1);
+    let h = new_vault(&mut s);
+    let file = call(&mut s, "vault.save", h, json!({})).blobs.remove(0);
+    call(&mut s, "vault.saved", h, json!({}));
+    secret_call(&mut s, "vault.rekey", h, serde_json::from_str(&format!("{{{FAST}}}")).unwrap(), b"another");
+    call(&mut s, "vault.save", h, json!({}));
+    let held = call(&mut s, "vault.hold", h, json!({}));
+    s.lock_all();
+    let h = unlock(&mut s, &file, b"master");
+    assert_eq!(json_of(&call(&mut s, "vault.held", h, json!({})))["held"], json_of(&held)["held"]);
+    blob_call(&mut s, "vault.take_back", h, json!({}), &held.blobs[0]);
+    let file = call(&mut s, "vault.save", h, json!({})).blobs.remove(0);
+    // Written now, so what is held from here on is for the new password.
+    call(&mut s, "vault.saved", h, json!({}));
+    let next = json_of(&call(&mut s, "vault.hold", h, json!({})));
+    assert_ne!(next["held"], json_of(&held)["held"]);
+    s.lock_all();
+    unlock(&mut s, &file, b"another");
+}
+
+#[test]
+fn a_nested_vaults_change_is_held_for_the_one_around_it() {
+    let mut s = Service::new(1);
+    let h = new_vault(&mut s);
+    let made = secret_call(&mut s, "linked.create", h, serde_json::from_str(&format!(r#"{{"name":"Work",{FAST}}}"#)).unwrap(), b"nested");
+    let id = json_of(&made)["file"].as_str().unwrap().to_owned();
+    let child = json_of(&blob_call(&mut s, "linked.open", h, json!({"file": id}), &made.blobs[0]))["handle"].as_u64().unwrap();
+    login(&mut s, child);
+    let args = json!({"outer": h, "file": id});
+    let held = call(&mut s, "vault.hold", child, args.clone());
+    // Neither half says enough on its own.
+    for bad in [json!({"outer": h}), json!({"file": id})] {
+        assert!(s.call("vault.hold", Call { handle: child, args: &bad.to_string(), ..Call::default() }).is_err());
+    }
+    call(&mut s, "vault.lock", child, json!({}));
+
+    // A new key for the vault around it, while the change waits.
+    secret_call(&mut s, "vault.rekey", h, serde_json::from_str(&format!("{{{FAST}}}")).unwrap(), b"another");
+    let moved = blob_call(&mut s, "vault.move_held", h, json!({"file": id}), &held.blobs[0]);
+    let file = call(&mut s, "vault.save", h, json!({})).blobs.remove(0);
+    s.lock_all();
+    let h = unlock(&mut s, &file, b"another");
+    let names = json_of(&call(&mut s, "vault.held", h, json!({})));
+    assert_eq!(names["linked"][0]["held"], json_of(&moved)["held"]);
+    let child = json_of(&blob_call(&mut s, "linked.open", h, json!({"file": id}), &made.blobs[0]))["handle"].as_u64().unwrap();
+    let args = json!({"outer": h, "file": id});
+    let back = json_of(&blob_call(&mut s, "vault.take_back", child, args, &moved.blobs[0]));
+    assert_eq!((&back["changed"], &back["name"]), (&json!(true), &json!("Work")));
+    assert_eq!(json_of(&call(&mut s, "entry.list", child, json!({"query": ""}))).as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn a_keepass_files_held_copy_merges_into_the_file_as_it_is_now() {
+    let mut s = Service::new(1);
+    let source = new_vault(&mut s);
+    login(&mut s, source);
+    let base = secret_call(&mut s, "export.file", source, json!({"format": "kdbx"}), b"file password").blobs.remove(0);
+    let open = |s: &mut Service, file: &[u8]| {
+        let reply = s.call("kdbx.open", Call { args: r#"{"name":"File"}"#, secret: b"file password", blobs: &[file], ..Call::default() }).unwrap();
+        json_of(&reply)["handle"].as_u64().unwrap()
+    };
+    let titles = |s: &mut Service, h: u64| -> Vec<String> {
+        let rows = json_of(&call(s, "entry.list", h, json!({"query": ""})));
+        rows.as_array().unwrap().iter().map(|r| r["title"].as_str().unwrap().to_owned()).collect()
+    };
+    // One copy with an item added here, which could not be written.
+    let h = open(&mut s, &base);
+    call(&mut s, "entry.create", h, json!({"kind": "login", "title": "Added here"}));
+    let held = call(&mut s, "remote.save", h, json!({})).blobs.remove(0);
+    assert!(unsaved(&mut s, h));
+    assert!(s.call("vault.hold", Call { handle: h, ..Call::default() }).is_err(), "an account's own file is its copy");
+    // And one written by KeePass meanwhile.
+    let h = open(&mut s, &base);
+    call(&mut s, "entry.create", h, json!({"kind": "login", "title": "Added there"}));
+    let now = call(&mut s, "remote.save", h, json!({})).blobs.remove(0);
+    s.lock_all();
+
+    let h = open(&mut s, &now);
+    assert_eq!(json_of(&blob_call(&mut s, "remote.take_back", h, json!({}), &held))["changed"], true);
+    assert!(unsaved(&mut s, h));
+    let after = call(&mut s, "remote.save", h, json!({})).blobs.remove(0);
+    let h = open(&mut s, &after);
+    assert_eq!(json_of(&blob_call(&mut s, "remote.take_back", h, json!({}), &held))["changed"], false);
+    assert!(!unsaved(&mut s, h));
+    let mut found = titles(&mut s, h);
+    found.sort();
+    assert_eq!(found, ["Added here", "Added there", "Mail"]);
+}
