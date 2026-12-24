@@ -142,7 +142,8 @@ fun DoorScreen(state: LockState, prefs: Prefs, askFingerprint: Boolean = true) {
         Box(Modifier.fillMaxSize()) {
             Aurora(Modifier.fillMaxSize())
             when {
-                state == LockState.NoVault && (accounts.isEmpty() || starting) -> Welcome(if (accounts.isEmpty()) null else ({ starting = false }))
+                state == LockState.NoVault && accounts.isEmpty() -> Welcome(besideVault = false, onBack = null)
+                starting -> Welcome(besideVault = state != LockState.NoVault) { starting = false }
                 else -> Unlock(state != LockState.NoVault, accounts, prefs, askFingerprint) { starting = true }
             }
         }
@@ -390,7 +391,7 @@ private fun Unlock(hasLocal: Boolean, accounts: List<AccountRef>, prefs: Prefs, 
         if (added != null) choose(added) else source = source?.let { chosen -> accounts.firstOrNull { it.id == chosen.id } }
     }
     var returning by remember { mutableStateOf(false) }
-    if (returning) ComingBack(hasLocal, onVault = { choose(null) }) { returning = false }
+    if (returning) ComingBack(hasLocal, onNew = onStartLocal, onVault = { choose(null) }) { returning = false }
     val pickAccountKey = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) keyFile = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
     }
@@ -859,7 +860,7 @@ private enum class Step { HELLO, CHOOSE, CONFIRM, MAKING }
 
 /** First run in the standard look: one form, with everything it needs on one page. */
 @Composable
-private fun StandardWelcome(onBack: (() -> Unit)?) {
+private fun StandardWelcome(besideVault: Boolean, onBack: (() -> Unit)?) {
     val colors = palette
     val scope = rememberCoroutineScope()
     val haptics = rememberHaptics()
@@ -916,6 +917,10 @@ private fun StandardWelcome(onBack: (() -> Unit)?) {
             color = colors.textMid,
             style = MaterialTheme.typography.bodyMedium,
         )
+        if (besideVault) {
+            Spacer(Modifier.height(8.dp))
+            Text(BESIDE_VAULT, color = colors.textMid, style = MaterialTheme.typography.bodyMedium)
+        }
         MasterPasswordLink(Modifier.offset(x = (-12).dp))
         Spacer(Modifier.height(12.dp))
         PasswordPill(first, "Master password", imeAction = ImeAction.Next, enabled = !making)
@@ -964,13 +969,13 @@ private fun StandardWelcome(onBack: (() -> Unit)?) {
         Spacer(Modifier.height(8.dp))
         androidx.compose.material3.TextButton(onClick = { returning = true }, modifier = Modifier.fillMaxWidth()) { Text("I already have a vault") }
     }
-    if (returning) ComingBack(onDismiss = { returning = false })
+    if (returning) ComingBack(besideVault, onVault = { onBack?.invoke() }) { returning = false }
 }
 
 @Composable
-private fun Welcome(onBack: (() -> Unit)?) {
+private fun Welcome(besideVault: Boolean, onBack: (() -> Unit)?) {
     if (palette.flat) {
-        StandardWelcome(onBack)
+        StandardWelcome(besideVault, onBack)
         return
     }
     var step by rememberSaveable { mutableStateOf(Step.HELLO) }
@@ -1016,7 +1021,7 @@ private fun Welcome(onBack: (() -> Unit)?) {
         ) { current ->
             Column(Modifier.readableWidth(DoorWidth).padding(horizontal = 22.dp).padding(bottom = 20.dp)) {
                 when (current) {
-                    Step.HELLO -> Hello(onCreate = { step = Step.CHOOSE })
+                    Step.HELLO -> Hello(besideVault, onBack) { step = Step.CHOOSE }
                     Step.CHOOSE -> Choose(first, error) {
                         error = null
                         step = Step.CONFIRM
@@ -1049,16 +1054,19 @@ private fun Headline(title: String, body: String) {
     )
 }
 
+/** Said where a vault is made at the door of one already here. */
+private const val BESIDE_VAULT = "The vault already on this phone stays. The password you type decides which one opens, so give this one its own."
+
 @Composable
-private fun Hello(onCreate: () -> Unit) {
+private fun Hello(besideVault: Boolean, onBack: (() -> Unit)?, onCreate: () -> Unit) {
     var returning by remember { mutableStateOf(false) }
-    Headline("A vault only you can open", "Your passwords stay on this phone, encrypted, and nothing leaves unless you send it.")
+    Headline("A vault only you can open", if (besideVault) BESIDE_VAULT else "Your passwords stay on this phone, encrypted, and nothing leaves unless you send it.")
     Spacer(Modifier.height(28.dp))
     PrimaryButton("Create your vault", Modifier.fillMaxWidth(), onClick = onCreate)
     Spacer(Modifier.height(10.dp))
     QuietButton("I already have one", Modifier.fillMaxWidth()) { returning = true }
     MasterPasswordLink(Modifier.fillMaxWidth().padding(top = 4.dp))
-    if (returning) ComingBack(onDismiss = { returning = false })
+    if (returning) ComingBack(besideVault, onVault = { onBack?.invoke() }) { returning = false }
 }
 
 @Composable
@@ -1092,11 +1100,12 @@ private fun DoorRowProblem(text: String) {
 }
 
 /**
- * Every way back to a vault that already exists somewhere. [besideVault] says there is one on this
- * phone already, and [onVault] runs once another has arrived next to it.
+ * Every way back to a vault that already exists somewhere, and to a new one if [onNew] makes it.
+ * [besideVault] says there is one on this phone already, and [onVault] runs once another has
+ * arrived next to it.
  */
 @Composable
-private fun ComingBack(besideVault: Boolean = false, onVault: () -> Unit = {}, onDismiss: () -> Unit) {
+private fun ComingBack(besideVault: Boolean = false, onNew: (() -> Unit)? = null, onVault: () -> Unit = {}, onDismiss: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var sheet by remember { mutableStateOf("menu") }
@@ -1152,7 +1161,7 @@ private fun ComingBack(besideVault: Boolean = false, onVault: () -> Unit = {}, o
         return
     }
     when (sheet) {
-        "menu" -> PassSheet(onDismiss, "Existing vault") {
+        "menu" -> PassSheet(onDismiss, if (onNew == null) "Existing vault" else "Another vault or account") {
             if (besideVault) {
                 Text(
                     "The vault already on this phone stays. The password you type decides which one opens. If both have the same one, the vault you bring in now opens. When it turns out to be a copy of the vault here, WM Pass offers to merge the two.",
@@ -1176,6 +1185,13 @@ private fun ComingBack(besideVault: Boolean = false, onVault: () -> Unit = {}, o
             placeProblem?.let { DoorRowProblem(it) }
             DoorRow(PassIcons.Sync, "Open a KeePass file or sign in", "KeePass, Bitwarden, Vaultwarden or a WM Pass server") { sheet = "account" }
             DoorRow(PassIcons.FamilyRestroom, "Recover with emergency shares", "When someone gave you part of their key") { sheet = "shares" }
+            // Always here, whether a password was forgotten or a wipe left nothing that opens.
+            if (onNew != null) {
+                DoorRow(PassIcons.Add, "Make a new vault", "Empty, with a password of its own") {
+                    onDismiss()
+                    onNew()
+                }
+            }
         }
         "place" -> com.wasimaster.wmpass.ui.settings.DestinationSheet(null, onDismiss) { saved ->
             place = saved

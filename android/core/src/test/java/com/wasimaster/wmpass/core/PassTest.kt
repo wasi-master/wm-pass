@@ -102,6 +102,8 @@ class PassTest {
         twoCopiesOfTheVaultBecomeOne(context)
         aPlaceThatWentBackIsToldOf()
         aNewPasswordTakesThePlaceOfTheOneTyped()
+        aWipeLeavesADoorThatLooksLocked(context)
+        aWipeFromAPanicAppLeavesTheSameDoor(context)
     }
 
     private suspend fun aPlaceThatWentBackIsToldOf() {
@@ -334,6 +336,80 @@ class PassTest {
         assertEquals("the scan", Pass.openAttachment(since, blob).consumeText())
         Pass.lock()
         enrolled.delete()
+    }
+
+    /** Last but one: the vault the other steps used is gone after it, but for a backup. */
+    private suspend fun aWipeLeavesADoorThatLooksLocked(context: android.content.Context) {
+        fun files(folder: String) = java.io.File(context.filesDir, folder).walk().filter { it.isFile }.toList()
+        val door = context.getSharedPreferences("door", android.content.Context.MODE_PRIVATE)
+        val wiping = "a wipe password".toByteArray()
+        assertEquals(UnlockResult.Opened, Pass.unlock(password))
+        Pass.change("slot.add", secret = wiping) {
+            put("label", "Panic")
+            put("action", "wipe")
+        }
+        Pass.lock()
+        val backup = Pass.bundle()
+        java.io.File(context.filesDir, "quick").mkdirs()
+        java.io.File(context.filesDir, "quick/enrolled").writeText("sealed")
+        val before = files("vaults")
+        val sizes = before.map { it.length() }.sorted()
+        val seen = mutableListOf<LockState>()
+        coroutineScope {
+            val watching = launch(kotlinx.coroutines.Dispatchers.Unconfined) { Pass.state.collect { seen += it } }
+            assertEquals(UnlockResult.Wrong(0), Pass.unlock("mistyped".toByteArray()))
+            assertEquals("the same answer as for a mistyped one", UnlockResult.Wrong(0), Pass.unlock(wiping))
+            watching.cancel()
+        }
+        assertEquals("a door on screen is never told of anything else", listOf<LockState>(LockState.Locked), seen)
+
+        val after = files("vaults")
+        assertTrue("none of the old files", after.none { new -> before.any { it.name == new.name } })
+        assertEquals("the folder is as full as it was", sizes, after.map { it.length() }.sorted())
+        assertEquals("and gives no time away", setOf(1_600_000_000_000L), after.map { it.lastModified() }.toSet())
+        for (gone in listOf("blobs", "linked", "quick")) assertTrue(gone, files(gone).isEmpty())
+        assertTrue("nor is any vault remembered", door.all.keys.none { it.startsWith("seen_") || it == "arrived" })
+
+        // Locking looks at the folder as a restart does.
+        Pass.lock()
+        assertEquals(LockState.Locked, Pass.state.value)
+        for (typed in listOf(password, wiping, password)) assertEquals(UnlockResult.Wrong(0), Pass.unlock(typed))
+        val until = (Pass.unlock(password) as UnlockResult.Wrong).retryAtMs
+        assertTrue("the wipe password was the second wrong one, so the sixth waits", until > System.currentTimeMillis())
+        assertEquals(UnlockResult.Waiting(until), Pass.unlock(password))
+        assertEquals("on disk, for a restart", until, door.getLong("retry_at", 0))
+        door.edit().putLong("retry_at", 0).commit()
+
+        // The owner starts again beside what is left, or brings the backup back.
+        val fresh = "the start of another".toByteArray()
+        Pass.create("Another", fresh)
+        Pass.lock()
+        assertEquals(UnlockResult.Opened, Pass.unlock(fresh))
+        assertEquals("Another", (Pass.state.value as LockState.Unlocked).name)
+        assertTrue(Pass.entries.value.isEmpty())
+        Pass.lock()
+        Pass.restore(backup)
+        assertEquals(UnlockResult.Opened, Pass.unlock(password))
+        assertTrue(Pass.entries.value.isNotEmpty())
+    }
+
+    /** Starts with the vault open, as a panic app may find it. */
+    private suspend fun aWipeFromAPanicAppLeavesTheSameDoor(context: android.content.Context) {
+        val door = context.getSharedPreferences("door", android.content.Context.MODE_PRIVATE)
+        val until = System.currentTimeMillis() + 60_000
+        door.edit().putInt("fails", 6).putLong("retry_at", until).commit()
+        Pass.wipe()
+        assertEquals(LockState.Locked, Pass.state.value)
+        assertEquals("nobody typed a password, so a wait goes on as it was", until, Pass.retryAt())
+        assertEquals(6, door.getInt("fails", 0))
+        door.edit().putLong("retry_at", 0).commit()
+        assertTrue(Pass.unlock(password) is UnlockResult.Wrong)
+        assertEquals(7, door.getInt("fails", 0))
+
+        // With no vault there is nothing to stand in for.
+        java.io.File(context.filesDir, "vaults").deleteRecursively()
+        Pass.wipe()
+        assertEquals(LockState.NoVault, Pass.state.value)
     }
 
     private suspend fun login(title: String): String = Pass.change("entry.create") {

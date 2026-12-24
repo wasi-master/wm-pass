@@ -14,6 +14,9 @@ import kotlinx.coroutines.launch
  * erase it. With Lock chosen and no app named, any app may ask for a lock, which costs nothing
  * but a retype. A wipe always needs a named app, since one we cannot identify must not be able to
  * erase a vault.
+ *
+ * After a wipe the door looks locked, as after a wipe password: whoever picks the phone up next is
+ * not told either. No password was typed, so none is counted as wrong.
  */
 class PanicActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {

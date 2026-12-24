@@ -42,7 +42,7 @@ private const val FILE_TIME_MS = 1_600_000_000_000L
 
 /** Where the door stands. */
 sealed interface LockState {
-    /** Nothing on this device yet: first run, or after a wipe. */
+    /** Nothing on this device yet. A wipe does not lead back here: it leaves a door that looks locked. */
     data object NoVault : LockState
 
     data object Locked : LockState
@@ -187,7 +187,7 @@ object Pass {
 
     // ---- the door ----
 
-    /** Makes the first vault, with chaff files beside it so the folder gives nothing away. */
+    /** Makes a vault, with chaff files beside it so the folder gives nothing away. */
     suspend fun create(name: String, password: ByteArray): Unit = writing.withLock {
         // Finished even if the caller goes away: a vault that opened on screen but never
         // reached the disk would go with the process.
@@ -201,12 +201,15 @@ object Pass {
                 },
                 secret = password,
             )
+            val beside = vaultFiles().isNotEmpty()
             val target = File(vaultDir, randomHex(16))
             adopt(reply.obj["handle"]!!.jsonPrimitive.long, target)
             saveNow()
             // One decoy that never changes, so that a hidden vault's unchanging file is nothing
             // unusual. Its partner is made by saveNow and keeps pace with this vault.
             writeChaff(File(vaultDir, randomHex(16)), target.length())
+            // Made at the door of a vault already here: should both have one password, this one opens.
+            if (beside) noteArrived(setOf(target.name))
             refresh()
             showOpen(name, target, false)
         }
@@ -337,9 +340,9 @@ object Pass {
             }
             "duress" -> when (obj["action"]?.jsonPrimitive?.content) {
                 "wipe" -> {
-                    wipeEverything()
-                    // Indistinguishable from a mistyped password.
-                    UnlockResult.Wrong(0)
+                    wipe()
+                    // Indistinguishable from a mistyped password, and counted as one.
+                    UnlockResult.Wrong(noteFailure())
                 }
                 else -> {
                     refuseForAnHour()
@@ -502,21 +505,30 @@ object Pass {
         }
     }
 
-    suspend fun wipe() = wipeEverything()
-
-    private suspend fun wipeEverything() {
+    /**
+     * Erases the vaults, and what the app keeps beside them. Random files take their place, so the
+     * door goes on asking for a password that nothing here answers to: a first-run screen would
+     * tell anyone watching what had just happened. The count of wrong passwords, and a wait that is
+     * on, stay for the same reason. Finished even if the caller goes away.
+     */
+    suspend fun wipe() = withContext(NonCancellable) {
+        saveJob?.cancel()
         Engine.lockAll()
+        handle = 0
+        file = null
+        // One that cannot be read is replaced all the same.
+        val was = vaultFiles().map { runCatching { it.readBytes() }.getOrDefault(ByteArray(0)) }
         vaultDir.deleteRecursively()
         File(context.filesDir, "blobs").deleteRecursively()
         File(context.filesDir, "quick").deleteRecursively()
         linkedDir.deleteRecursively()
         vaultDir.mkdirs()
-        prefs.edit().clear().apply()
-        mutableWait.value = 0
+        runCatching { leaveChaff(was) }
+        val fails = prefs.getInt("fails", 0)
+        val retryAt = prefs.getLong("retry_at", 0)
+        prefs.edit().clear().putInt("fails", fails).putLong("retry_at", retryAt).apply()
         dropped.clear()
         onWipe.forEach { runCatching { it() } }
-        handle = 0
-        file = null
         outer = null
         childWriter = null
         childBefore = null
@@ -527,7 +539,18 @@ object Pass {
         mutableTagIcons.value = emptyMap()
         mutableCopy.value = null
         mutableSaveProblem.value = null
-        mutableState.value = LockState.NoVault
+        mutableState.value = if (vaultFiles().isEmpty()) LockState.NoVault else LockState.Locked
+    }
+
+    /** Puts random files where [was] stood: as many, of the same sizes, that take a password as long to try. */
+    private suspend fun leaveChaff(was: List<ByteArray>) {
+        if (was.isEmpty()) return
+        Engine.call("vault.chaff_for", blobs = was).blobs.forEach { bytes ->
+            File(vaultDir, randomHex(16)).run {
+                writeAtomically(bytes)
+                setLastModified(FILE_TIME_MS)
+            }
+        }
     }
 
     // ---- saving ----
